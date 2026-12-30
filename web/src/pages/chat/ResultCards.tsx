@@ -1,0 +1,525 @@
+// 对话里各类意图的结果卡。全部就地展示，不跳页——
+// 用户说什么，结果就在同一条对话流里长出来。
+import { useEffect, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
+import { download } from '../../lib/api';
+import { CLS_LABEL, DELIVERY_LABEL, TICKET_LABEL, ledgerFilterSummary } from '../../lib/types';
+import type {
+  CaseDetailData, CaseRow, GenTranslated, LedgerTable, ProjectDetail, QaTemplateRec, Source,
+  TextTranslationResult, TicketRow, TicketStatus,
+} from '../../lib/types';
+import { FileView } from '../../components/FileView';
+import { Prose } from '../../components/Prose';
+import { ProjectPreviewModal } from './ProjectPreviewModal';
+import type { Classification } from '../../lib/types';
+import { Icon } from '../../components/Icons';
+import { FileGlyph } from '../../components/FileTypeIcon';
+import { Btn, CardRow, FootNote, KvList, Notice, ResultCard, Seg, Status, Tag } from '../../components/Kit';
+import { AgentRow } from './AgentsCard';
+
+/**
+ * 一轮问答中的协作步骤。服务端只应发送高层阶段（例如检索、核验、整理），
+ * 不把模型的内部思考或提示词放进这里。
+ */
+export type AgentStepStatus = 'pending' | 'running' | 'done' | 'error' | 'skipped';
+
+export interface AgentStep {
+  id: string;
+  name: string;
+  status: AgentStepStatus;
+  summary?: string;
+  detail?: string;
+  elapsedMs?: number;
+}
+
+/**
+ * 兼容不同编排器版本发出的 agent 事件：既可直接发一个步骤，也可发
+ * { step: {...} } 或 { steps: [...] }。相同 id 的步骤会就地更新，保证
+ * 流式事件不会在界面上重复堆叠。
+ */
+export function mergeAgentSteps(current: AgentStep[] | undefined, payload: unknown): AgentStep[] {
+  const raw = payload as Record<string, unknown> | null;
+  const candidates: unknown[] = Array.isArray(payload)
+    ? payload
+    : raw && Array.isArray(raw.steps) ? raw.steps
+      : raw && raw.step && typeof raw.step === 'object' ? [raw.step]
+        : [payload];
+  const merged = [...(current ?? [])];
+  for (const item of candidates) {
+    if (!item || typeof item !== 'object') continue;
+    const p = item as Record<string, unknown>;
+    const id = asAgentText(p.id ?? p.agentId ?? p.key ?? p.name ?? p.agent ?? p.role);
+    if (!id) continue;
+    const name = asAgentText(p.name ?? p.label ?? p.title ?? p.agent ?? p.role) || id;
+    const status = normalizeAgentStatus(p.status ?? p.state ?? (p.done === true ? 'done' : undefined));
+    const next: AgentStep = {
+      id,
+      name,
+      status,
+      ...(asAgentText(p.summary ?? p.message ?? p.detail ?? p.description) ? { summary: asAgentText(p.summary ?? p.message ?? p.detail ?? p.description) } : {}),
+      ...(asAgentText(p.detail) ? { detail: asAgentText(p.detail) } : {}),
+      ...(typeof p.elapsedMs === 'number' ? { elapsedMs: p.elapsedMs } : {}),
+    };
+    const index = merged.findIndex((x) => x.id === id);
+    if (index < 0) merged.push(next);
+    else merged[index] = { ...merged[index], ...next };
+  }
+  return merged;
+}
+
+function asAgentText(value: unknown): string {
+  return typeof value === 'string' ? value.trim() : '';
+}
+
+function normalizeAgentStatus(value: unknown): AgentStepStatus {
+  const status = asAgentText(value).toLowerCase();
+  if (status === 'done' || status === 'complete' || status === 'completed' || status === 'success' || status === 'succeeded') return 'done';
+  if (status === 'error' || status === 'failed' || status === 'failure') return 'error';
+  if (status === 'skipped' || status === 'cancelled' || status === 'canceled') return 'skipped';
+  if (status === 'pending' || status === 'queued' || status === 'waiting') return 'pending';
+  return 'running';
+}
+
+/** 协作阶段卡：只展示各角色做到了哪一步，最终答案仍由正文流式输出。样子和「分头查」一样（设计稿「对话组件库 ②」把两张合成一种）。 */
+export function AgentProgressCard({ steps, streaming }: { steps: AgentStep[]; streaming?: boolean }) {
+  const [open, setOpen] = useState(true);
+  if (steps.length === 0) return null;
+  const done = steps.filter((s) => s.status === 'done' || s.status === 'skipped').length;
+  const active = steps.filter((s) => s.status === 'running');
+  const label: Record<AgentStepStatus, string> = { pending: '排队', running: '在做', done: '完成', error: '没做成', skipped: '跳过' };
+  const kind: Record<AgentStepStatus, 'queue' | 'run' | 'ok' | 'err' | 'wait'> = { pending: 'queue', running: 'run', done: 'ok', error: 'err', skipped: 'queue' };
+  const sub = streaming
+    ? (active.length > 1 ? `${active.length} 个角色同时在做` : active.length === 1 ? `现在：${active[0].name}` : '正在整理回答…')
+    : `${done} / ${steps.length} 个角色完成`;
+  return (
+    <ResultCard className="ag" icon="split" title={`分头做：${steps.length} 个角色`} sub={sub} flush style={{ marginBottom: 9 }}
+      right={<Btn kind="text" iconRight={open ? 'chevUp' : 'down'} onClick={() => setOpen((v) => !v)}>{open ? '收起' : '展开'}</Btn>}>
+      {open && steps.map((step, i) => (
+        <AgentRow key={step.id} n={i + 1} title={step.name} note={step.summary || step.detail || null}
+          status={step.status === 'running' && !streaming ? 'wait' : kind[step.status]}
+          label={label[step.status] + (typeof step.elapsedMs === 'number' && step.status === 'done' ? ` · ${(step.elapsedMs / 1000).toFixed(1)} s` : '')} />
+      ))}
+    </ResultCard>
+  );
+}
+
+/** 交付状态 → 小点：进行中靛蓝（在做）、已交付绿、已结项灰。 */
+const DELIVERY_DOT: Record<string, 'run' | 'ok' | 'queue'> = { InProgress: 'run', Delivered: 'ok', Closed: 'queue' };
+
+/** 台账查询：结构化结果，不经模型生成（FR-3.4/4.1）。点行看项目档案。 */
+export function LedgerCard({ table, onCorrect }: { table: LedgerTable; onCorrect: () => void }) {
+  const nav = useNavigate();
+  const [peek, setPeek] = useState<string | null>(null);
+  if (table.detail && !table.isCandidate) return <ProjectCard detail={table.detail} amountVisible={table.amountVisible} />;
+  if (table.detail && table.isCandidate) {
+    return <>
+      <div className="rc-mt"><Notice tone="warn" title="待核实项目" detail={table.note || '地点条件只产生候选匹配，实施地尚未核实。'} /></div>
+      <ProjectCard detail={table.detail} amountVisible={table.amountVisible} />
+    </>;
+  }
+  const f = table.filters;
+  const cond = ledgerFilterSummary(f);
+  const candidate = table.isCandidate || table.rows.some((r) => r.isCandidate);
+  const displayedRows = table.rows.length;
+  const columnCount = table.amountVisible ? 7 : 6;
+  return (
+    <ResultCard className="rc-mt" icon="table" title={candidate ? '待核实项目' : '项目台账'} sub={`本轮理解：${cond}`} flush
+      right={<Tag>{displayedRows} 条{table.truncated ? '（部分结果）' : ''}</Tag>}
+      foot={<>
+        <FootNote>{table.note || (candidate ? '结果含待核实候选，请打开项目档案确认；不代表全部匹配项目。' : '点「预览」就地看原件，点行打开完整档案')}</FootNote>
+        <Btn kind="text" onClick={onCorrect}>不是查台账？按知识问答回答</Btn>
+      </>}>
+      <div className="rc-scroll">
+        <table className="ltable">
+          <thead><tr>
+            {['项目编号', '客户', '年份', '设备型号', ...(table.amountVisible ? ['合同金额'] : []), '交付状态', ''].map((h, i) => (
+              <th key={h || `x${i}`} className={h === '合同金额' || h === '年份' ? 'num' : undefined}>{h}</th>
+            ))}
+          </tr></thead>
+          <tbody>
+            {table.rows.map((r) => (
+              <tr key={r.projectNo} onClick={() => nav(`/projects/${encodeURIComponent(r.projectNo)}`, { state: { from: 'chat' } })}
+                title="打开项目档案">
+                <td className="no">
+                  {r.projectNo}
+                  {(r.isCandidate || table.isCandidate) && <> <Tag kind="warn">待核实</Tag></>}
+                </td>
+                <td>{r.customerName}</td>
+                <td className="num">{r.year}</td>
+                <td className="m">{r.deviceModel ?? '—'}</td>
+                {table.amountVisible && <td className="num">{r.contractAmount != null ? `¥ ${r.contractAmount.toLocaleString()}` : '—'}</td>}
+                <td>{r.deliveryStatus
+                  ? <Status kind={DELIVERY_DOT[r.deliveryStatus] ?? 'queue'}>{DELIVERY_LABEL[r.deliveryStatus] ?? r.deliveryStatus}</Status>
+                  : <span className="pj-mute">—</span>}</td>
+                <td onClick={(e) => e.stopPropagation()}>
+                  <Btn kind="text" onClick={() => setPeek(r.projectNo)}>预览</Btn>
+                </td>
+              </tr>
+            ))}
+            {table.rows.length === 0 && <tr><td colSpan={columnCount} className="empty">
+              {candidate
+                ? '暂未找到可确认的项目记录；可以继续查看回答中的企业资料线索。'
+                : '暂未找到项目记录；可以换一种说法继续提问。'}
+            </td></tr>}
+          </tbody>
+        </table>
+      </div>
+      {peek && <ProjectPreviewModal projectNo={peek} onClose={() => setPeek(null)} />}
+    </ResultCard>
+  );
+}
+
+/** 就地翻译：默认对照，术语命中标出来（FR-6.1/6.5）。 */
+export function TranslationCard({ data }: {
+  data: TextTranslationResult & { direction: string; source: string | null; sourceText: string };
+}) {
+  const [side, setSide] = useState<'pair' | 'target'>('pair');
+  const zh2en = data.direction === 'zh2en';
+  const [copied, setCopied] = useState(false);
+  return (
+    <ResultCard className="rc-mt" icon="lang" title={zh2en ? '中译英' : '英译中'}
+      sub={[data.source ? `译自 ${data.source}` : null, data.termsApplied.length > 0 ? `${data.termsApplied.length} 条术语已套用` : null].filter(Boolean).join(' · ') || undefined}
+      right={<>
+        {data.pairs.length > 0 && <Seg label="怎么看" value={side} onChange={setSide} items={[{ value: 'pair', label: '看对照' }, { value: 'target', label: '只看译文' }]} />}
+        <Btn icon="copy" onClick={() => void navigator.clipboard?.writeText(data.translation).then(() => setCopied(true))}>{copied ? '已复制' : '复制译文'}</Btn>
+      </>}>
+      {data.contractNotice && <div className="tr-warn"><Icon name="warn" size={13} />{data.contractNotice}</div>}
+      {side === 'target' || data.pairs.length === 0 ? (
+        <div className="rc-text" style={{ fontSize: 13, color: 'var(--ink)' }}>{data.translation}</div>
+      ) : (
+        data.pairs.map((p, i) => (
+          <div key={i} className="tpair">
+            <div className="tpair-s">{p.source}</div>
+            <div className="tpair-t">{p.target}</div>
+          </div>
+        ))
+      )}
+      {data.termsApplied.length > 0 && (
+        <div className="rc-tags tr-terms">
+          {data.termsApplied.slice(0, 8).map((t) => (
+            <Tag key={t.zh + t.en}>{t.zh}<Icon name="forward" size={11} />{t.en}</Tag>
+          ))}
+        </div>
+      )}
+    </ResultCard>
+  );
+}
+
+/** 故障案例：命中一条直接摊开，多条给列表。 */
+export function CasesCard({ rows, detail, keyword, note }: {
+  rows: CaseRow[]; detail: CaseDetailData | null; keyword: string; note: string;
+}) {
+  const nav = useNavigate();
+  const [open, setOpen] = useState<CaseDetailData | null>(detail);
+  return (
+    <ResultCard className="rc-mt" icon="wrench" title={open ? <span className="m">{open.caseNo}</span> : '故障案例'}
+      sub={open ? undefined : `检索词：${keyword || '（全部）'} · ${rows.length} 条`} flush={!open}
+      right={open ? <>
+        {open.deviceModel && <Tag>{open.deviceModel}</Tag>}
+        {open.alarmCode && <Tag mono>{open.alarmCode}</Tag>}
+      </> : undefined}
+      foot={open ? <>
+        {rows.length > 1 && <Btn kind="text" icon="left" onClick={() => setOpen(null)}>回到列表</Btn>}
+        <span className="rc-sp" />
+        <Btn icon="external" onClick={() => nav(`/cases/${open.id}`, { state: { from: 'chat' } })}>打开完整档案</Btn>
+      </> : note ? <FootNote>{note}</FootNote> : undefined}>
+      {open ? (
+        <>
+          <CaseSection title="故障现象" text={open.phenomenon} />
+          <CaseSection title="原因判断" text={open.causeAnalysis} />
+          <CaseSection title="处理步骤" text={open.steps} />
+          {open.spareParts && <CaseSection title="所用备件" text={open.spareParts} />}
+          <CaseSection title="处理结果" text={open.result} />
+        </>
+      ) : (
+        rows.map((r) => (
+          <CardRow key={r.id} lead={r.caseNo} onClick={() => void openCase(r.id, setOpen)}
+            right={r.sourceCompany && <Tag>来自{r.sourceCompany}</Tag>}>
+            <span className="pj-mute">{r.deviceModel}{r.alarmCode ? ` · ${r.alarmCode}` : ''} — </span>{r.phenomenon}
+          </CardRow>
+        ))
+      )}
+    </ResultCard>
+  );
+}
+
+async function openCase(id: string, set: (d: CaseDetailData) => void) {
+  const { get } = await import('../../lib/api');
+  try { set(await get<CaseDetailData>(`/api/cases/${id}`)); } catch { /* 详情打不开就留在列表 */ }
+}
+
+function CaseSection({ title, text }: { title: string; text: string }) {
+  return (
+    <div className="case-sec">
+      <div className="case-sec-t">{title}</div>
+      <div className="rc-text" style={{ color: 'var(--ink)' }}>{text}</div>
+    </div>
+  );
+}
+
+/** 生成意图：把匹配的模板递到对话里，点一个就在这儿开始填。 */
+export function TemplatePicker({ templates, onPick, busy }: {
+  templates: QaTemplateRec[]; onPick: (t: QaTemplateRec) => void; busy: boolean;
+}) {
+  return (
+    <ResultCard className="rc-mt" icon="file" title="可用模板" sub="挑一个就在这儿开始填，不换页" flush right={<Tag>{templates.length} 个</Tag>}>
+      {templates.map((t) => (
+        <CardRow key={t.id} lead={<FileGlyph name={`${t.name}.docx`} size={18} />} disabled={busy} onClick={() => onPick(t)}
+          right={<>
+            <Tag>{t.docType}</Tag>
+            <span className="m">{t.slotCount} 项</span>
+            <Btn disabled={busy} onClick={() => onPick(t)}>用这个</Btn>
+          </>}>
+          {t.name}
+        </CardRow>
+      ))}
+    </ResultCard>
+  );
+}
+
+/** 回答的依据：折起来，点开看每条出处与原文片段。一条 = 编号 · 密级 · 文件 · 相关度 / 章节页码 / 摘一段；点中的一圈靛蓝（设计稿「对话组件库 ③」）。 */
+export function SourcesCard({ sources, focus }: { sources: Source[]; focus: number | null }) {
+  const [open, setOpen] = useState(false);
+  const show = open || focus != null;
+  return (
+    <ResultCard className="rc-mt src-card" icon="book" title="依据" sub={`${sources.length} 条`}
+      right={<Btn kind="text" aria-expanded={show} iconRight={show ? 'chevUp' : 'down'} onClick={() => setOpen(!show)}>{show ? '收起' : '展开'}</Btn>}>
+      {show && (
+        <div className="src-list">
+          {sources.map((s) => (
+            <div key={s.index} className={'src-it' + (s.index === focus ? ' on' : '')}
+              ref={s.index === focus ? (el) => el?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }) : undefined}>
+              <div className="src-hd">
+                <span className={'pcite' + (s.index === focus ? ' on' : '')}>{s.index}</span>
+                <Tag>{CLS_LABEL[s.classification as Classification] ?? s.classification}</Tag>
+                <b>{s.docTitle}</b>
+                <span className="m src-score" title="相关度">{s.score.toFixed(2)}</span>
+              </div>
+              <span className="src-where">{s.section ?? '—'}{s.pageNo != null ? ` · 第 ${s.pageNo} 页` : ''}</span>
+              <span className="src-ex">{s.excerpt}…</span>
+            </div>
+          ))}
+        </div>
+      )}
+    </ResultCard>
+  );
+}
+
+/** 没有检索到依据时：说清楚为什么，不硬答（FR-4.8）。白底细边，只有放大镜是琥珀色。 */
+export function NoResultCard({ message, docs }: { message: string; docs: string[] }) {
+  return (
+    <div className="nores">
+      <Icon name="search" size={15} className="nores-ic" />
+      <div className="nores-t">
+        <Prose text={message} />
+        {docs.length > 0 && <span className="nores-docs">可能相关的文档：{docs.map((d) => `《${d}》`).join('')}</span>}
+      </div>
+    </div>
+  );
+}
+
+/** 项目档案：台账只命中一条时直接摊开，省掉再点一次。 */
+export function ProjectCard({ detail, amountVisible }: { detail: ProjectDetail; amountVisible: boolean }) {
+  const nav = useNavigate();
+  const r = detail.row;
+  const fields: [string, string][] = [
+    ['客户', r.customerName],
+    ['年份', String(r.year)],
+    ['设备类型', r.deviceType],
+    ['设备型号', r.deviceModel ?? '—'],
+    ['规格参数', r.specParams ?? '—'],
+    ...(amountVisible && r.contractAmount != null
+      ? ([['合同金额', r.contractAmount.toLocaleString()]] as [string, string][]) : []),
+    ['交付状态', r.deliveryStatus ? (DELIVERY_LABEL[r.deliveryStatus] ?? r.deliveryStatus) : '—'],
+    ['负责人', r.ownerName ?? '—'],
+  ];
+  return (
+    <ResultCard className="rc-mt" icon="layers" title={<span className="m">{r.projectNo}</span>} sub={`${r.customerName} · 台账只命中这一条，档案直接摊开`} flush
+      foot={<>
+        <FootNote>点资料看原件</FootNote>
+        <Btn icon="external" onClick={() => nav(`/projects/${encodeURIComponent(r.projectNo)}`, { state: { from: 'chat' } })}>打开完整档案</Btn>
+      </>}>
+      <KvList items={fields.map(([k, v]) => ({ name: k, value: v }))} />
+      {detail.documents.length > 0 && (
+        <>
+          <div className="rc-sec" style={{ borderTop: '1px solid var(--line-soft)' }}>项目资料<em>{detail.documents.length}</em></div>
+          {detail.documents.map((d) => (
+            <CardRow key={d.docId} lead={<FileGlyph name={d.title} size={14} />}
+              onClick={() => nav(`/admin/corpus/${d.docId}/preview`, { state: { from: 'chat' } })}
+              right={<><span>{d.docCategory}</span><Tag>{CLS_LABEL[d.classification]}</Tag></>}>
+              {d.title}
+            </CardRow>
+          ))}
+        </>
+      )}
+    </ResultCard>
+  );
+}
+
+/** 工单状态 → 小点：刚提交等人派（琥珀）、处理中（彗星尾）、解决了（绿）、关了（灰）。 */
+const TICKET_STATUS: Record<TicketStatus, 'run' | 'ok' | 'wait' | 'queue'> = {
+  Submitted: 'wait', Assigned: 'run', InProgress: 'run',
+  Resolved: 'ok', Closed: 'queue',
+};
+
+/** 报修工单：一行一单，点开看流转记录（FR-8.8）。 */
+export function TicketsCard({ rows, status, note }: {
+  rows: TicketRow[]; status: string | null; note: string;
+}) {
+  const nav = useNavigate();
+  const [open, setOpen] = useState<string | null>(rows.length === 1 ? rows[0].id : null);
+  return (
+    <ResultCard className="rc-mt" icon="ticket" title="报修工单" sub="点一条看流转记录" flush
+      right={<>
+        {status && <Tag>{TICKET_LABEL[status as TicketStatus] ?? status}</Tag>}
+        <Tag>{rows.length} 条</Tag>
+      </>}
+      foot={<>
+        <FootNote>{note}</FootNote>
+        <Btn kind="text" iconRight="right" onClick={() => nav('/tickets', { state: { from: 'chat' } })}>去工单台改状态或派工</Btn>
+      </>}>
+      {rows.map((t) => (
+        <div key={t.id}>
+          <CardRow lead={t.ticketNo} open={open === t.id} onClick={() => setOpen(open === t.id ? null : t.id)}
+            right={<>
+              <Status kind={TICKET_STATUS[t.status] ?? 'queue'}>{TICKET_LABEL[t.status] ?? t.status}</Status>
+              {t.assigneeName && <span>{t.assigneeName}</span>}
+            </>}>
+            <b>{t.deviceNo}</b> — {t.description}
+          </CardRow>
+          {open === t.id && (
+            <div className="rc-row-more">
+              <div style={{ marginBottom: 5 }}>联系方式：{t.contact}　·　客户号：<span className="m">{t.customerNo}</span></div>
+              {t.trail.length === 0 ? <div className="hint">还没有流转记录。</div> : t.trail.map((e, i) => (
+                <div key={i} style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 3 }}>
+                  <span className="m" style={{ flex: '0 0 auto', color: 'var(--ink-3)' }}>{e.at.slice(0, 16).replace('T', ' ')}</span>
+                  <Tag>{TICKET_LABEL[e.status as TicketStatus] ?? e.status}</Tag>
+                  <span style={{ minWidth: 0 }}>{e.by}{e.note ? `：${e.note}` : ''}</span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      ))}
+    </ResultCard>
+  );
+}
+
+/** 基准候选：查到历史项目后递出来，点一张就按它的配置继承。 */
+export function BaseCards({ items, active, onPick }: {
+  items: { projectNo: string; customerName: string; year: number; deviceType: string; deviceModel: string | null; inheritableSlots: number }[];
+  active: boolean; onPick: (projectNo: string | null) => void;
+}) {
+  // 拿它当基准之前先看一眼这单当时是怎么做的——光有编号和型号决定不了
+  const [peek, setPeek] = useState<string | null>(null);
+  return (
+    <ResultCard className="rc-mt" icon="versions" title="可作基准的历史项目" sub={`${items.length} 个 · 选一个就按它的配置往当前单子里填，逐项可改`}
+      foot={active && <>
+        <FootNote>没有合适的也可以不用基准</FootNote>
+        <Btn kind="text" onClick={() => onPick(null)}>不用基准，逐项填</Btn>
+      </>}>
+      <div className="pick-list">
+        {items.map((c) => (
+          <div key={c.projectNo} className="pick-row">
+            <span className="pick-t">
+              <span className="m pick-no">{c.projectNo}</span>
+              <span>{c.customerName} · {c.year} · {c.deviceType}{c.deviceModel ? ` ${c.deviceModel}` : ''}</span>
+            </span>
+            <Tag>可继承 {c.inheritableSlots} 项</Tag>
+            <Btn icon="eye" onClick={() => setPeek(c.projectNo)}>预览</Btn>
+            {active && <Btn onClick={() => onPick(c.projectNo)}>用这个</Btn>}
+          </div>
+        ))}
+      </div>
+      {peek && (
+        <ProjectPreviewModal projectNo={peek} onClose={() => setPeek(null)}
+          onPick={active ? onPick : undefined} />
+      )}
+    </ResultCard>
+  );
+}
+
+/** 一份文件的版式预览：不进语料库也能看，比如刚译出来的那一版。 */
+export function DocPreviewModal({ src, fileName, onClose, page, find, note }: {
+  src: string; fileName: string; onClose: () => void; page?: number | null; find?: string | null; note?: string;
+}) {
+  useEffect(() => {
+    const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
+    window.addEventListener('keydown', esc);
+    return () => window.removeEventListener('keydown', esc);
+  }, [onClose]);
+  return (
+    <div className="modal-mask" onClick={onClose}>
+      <div className="modal-box pv" onClick={(e) => e.stopPropagation()}>
+        <div className="pv-hd">
+          <span style={{ fontSize: 13, fontWeight: 600 }}>{fileName}</span>
+          {note && <span className="hint">{note}</span>}
+          <div style={{ flexGrow: 1 }} />
+          <button className="pbtn" style={{ height: 26, fontSize: 12, padding: '0 12px' }}
+            onClick={() => void download(src, fileName)}>下载<Icon name="download" size={13} className="gi" /></button>
+          <button className="gbtn" style={{ height: 26, fontSize: 12 }} onClick={onClose}>关闭</button>
+        </div>
+        <div className="pv-body">
+          <div className="pv-main"><FileView src={src} fileName={fileName} page={page} find={find} /></div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** 整篇译文（FR-6.3）：译出来的是一份排好版的文件，所以这里给的是「看原件版式」和「下载」，
+    不是一段贴在对话里的文字。回填不了的地方、套用了哪些已审定术语，都摆在明处——
+    译文能不能对外，得由人看着这两样决定（FR-6.6）。 */
+export function TranslatedCard({ data }: { data: GenTranslated }) {
+  const [peek, setPeek] = useState(false);
+  const [more, setMore] = useState(false);
+  const zh2en = data.direction === 'zh2en';
+  const src = `/api/generate/translated/${data.taskId}.docx`;
+  return (<>
+    <ResultCard className="rc-mt" icon="lang" title={zh2en ? '英文版' : '中文版'} sub={data.fileName}
+      right={data.unfillable.length > 0 ? <Tag kind="warn">{data.unfillable.length} 处未回填</Tag> : undefined}
+      foot={<>
+        {(data.terms.length > 0 || data.unfillable.length > 0)
+          ? <Btn kind="text" iconRight={more ? 'chevUp' : 'down'} onClick={() => setMore(!more)}>{more ? '收起明细' : '看术语与未回填明细'}</Btn>
+          : <FootNote>译文能不能对外，请先看一遍版式</FootNote>}
+        <span className="rc-sp" />
+        <Btn icon="eye" onClick={() => setPeek(true)}>看版式</Btn>
+        <Btn kind="pri" icon="download" onClick={() => void download(src, data.fileName)}>下载</Btn>
+      </>}>
+      <KvList items={[
+        { name: '翻好', value: `${data.translated} / ${data.paragraphs}`, unit: '段' },
+        { name: '术语已套用', value: data.terms.length, unit: '条' },
+        { name: '没能回填', value: data.unfillable.length, unit: '处', note: data.unfillable.length > 0 ? '仍是原文' : undefined, tone: data.unfillable.length > 0 ? 'warn' : undefined },
+      ]} />
+      {(data.notice || data.draftBlank > 0 || more) && <div style={{ marginTop: 10 }}>
+        {data.notice && <Notice tone="warn" title="请先核对" detail={data.notice} />}
+        {data.draftBlank > 0 && (
+          <Notice title={`中文稿里还有 ${data.draftBlank} 项留空`} detail="译文里同样是空的。补齐后说一声「再出一版英文的」即可。" />
+        )}
+        {more && (
+          <div style={{ marginTop: data.notice || data.draftBlank > 0 ? 10 : 0 }}>
+            {data.terms.length > 0 && (
+              <>
+                <div className="case-sec-t">按已审定译法统一</div>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, marginBottom: data.unfillable.length ? 10 : 0 }}>
+                  {data.terms.map((t) => (
+                    <Tag key={t.zh + t.en}>{t.zh}<Icon name="forward" size={11} />{t.en}</Tag>
+                  ))}
+                </div>
+              </>
+            )}
+            {data.unfillable.length > 0 && (
+              <>
+                <div className="case-sec-t">没能回填，仍是原文</div>
+                <ul style={{ margin: 0, paddingLeft: 18, fontSize: 12, lineHeight: 1.8, color: 'var(--ink-2)' }}>
+                  {data.unfillable.map((u, i) => <li key={i}>{u}</li>)}
+                </ul>
+              </>
+            )}
+          </div>
+        )}
+      </div>}
+    </ResultCard>
+    {peek && <DocPreviewModal src={src} fileName={data.fileName} onClose={() => setPeek(false)} />}
+  </>);
+}
