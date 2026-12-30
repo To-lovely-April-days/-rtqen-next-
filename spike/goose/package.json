@@ -1,0 +1,1 @@
+{"name":"spike-goose","private":true,"type":"module","dependencies":{"@aaif/goose-acp":"^1.64.0","@aaif/goose-acp-client":"^1.64.0","@agentclientprotocol/sdk":"^2.16.1","ws":"^8.23.4"}}
