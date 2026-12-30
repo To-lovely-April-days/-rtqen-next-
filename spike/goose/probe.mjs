@@ -2,6 +2,7 @@
 // 这样看到的就是线上真实的样子，Python 后端以后照这个接。
 //
 // 用法：node probe.mjs <端口> <密钥> <工作文件夹> <场景> [会话编号]
+//   想自己定问什么：环境变量 PROBE_TEXT="……"（接真模型时用）
 //   场景：hello（只问好）  tool（让它跑命令）  kb（让它用我们的查资料工具）  load（重开一个老会话）  cancel（中途喊停）
 import WebSocket from "ws";
 import fs from "node:fs";
@@ -77,10 +78,19 @@ ws.on("open", async () => {
       const mcpServers = scenario === "kb"
         ? [{ type: "http", name: "steward", url: "http://127.0.0.1:18100/mcp", headers: [{ name: "X-Rtqen-User", value: "zhangsan" }] }]
         : [];
-      const s = await call("session/new", { cwd, mcpServers });
+      // locked：只给它我们点名的工具（跑命令、写文件、我们的查资料），其余自带的都不要
+      const steward = { type: "http", name: "steward", url: "http://127.0.0.1:18100/mcp", headers: [{ name: "X-Rtqen-User", value: "zhangsan" }] };
+      const _meta = scenario === "locked"
+        ? { enabledExtensions: [
+            { type: "platform", name: "developer", available_tools: ["shell", "write"] },
+            { type: "mcp", server: steward },
+          ] }
+        : undefined;
+      const s = await call("session/new", { cwd, mcpServers, ...(_meta ? { _meta } : {}) });
+      console.log("这次会话开了哪些扩展", JSON.stringify(s._meta?.extensionResults));
       sessionId = s.sessionId;
       console.log("新会话", sessionId, "附带字段", Object.keys(s).join(","));
-      const text = scenario === "hello" ? "你好" : scenario === "kb" ? "请查资料：高压釜密封" : "请跑命令看看当前文件夹";
+      const text = process.env.PROBE_TEXT ? process.env.PROBE_TEXT : scenario === "hello" ? "你好" : (scenario === "kb" || scenario === "locked") ? "请查资料：高压釜密封" : "请跑命令看看当前文件夹";
       const r = await call("session/prompt", { sessionId, prompt: [{ type: "text", text }] });
       console.log("这一轮结束", JSON.stringify(r));
     }
