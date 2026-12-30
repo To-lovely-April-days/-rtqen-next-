@@ -1,0 +1,157 @@
+"""后端入口：``create_app()``。
+
+启动：``uv run uvicorn app.main:create_app --factory --host 0.0.0.0 --port 8080``
+
+各块怎么挂上来（地基不用改）：
+- ``app/modules/<块>/models.py``：建表前自动引入；
+- ``app/modules/<块>/router.py``：里面的 ``router``（一个）和/或 ``routers``（一组）自动挂上；
+- ``app/modules/<块>/seed.py``：里面的 ``seed(db)`` 启动时跑（要能反复跑）；可选 ``ORDER``，小的先跑，默认 100；
+- ``app/tools/server.py``：有 ``mount(app)`` 就调（给 goose 的工具挂在 /mcp）；
+- ``app/goose/router.py``：有 ``router`` 就挂；
+- 上面任何一个 router.py / server.py 里有 ``on_startup(app)``、``on_shutdown(app)``（普通函数或 async 都行）就在启停时调；
+  有 ``lifespan(app)``（返回 async 上下文管理器，比如 ``@asynccontextmanager`` 包的）就在整个运行期间开着。
+
+模块还没写的不影响启动；写了但引入时报错的会直接报出来，不会被吞掉。
+"""
+from __future__ import annotations
+
+import importlib
+import importlib.util
+import inspect
+import logging
+from contextlib import AsyncExitStack, asynccontextmanager
+from pathlib import Path
+from types import ModuleType
+from typing import Any
+
+from fastapi import APIRouter, FastAPI
+
+from app.core import db as core_db
+from app.core.config import settings
+from app.core.errors import install_error_handlers
+
+log = logging.getLogger("rtqen.main")
+
+
+def _import_if_exists(name: str) -> ModuleType | None:
+    """这个模块有就引进来，没有返回 None；有但引入出错照常抛。"""
+    try:
+        spec = importlib.util.find_spec(name)
+    except ModuleNotFoundError as e:   # 上一级的包都还没有
+        if e.name and (name == e.name or name.startswith(e.name + ".")):
+            return None
+        raise
+    if spec is None:
+        return None
+    return importlib.import_module(name)
+
+
+def module_names() -> list[str]:
+    """app/modules 下面有哪些块（按名字排，accounts 排最前）。"""
+    import app.modules as pkg
+
+    names: set[str] = set()
+    for base in pkg.__path__:
+        for d in Path(base).iterdir():
+            # 是个文件夹、里面有 .py 就算一块（忘了放 __init__.py 的也认）
+            if d.is_dir() and d.name.isidentifier() and not d.name.startswith("_") and any(d.glob("*.py")):
+                names.add(d.name)
+    return sorted(names, key=lambda n: (n != "accounts", n))
+
+
+def import_models() -> None:
+    """把每块的 models.py 都引进来，建表才看得全。"""
+    for name in module_names():
+        _import_if_exists(f"app.modules.{name}.models")
+
+
+def run_seeds() -> None:
+    seeds: list[tuple[int, str, Any]] = []
+    for name in module_names():
+        mod = _import_if_exists(f"app.modules.{name}.seed")
+        fn = getattr(mod, "seed", None) if mod else None
+        if callable(fn):
+            seeds.append((int(getattr(mod, "ORDER", 100)), name, fn))
+    for _, name, fn in sorted(seeds, key=lambda s: (s[0], s[1])):
+        with core_db.session_scope() as session:
+            fn(session)
+
+
+def _routers_of(mod: ModuleType) -> list[APIRouter]:
+    out: list[APIRouter] = []
+    one = getattr(mod, "router", None)
+    if isinstance(one, APIRouter):
+        out.append(one)
+    for r in getattr(mod, "routers", None) or []:
+        if isinstance(r, APIRouter) and r not in out:
+            out.append(r)
+    return out
+
+
+async def _call(fn: Any, app: FastAPI) -> None:
+    result = fn(app)
+    if inspect.isawaitable(result):
+        await result
+
+
+def create_app() -> FastAPI:
+    settings.check()
+
+    hooked: list[ModuleType] = []
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        async with AsyncExitStack() as stack:
+            for mod in hooked:
+                if callable(getattr(mod, "lifespan", None)):
+                    await stack.enter_async_context(mod.lifespan(app))
+                if callable(getattr(mod, "on_startup", None)):
+                    await _call(mod.on_startup, app)
+            try:
+                yield
+            finally:
+                for mod in reversed(hooked):
+                    if callable(getattr(mod, "on_shutdown", None)):
+                        try:
+                            await _call(mod.on_shutdown, app)
+                        except Exception:  # noqa: BLE001 关的时候一个出错不耽误别的
+                            log.exception("关闭时出错：%s", mod.__name__)
+
+    app = FastAPI(title="rtqen 管家后端", lifespan=lifespan)
+    install_error_handlers(app)
+
+    # 表和初始数据
+    import_models()
+    engine = core_db.get_engine()
+    if settings.db_auto_create:
+        core_db.Base.metadata.create_all(engine)
+    run_seeds()
+
+    @app.get("/healthz")
+    def healthz() -> dict[str, bool]:
+        return {"ok": True}
+
+    # 各块的接口
+    for name in module_names():
+        mod = _import_if_exists(f"app.modules.{name}.router")
+        if mod is None:
+            continue
+        for r in _routers_of(mod):
+            app.include_router(r)
+        hooked.append(mod)
+
+    # 接 goose 的接口
+    goose = _import_if_exists("app.goose.router")
+    if goose is not None:
+        for r in _routers_of(goose):
+            app.include_router(r)
+        hooked.append(goose)
+
+    # 给 goose 用的工具（MCP）
+    tools = _import_if_exists("app.tools.server")
+    if tools is not None:
+        if callable(getattr(tools, "mount", None)):
+            tools.mount(app)
+        hooked.append(tools)
+
+    return app

@@ -1,0 +1,63 @@
+# 接 goose（`app/goose`）和对话的管家层（`app/modules/chat`）
+
+约定见 `docs/架构.md`，线上真实的样子见 `spike/goose/` 和 `server/tests/goose/fixtures/*.jsonl`（真 goose 1.64.0 接假模型录的）。
+
+## 文件
+
+| 文件 | 管什么 |
+|---|---|
+| `acp.py` | 和 `goose serve` 说话：WebSocket 上的 JSON-RPC。`AcpClient`：握手、新建会话（点名只开哪些工具）、重开会话、提问、喊停、回答「让不让用这个工具」。收到的每一条认成有类型的事件 |
+| `runner.py` | 每人一份 goose。`GooseRunner` 是接口，`LocalProcessRunner` 是本机进程的实现；`DockerRunner` 是留着的空壳（方法都还没做） |
+| `translate.py` | goose 的事件 → 聊天页认的 SSE 事件；重发的历史 → 和当时存的一样形状的 payload |
+| `settings.py` | 这块的环境变量（表在文件开头） |
+| `../modules/chat/turns.py` | 正在答的每一轮（后台任务，不跟着网页连接走） |
+| `../modules/chat/service.py` | 库操作、时间线怎么拼、别的块接进来的口子 |
+| `../modules/chat/router.py` | 接口 |
+| `../modules/chat/citation.py` | 回答后核对引用编号和带单位的数字（照老系统 CitationCheck） |
+
+## 一轮回答怎么走
+
+1. `POST /api/chat/completions`：核对有问答权限 → 找到或新建 `qa_session` → 起一个后台任务 `TurnRun`，这条 HTTP 连接只是在听它发的事件。
+2. 后台任务：拿到这个人的 goose（没起就起）→ goose 会话没有就新建，`_meta.enabledExtensions` 里点名：
+   我们的工具（`STEWARD_MCP_URL`，带 `Authorization: Bearer <身份令牌>`），配置了 `GOOSE_DEVELOPER_TOOLS` 才加 goose 自带的跑命令、写文件（客户账号不加）。
+   已有的会话在这份 goose 里第一次用、或者令牌过了一半寿命，就 `session/load` 一次并把新令牌换进去（实测：load 时在 `mcpServers` 里给同名的 steward，goose 就用新的请求头）。
+3. `session/prompt`，事件一条条转成 SSE（对照表在 `docs/架构.md`，形状在 `translate.py` 开头）。
+4. 结束：发 `evidence`、`verify`、`usage`、`done {messageId}`，把这一轮存成一条 `qa_message`（payload 就是聊天页打开历史时还原用的那份）。
+
+几种岔路：
+
+- **停止**：聊天页是把连接断开。服务端发现没人听了 → `session/cancel` → 把做到哪存下来（`interrupted: true`），可以「接着做」。也有明确的 `POST /api/chat/stop`。
+- **工具要批准**（`GOOSE_MODE=approve` 时）：goose 发 `session/request_permission` → 发 `ask`（确认卡）和 `done`，这一段结束，goose 那边挂着等。
+  聊天页点了选项，会把选项上的字当下一句话发到 `completions`：对上了就回给 goose，新开一段接着收（存成新的一条 `qa_message`，问题是那个选项）；
+  对不上就当不同意、那一问作罢，再把这句话当新的一问。`CHAT_ASK_MINUTES` 没人答也作罢。也有明确的 `POST /api/chat/answer`。
+- **出错**：流已经开始了，错只能当 `error {code, message}` 事件发。`INTERNAL_ERROR` 聊天页会自己重试两次；
+  `GOOSE_UNAVAILABLE`（没装、没配模型）、`MODEL_UNAVAILABLE`（连不上模型）直接照实显示。
+
+## 历史（`GET /api/qa-sessions/{id}/timeline`）
+
+聊天内容让 goose 重发一遍（`session/load`），转成 payload；编号、反馈、用时、token 用我们存的。
+两边对不上（goose 整理过上下文、数据丢了）或 goose 这会儿用不了，就全按我们存的。中间停下来问过用户的那一问也按我们存的（确认卡和回的话 goose 那边没有）。
+
+## 给做工具的人
+
+工具结果的 `structuredContent` 放 `{"rtqen": {...}}`，认的键见 `translate.py` 开头：`cards`、`sources`、`result`、`label`、`detail`、`computed`、`step.status`、`events`。
+
+- 身份令牌里的会话编号是 **我们的对话编号**（`qa_session.id`），不是 goose 的。`service.session_for_tool(db, me)` 取这条对话。
+- `turns.turn_context(对话编号)`：正在答的这一问带的设置（只查哪些库、关了哪些插件、附件……）。
+- `translate.register_tool_labels({...})`：工具在「查了几步」里显示的名字。
+- `chat.service.register_answer_listener(fn)`：`fn(db, me, message, info)`，一轮正常答完、存回答的同一个事务里叫一声。
+  `info.no_evidence`（查了资料却一条没引用）、`info.unverified`（有数字在原文里核对不上）、`info.searches`、`info.verify`。
+  回答质量那块用它建老系统的 NoEvidence / Unverified 问题单。查了却没引用时，搜过的词同时记进 `qa_message.no_result_hints`。
+- 工具结果的 `rtqen.searches`（可不给）：这一步搜了哪些词。不给时，名字是「……_search」的工具按参数里的 `query` 记。
+
+追问时引前几轮的编号：每一轮开始前，`chat.service.prior_evidence` 把这条对话以前查到的依据（工具那块的编号表里的全文，
+没有就用我们存的回答里的那份）交给 `Translator.seed_evidence`，所以「第一条再说说」里的 [1] 照样算引用、能点开、数字照样核对。
+重开对话时，画图栏里改过的图以我们存的为准（同一个 `draft` 的卡片不用 goose 重发的原样）。
+- 每一问开始前会调 `app.tools.registry.registry.begin_turn(...)`。
+
+## 测试
+
+`tests/goose/`：`test_translate.py` 用录下来的帧；标了 `goose` 的起假模型（`fake_model.py`）、假工具（`fake_steward.py`）、真的 goose、真的后端。
+`tests/chat/`：不起 goose，用照着录的帧演的假 goose（`conftest.py` 的 `ScriptedAcp`）。
+
+重录帧：照 `tests/goose/test_runner.py` 的样子起一份 goose，`AcpClient(url, on_frame=...)` 把每条来回写成 `{"dir": "in"|"out", ...}` 一行一条。

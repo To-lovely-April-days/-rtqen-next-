@@ -1,0 +1,255 @@
+"""真连通：假模型 + 真的 goose + 真起的后端，核对聊天页收到的 SSE 事件。本机没有 goose 时自动跳过。"""
+from __future__ import annotations
+
+import json
+import os
+import signal
+import time
+import uuid
+
+import pytest
+from sqlalchemy import select
+
+from app.core import db as core_db
+from app.core.identity import verify_tool_token
+from app.goose import runner as goose_runner
+from app.modules.chat.models import QaMessage, QaSession
+from tests.goose.harness import kinds, of_kind, parse_sse, read_jsonl
+
+pytestmark = pytest.mark.goose
+
+
+def saved(session_id: str) -> list[QaMessage]:
+    with core_db.session_scope() as db:
+        rows = list(db.scalars(select(QaMessage).where(QaMessage.session_id == uuid.UUID(session_id))
+                               .order_by(QaMessage.at)).all())
+        db.expunge_all()
+        return rows
+
+
+def wait_for(cond, timeout: float = 15.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        value = cond()
+        if value:
+            return value
+        time.sleep(0.05)
+    raise AssertionError("等太久了")
+
+
+@pytest.fixture()
+def user(make_user):
+    return make_user(permissions=["qa.internal"])
+
+
+def test_hello_turn(live, user, fake_services):
+    c = live.login(user.username)
+    events = live.ask(c, "你好")
+    ks = kinds(events)
+    assert ks[:2] == ["meta", "step"] and ks[-5:] == ["step", "evidence", "verify", "usage", "done"]
+    assert set(ks[2:-5]) == {"delta"}
+    assert "".join(p["text"] for p in of_kind(events, "delta")) == "你好，我是假模型。"
+    sid = events[0][1]["sessionId"]
+    think = of_kind(events, "step")[-1]
+    assert think["tool"] == "think" and think["status"] == "done" and think["more"] == "我先想一下，看看用户要什么。"
+    assert of_kind(events, "usage")[0]["output"] == 30
+    assert of_kind(events, "usage")[0]["size"] == 1000000                 # 模型容量按配置的 100 万
+    (m,) = saved(sid)
+    assert str(m.id) == events[-1][1]["messageId"] and m.answer == "你好，我是假模型。"
+    assert [r["id"] for r in c.get("/api/qa-sessions").json()] == [sid]
+    # 这个人的 goose 起在他自己的目录里
+    assert (fake_services.root / str(user.id) / "root").is_dir()
+    assert (fake_services.root / str(user.id) / "work" / sid).is_dir()
+    # goose 交给模型的工具：只有我们点名的（加载技能关不掉），没有跑命令、写文件、装扩展那些
+    tools = [t["function"]["name"] for t in read_jsonl(fake_services.log_dir / "requests.jsonl")[-1]["body"].get("tools") or []]
+    assert sorted(tools) == ["load_skill", "steward__kb_search"]
+
+
+def test_tool_turn_with_approval(live, user, fake_services):
+    c = live.login(user.username)
+    first = live.ask(c, "请查资料：高压釜密封")
+    assert kinds(first) == ["meta", "step", "delta", "delta", "step", "ask", "done"]
+    sid = first[0][1]["sessionId"]
+    call = first[4][1]
+    assert (call["tool"], call["label"], call["detail"], call["status"]) == ("kb_search", "搜资料", "高压釜 密封", "running")
+    card = of_kind(first, "ask")[0]
+    assert card["question"] == "助手要用「搜资料」：高压釜 密封。允许吗？"
+    assert "允许这一次" in [o["label"] for o in card["options"]]
+    assert read_jsonl(fake_services.log_dir / "tool_calls.jsonl") == []          # 没批准之前工具没被调
+
+    second = live.ask(c, "允许这一次", sid)                                        # 聊天页点选项就是这么发的
+    ks = kinds(second)
+    assert ks[:3] == ["meta", "step", "step"] and ks[-4:] == ["evidence", "verify", "usage", "done"]
+    steps = [p for p in of_kind(second, "step") if p["id"] == call["id"]]
+    assert steps[0]["status"] == "running"
+    assert any("正在查第 2 个资料库" in s["detail"] for s in steps)                # 工具中途报的进度
+    assert steps[-1]["status"] == "done" and steps[-1]["result"] == "1 条"
+    art = of_kind(second, "artifact")[0]
+    assert art["kind"] == "table" and art["step"] == call["id"] and art["rows"] == [["高压釜操作规程.pdf", "12"]]
+    answer = "".join(p["text"] for p in of_kind(second, "delta"))
+    assert answer == "密封面每次开釜后都要检查，压力不超过 10 MPa [1]。"
+    used = of_kind(second, "evidence")[0]["used"]
+    assert used[0]["n"] == 1 and used[0]["title"] == "高压釜操作规程.pdf" and used[0]["highlights"]
+    assert of_kind(second, "verify")[0] == {"cited": 1, "checked": 1, "verified": 1, "issues": [], "missingRefs": []}
+
+    # 工具收到的身份：就是这个人、这条对话
+    (tool_call,) = read_jsonl(fake_services.log_dir / "tool_calls.jsonl")
+    ident = verify_tool_token(tool_call["authorization"])
+    assert ident.user_id == user.id and ident.session_id == sid
+    # 卡片数据只给界面：模型看到的工具结果里没有
+    last_request = json.dumps(read_jsonl(fake_services.log_dir / "requests.jsonl")[-1], ensure_ascii=False)
+    assert "密封面每次开釜后检查" in last_request and "查到的资料" not in last_request and "rtqen" not in last_request
+
+    rows = saved(sid)
+    assert len(rows) == 2 and rows[0].payload["answered"] == "允许这一次" and rows[1].answer == answer
+    assert rows[1].payload["artifacts"][0]["kind"] == "table"
+
+
+def test_cancel_by_disconnect_saves_half_answer_and_session_stays_usable(live, user, fake_services):
+    c = live.login(user.username)
+    sid = None
+    text = ""
+    with c.stream("POST", "/api/chat/completions", json={"question": "慢慢说"}) as r:
+        buf = ""
+        for chunk in r.iter_text():
+            buf += chunk
+            events = parse_sse(buf)
+            sid = events[0][1]["sessionId"] if events else None
+            text = "".join(p["text"] for p in of_kind(events, "delta"))
+            if "第 3 句。" in text:
+                break                                   # 聊天页的「停止」：把连接断开
+    assert sid
+    rows = wait_for(lambda: [m for m in saved(sid) if m.payload.get("interrupted")])
+    m = rows[0]
+    assert m.question == "慢慢说" and m.answer.startswith("第 1 句。第 2 句。第 3 句。")
+    assert len(m.answer) < len("第 199 句。") * 100            # goose 真的停了，没有说完
+    assert m.payload["steps"][0]["more"].startswith("想第 1 点。")
+    from app.modules.chat.turns import manager
+    wait_for(lambda: manager.runs.get(uuid.UUID(sid)) is None)
+    # 明确的停止接口：没有在答的时候返回 false
+    assert c.post("/api/chat/stop", json={"sessionId": sid}).json() == {"stopped": False}
+    # 同一条对话接着能问
+    events = live.ask(c, "你好", sid)
+    assert events[-1][0] == "done" and "".join(p["text"] for p in of_kind(events, "delta")) == "你好，我是假模型。"
+
+
+def test_stop_endpoint_ends_the_stream_normally(live, user):
+    import threading
+
+    c = live.login(user.username)
+    c2 = live.login(user.username) if False else c
+    got: dict = {}
+
+    def listen() -> None:
+        with c.stream("POST", "/api/chat/completions", json={"question": "慢慢说"}) as r:
+            buf = ""
+            for chunk in r.iter_text():
+                buf += chunk
+                got["events"] = parse_sse(buf)
+
+    t = threading.Thread(target=listen)
+    t.start()
+    wait_for(lambda: of_kind(got.get("events") or [], "delta"))
+    sid = got["events"][0][1]["sessionId"]
+    assert c2.post("/api/chat/stop", json={"sessionId": sid}).json() == {"stopped": True}
+    t.join(20)
+    assert not t.is_alive() and got["events"][-1][0] == "done"          # 喊停也算正常结束
+    assert saved(sid)[0].payload["interrupted"] is True
+
+
+def test_history_reload_from_goose(live, user, fake_services):
+    c = live.login(user.username)
+    sid = live.ask(c, "你好")[0][1]["sessionId"]
+    live.ask(c, "请查资料：高压釜密封", sid)
+    live.ask(c, "允许这一次", sid)
+    live.ask(c, "你好", sid)
+    rows = saved(sid)
+    assert len(rows) == 4
+    # 把我们存的第一条回答改掉：时间线里还是 goose 存的原话，说明聊天内容是从 goose 重发来的
+    with core_db.session_scope() as db:
+        db.get(QaMessage, rows[0].id).answer = "（我们这边存的被改过）"
+
+    def check() -> None:
+        tl = c.get(f"/api/qa-sessions/{sid}/timeline").json()
+        turns = tl["turns"]
+        assert [t["text"] for t in turns if t["role"] == "user"] == ["你好", "请查资料：高压釜密封", "允许这一次", "你好"]
+        bots = [t for t in turns if t["role"] == "assistant"]
+        assert bots[0]["text"] == "你好，我是假模型。" and bots[0]["messageId"] == str(rows[0].id)
+        p0 = json.loads(bots[0]["payload"])
+        assert p0["kind"] == "assistant" and p0["steps"][0]["more"] == "我先想一下，看看用户要什么。"
+        assert p0["seconds"] is not None and p0["tokens"] == 30               # 用时和 token 是我们存的
+        # 停下来问过用户的那一问：确认卡、回的话、接着做出来的卡片和依据都在
+        ask_p, final_p = json.loads(bots[1]["payload"]), json.loads(bots[2]["payload"])
+        assert ask_p["ask"]["question"].startswith("助手要用「搜资料」") and ask_p["answered"] == "允许这一次"
+        assert final_p["artifacts"][0]["kind"] == "table" and final_p["evidence"]["used"][0]["n"] == 1
+        assert bots[3]["text"] == "你好，我是假模型。" and bots[3]["messageId"] == str(rows[3].id)
+
+    check()
+    # 后端那份 goose 重启以后（闲置被关、机器重启）：历史还在，照样重发出来
+    inst = goose_runner.get_runner().get(user.id)
+    old_pid = inst.process.pid
+    os.kill(old_pid, signal.SIGKILL)
+    wait_for(lambda: inst.process.returncode is not None)
+    check()
+    assert goose_runner.get_runner().get(user.id).process.pid != old_pid
+    # 重开的会话接着能用，工具拿到的还是这个人的身份（新发的令牌）
+    live.ask(c, "请查资料：再查一次", sid)
+    events = live.ask(c, "允许这一次", sid)
+    assert events[-1][0] == "done" and of_kind(events, "artifact")
+    calls = read_jsonl(fake_services.log_dir / "tool_calls.jsonl")
+    assert len(calls) == 2
+    assert all(verify_tool_token(x["authorization"]).user_id == user.id for x in calls)
+    with core_db.session_scope() as db:
+        assert db.get(QaSession, uuid.UUID(sid)).goose_session_id      # 还是原来那个 goose 会话
+    assert of_kind(events, "notice") == []
+
+
+def test_each_user_gets_their_own_goose_and_cannot_open_others_history(live, make_user, fake_services):
+    a, b = make_user(permissions=["qa.internal"]), make_user(permissions=["qa.internal"])
+    ca, cb = live.login(a.username), live.login(b.username)
+    sid = live.ask(ca, "你好")[0][1]["sessionId"]
+    live.ask(cb, "你好")
+    runner = goose_runner.get_runner()
+    ia, ib = runner.get(a.id), runner.get(b.id)
+    assert ia.process.pid != ib.process.pid and ia.root_dir != ib.root_dir
+    assert cb.get(f"/api/qa-sessions/{sid}/timeline").status_code == 404
+    assert cb.post("/api/chat/stop", json={"sessionId": sid}).status_code == 404
+
+
+def test_model_down_becomes_error_event(live, user, fake_services, monkeypatch):
+    from app.goose.settings import goose_settings
+
+    c = live.login(user.username)
+    # 模型地址指到一个没人听的端口：这一轮以 error 事件收场，不挂着不动，也不把 goose 的英文报错当回答
+    monkeypatch.setattr(goose_settings, "openai_host", "http://127.0.0.1:9")
+    events = live.ask(c, "你好")
+    assert events[-1][0] == "error" and events[-1][1]["code"] == "MODEL_UNAVAILABLE"
+    assert "连不上公司的模型" in events[-1][1]["message"]
+    assert of_kind(events, "replace")[-1] == {"text": ""}
+    assert saved(events[0][1]["sessionId"]) == []
+
+
+def test_whole_chain_with_our_real_tools(live, user, fake_services, kb, monkeypatch):
+    """不用假工具：goose 连后端自己的 /mcp（app/tools），带着我们发的身份令牌，查的是这个人看得到的资料。"""
+    pytest.importorskip("app.tools.server")
+    from app.goose.settings import goose_settings
+
+    monkeypatch.setattr(goose_settings, "steward_mcp_url", f"{live.base}/mcp")
+    monkeypatch.setattr(goose_settings, "goose_mode", "auto")              # 我们自己的工具不用每次问
+    ds = kb.ensure_dataset("tech", "技术资料")
+    kb.add_text(ds, "高压釜操作规程.txt", "密封面每次开釜后检查，发现划痕要研磨。设计压力 10 MPa。")
+    c = live.login(user.username)
+    events = live.ask(c, "请查资料：高压釜密封")
+    assert events[-1][0] == "done", events
+    assert "ask" not in kinds(events) and of_kind(events, "notice") == []
+    steps = [p for p in of_kind(events, "step") if p["tool"] == "search_knowledge"]
+    assert steps and steps[0]["status"] == "running" and steps[-1]["status"] == "done"
+    # 这一步的名字和右边那句结果是工具自己报的（工具认出了令牌里的人，才会走到这一步）
+    assert steps[-1]["label"] == "搜索资料" and steps[-1]["result"]
+    m = saved(events[0][1]["sessionId"])[0]
+    assert "interrupted" not in m.payload and [x["tool"] for x in m.payload["steps"]] == ["think", "search_knowledge"]
+    # 查不查得到要看资料那块给这个人算出的可见范围；查到了的话，依据要按引用进「用到的」
+    if steps[-1]["result"].startswith("找到"):
+        used = of_kind(events, "evidence")[0]["used"]
+        assert [u["n"] for u in used] == [1] and used[0]["title"] == "高压釜操作规程.txt"
+        assert of_kind(events, "verify")[0]["verified"] == 1

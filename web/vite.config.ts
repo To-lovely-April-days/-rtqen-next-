@@ -47,12 +47,13 @@ function vendor(): Plugin {
   }
 }
 
-// 开发期 /api 直通本机后端；生产由反向代理承担同源。
-// API_TARGET / PORT 可指到总部节点（同一份代码，换一组配置渲染为总部审核台）。
+// 开发时 /api 直接转给本机的 Python 后端（默认 8290 端口）；正式环境由 nginx 转。
+// 后端在本机这样起：cd server && uv run uvicorn app.main:create_app --factory --port 8290
+// 要连别处的后端就设 API_TARGET；PORT 改界面自己的端口。
 export default defineConfig({
   plugins: [react(), vendor()],
   server: {
     port: Number(process.env.PORT ?? 5173),
-    proxy: { '/api': { target: process.env.API_TARGET ?? 'http://127.0.0.1:5210', changeOrigin: false } },
+    proxy: { '/api': { target: process.env.API_TARGET ?? 'http://127.0.0.1:8290', changeOrigin: false } },
   },
 })

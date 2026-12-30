@@ -1,0 +1,113 @@
+"""接 goose 这块自己的配置，全部从环境变量读（也认 server/.env）。
+
+用法：``from app.goose.settings import goose_settings``。
+
+| 环境变量 | 默认 | 说明 |
+|---|---|---|
+| ``GOOSE_BIN`` | 自动找 | goose 程序的路径。不给就依次找：PATH 里的 goose、仓库里 spike/goose 装的那份 |
+| ``GOOSE_ROOT`` | ``./data/goose`` | 每人一份的数据放哪：``<这里>/<账号编号>/root``（goose 自己的数据）和 ``/work``（工作文件夹） |
+| ``GOOSE_RUNNER`` | ``local`` | ``local`` = 本机进程；``docker`` = 每人一个容器（还没做） |
+| ``GOOSE_PROVIDER`` | ``openai`` | 公司模型按 OpenAI 兼容接口接 |
+| ``OPENAI_HOST`` | 空 | 公司模型的地址，如 ``http://10.0.0.5:8000`` |
+| ``OPENAI_API_KEY`` | 空 | 公司模型的密钥 |
+| ``GOOSE_MODEL`` | 空 | 模型名 |
+| ``GOOSE_CONTEXT_LIMIT`` | ``1000000`` | 模型一次能装多少（goose 默认当 12.8 万） |
+| ``GOOSE_MODE`` | ``auto`` | ``auto`` 工具不用问；``approve`` 每个工具都问用户；``smart_approve`` 只问敏感的 |
+| ``GOOSE_IDLE_MINUTES`` | ``30`` | 一个人这么久没用，他那份 goose 就关掉 |
+| ``GOOSE_START_TIMEOUT`` | ``30`` | 等 goose 起来最多几秒 |
+| ``GOOSE_DEVELOPER_TOOLS`` | 空 | goose 自带的「跑命令、写文件」开哪几个，逗号隔开（如 ``shell,write``）。空着就不开。**只在隔离环境里开** |
+| ``STEWARD_MCP_URL`` | ``http://127.0.0.1:8080/mcp`` | 我们自己的工具（app/tools）对 goose 的地址 |
+| ``CHAT_MAX_RUNNING`` | ``6`` | 同时在答的对话最多几路（多的排队），免得把模型打满 |
+| ``CHAT_ASK_MINUTES`` | ``30`` | 助手停下来问「让不让用这个工具」，这么久没人答就当不同意、这一轮结束 |
+"""
+from __future__ import annotations
+
+import shutil
+from pathlib import Path
+
+from pydantic import field_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class GooseSettings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+
+    goose_bin: str = ""
+    goose_root: str = "./data/goose"
+    goose_runner: str = "local"
+
+    goose_provider: str = "openai"
+    openai_host: str = ""
+    openai_api_key: str = ""
+    goose_model: str = ""
+    goose_context_limit: int = 1_000_000
+    goose_mode: str = "auto"
+
+    goose_idle_minutes: float = 30
+    goose_start_timeout: float = 30
+    goose_developer_tools: list[str] | str = []
+
+    steward_mcp_url: str = "http://127.0.0.1:8080/mcp"
+
+    chat_max_running: int = 6
+    chat_ask_minutes: float = 30
+
+    @field_validator("goose_developer_tools", mode="before")
+    @classmethod
+    def _split(cls, v):  # noqa: ANN001
+        if isinstance(v, str):
+            v = v.strip()
+            if v.startswith("["):
+                return v          # JSON 写法交给 pydantic
+            return [x.strip() for x in v.split(",") if x.strip()]
+        return v
+
+    @property
+    def developer_tools(self) -> list[str]:
+        v = self.goose_developer_tools
+        return [x for x in v if x] if isinstance(v, list) else []
+
+
+goose_settings = GooseSettings()
+
+# 仓库里试验时装的那份（开发机上用）
+_SPIKE = Path(__file__).resolve().parents[3] / "spike" / "goose" / "node_modules"
+
+
+def _native_beside(path: Path) -> Path | None:
+    """npm 装的 goose 是个要 node 才能跑的壳，真程序在旁边的 @aaif/goose-binary-*/bin/goose。直接用真的：
+    不依赖 node，关的时候也不会只关掉壳。"""
+    try:
+        real = path.resolve()
+    except OSError:
+        return None
+    for up in real.parents:
+        if up.name == "@aaif":
+            for d in sorted(up.glob("goose-binary-*")):
+                cand = d / "bin" / "goose"
+                if cand.is_file():
+                    return cand
+            return None
+    return None
+
+
+def resolve_goose_bin(configured: str | None = None) -> str | None:
+    """找 goose 程序；找不到返回 None。"""
+    configured = goose_settings.goose_bin if configured is None else configured
+    candidates: list[Path] = []
+    if configured:
+        candidates.append(Path(configured).expanduser())
+    else:
+        found = shutil.which("goose")
+        if found:
+            candidates.append(Path(found))
+        candidates.append(_SPIKE / ".bin" / "goose")
+    for c in candidates:
+        if not c.exists():
+            continue
+        if c.is_symlink() or c.suffix in (".mjs", ".js"):
+            native = _native_beside(c)
+            if native is not None:
+                return str(native)
+        return str(c)
+    return None

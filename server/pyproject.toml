@@ -1,0 +1,40 @@
+[project]
+name = "rtqen-server"
+version = "0.1.0"
+description = "管家后端（Python 版）：账号、权限、资料、对话的管家层和给 goose 用的工具"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.30",
+    "sqlalchemy>=2.0",
+    "psycopg[binary]>=3.2",
+    "pydantic-settings>=2.4",
+    "pyjwt>=2.9",
+    "python-multipart>=0.0.9",
+    "httpx>=0.27",
+    "websockets>=13",
+    "mcp>=2,<3",
+    "openpyxl>=3.1",
+    "python-docx>=1.1",
+    "pypdf>=5",
+    "pillow>=10",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+    "pytest-asyncio>=0.24",
+    "anyio>=4",
+]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+markers = [
+    "goose: 要本机装好的 goose 才能跑的真连通测试，没有时自动跳过",
+]

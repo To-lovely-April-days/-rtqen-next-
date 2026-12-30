@@ -1,0 +1,164 @@
+# 新系统（rtqen-next）的部署文件。没在服务器上跑过。
+#
+#   cd deploy && cp .env.example .env    （填好 .env 里标了「必填」的三项）
+#   docker compose build
+#   docker compose up -d
+#
+# 起三个容器：
+#   pg      PostgreSQL 16，自己的数据卷、自己的库（rtqen），和老系统的数据库互不相干
+#   server  管家后端（Python），goose 也装在这个镜像里，每个人的 goose 由后端在容器里起
+#   web     界面（nginx）              → http://服务器地址:8280
+#
+# 端口（都能在 .env 里改）：
+#   8280  界面，同事访问的就是它
+#   8290  后端接口，默认只绑在服务器自己身上（127.0.0.1），排查问题用；同事的浏览器走 8280，由 nginx 转给后端
+# 和这些都不重：老系统 8080 8081 8082 8090 8091 8093；模型 172.17.0.1 的 8000–8003；
+# RAGFlow 8180 8143 9380 9381 1200 3306 9000 9001 6379 4222 8222。
+#
+# 项目名是 rtqen（老系统是 htagent），所以容器、网络、数据卷的名字都带 rtqen 前缀，不会和老系统的混在一起。
+name: rtqen
+
+services:
+  pg:
+    # 用的是老系统同一个数据库镜像：服务器上已经有了，不用再拉。新系统用不到里面的向量功能（查资料交给 RAGFlow 了），
+    # 想换成官方的小镜像可以在 .env 里设 PG_IMAGE=docker.m.daocloud.io/library/postgres:16-alpine（要在第一次启动之前定）
+    image: ${PG_IMAGE:-docker.m.daocloud.io/pgvector/pgvector:pg16}
+    environment:
+      POSTGRES_USER: rtqen
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?请在 deploy/.env 里填 POSTGRES_PASSWORD}
+      POSTGRES_DB: rtqen
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    # 不对外开端口。要在服务器上直接连库，用：docker compose exec pg psql -U rtqen rtqen
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U rtqen -d rtqen"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
+
+  server:
+    build:
+      context: ../server
+      # 取 goose 的脚本（和事先放好的 goose 包）在 deploy/goose-dist 里
+      additional_contexts:
+        goose-dist: ./goose-dist
+      args:
+        PY_IMAGE: ${PY_IMAGE:-docker.m.daocloud.io/library/python:3.12-slim-trixie}
+        PIP_INDEX: ${PIP_INDEX:-https://pypi.tuna.tsinghua.edu.cn/simple}
+        NPM_REGISTRY: ${GOOSE_NPM_REGISTRY:-https://registry.npmmirror.com,https://registry.npmjs.org}
+        GOOSE_VERSION: ${GOOSE_VERSION:-1.64.0}
+        WITH_PG_CLIENT: ${WITH_PG_CLIENT:-1}
+    image: rtqen-server
+    depends_on:
+      pg:
+        condition: service_healthy
+    # .env 里的设置整份交给后端（后端只认它认识的，别的忽略）
+    env_file:
+      - .env
+    environment:
+      # 这几项由这里拼好或把关（没填就不让启动），盖过 .env 里同名的
+      DATABASE_URL: "postgresql+psycopg://rtqen:${POSTGRES_PASSWORD:?请在 deploy/.env 里填 POSTGRES_PASSWORD}@pg:5432/rtqen"
+      JWT_SIGNING_KEY: ${JWT_SIGNING_KEY:?请在 deploy/.env 里填 JWT_SIGNING_KEY（至少 32 个字符）}
+      JWT_ALLOW_INSECURE_DEV_KEY: "false"
+      SEED_ADMIN_PASSWORD: ${SEED_ADMIN_PASSWORD:?请在 deploy/.env 里填 SEED_ADMIN_PASSWORD（系统管理员的初始口令）}
+    volumes:
+      # 上传的文件、每个人的 goose 数据和工作文件夹
+      - server-data:/app/data
+    # 容器里要连服务器本机上的东西（公司模型 8000–8003、RAGFlow 9380）时，地址写 host.docker.internal
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    networks: [default, sandbox]
+    ports:
+      - "${API_BIND:-127.0.0.1}:${API_PORT:-8290}:8080"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=3).status == 200 else 1)"]
+      interval: 10s
+      timeout: 5s
+      start_period: 40s
+      retries: 6
+    restart: unless-stopped
+
+  web:
+    build:
+      context: ../web
+      args:
+        NODE_IMAGE: ${NODE_IMAGE:-docker.m.daocloud.io/library/node:22-alpine}
+        NGINX_IMAGE: ${NGINX_IMAGE:-docker.m.daocloud.io/library/nginx:1.27-alpine}
+        NPM_REGISTRY: ${NPM_REGISTRY:-https://registry.npmmirror.com}
+    image: rtqen-web
+    depends_on:
+      server:
+        condition: service_healthy
+    environment:
+      API_TARGET: "http://server:8080"
+    ports:
+      - "${WEB_PORT:-8280}:80"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1/index.html || exit 1"]
+      interval: 10s
+      timeout: 3s
+      start_period: 10s
+      retries: 6
+    restart: unless-stopped
+
+  # ── 助手做文件、开网页用的三个工具容器（可选）──
+  # 直接用老系统已经构建好的镜像（htagent-sandbox / htagent-office / htagent-browser），不重新构建，也不去网上拉。
+  # 这里是另起一份，不是去连老系统正在跑的那几个：这样以后老系统停掉，新系统不受影响；代价是多占一份内存。
+  # 默认不启动，要用时加 --profile tools：
+  #   docker compose --profile tools up -d
+  # 启动后后端在容器里用这些地址找它们：http://sandbox:8000  http://office:3000  http://browser:8100
+  # 镜像不在（老系统没装过工具容器）会直接报错说找不到镜像；那就先到老系统的仓库里把它们构建出来。
+  sandbox:
+    # 跑代码的隔离环境：不接外网、文件系统只读、去掉全部特权、限 CPU / 内存 / 进程数
+    image: ${SANDBOX_IMAGE:-htagent-sandbox}
+    pull_policy: never
+    profiles: [tools]
+    networks: [sandbox]
+    read_only: true
+    tmpfs:
+      - /tmp:size=512m,mode=1777
+    mem_limit: 2g
+    cpus: 1.5
+    pids_limit: 128
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+
+  office:
+    # 导出 PDF、检查助手做的文件（LibreOffice）
+    image: ${OFFICE_IMAGE:-htagent-office}
+    pull_policy: never
+    profiles: [tools]
+    tmpfs:
+      - /tmp:size=512m,mode=1777
+    mem_limit: 2g
+    cpus: 1.5
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+
+  browser:
+    # 内置浏览器（Chromium + Playwright）
+    image: ${BROWSER_IMAGE:-htagent-browser}
+    pull_policy: never
+    profiles: [tools]
+    environment:
+      MAX_SESSIONS: ${BROWSER_MAX_SESSIONS:-4}
+      MAX_TABS: ${BROWSER_MAX_TABS:-8}
+      IDLE_MINUTES: ${BROWSER_IDLE_MINUTES:-15}
+    shm_size: 1g
+    mem_limit: 3g
+    cpus: 2
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+
+networks:
+  # 跑代码的容器只接这张网，这张网出不了外网；后端同时接默认网和这张网
+  sandbox:
+    internal: true
+
+volumes:
+  pgdata:
+  server-data:
