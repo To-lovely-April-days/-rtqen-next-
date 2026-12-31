@@ -163,6 +163,8 @@ class Report:
     not_moved: dict[str, int] = field(default_factory=dict)       # 不搬、但老库里有数据的表
     kept_files: list[str] = field(default_factory=list)           # 新系统里已有同名、大小不一样的，没覆盖
     kept_files_count: int = 0
+    replaced_files: list[str] = field(default_factory=list)       # 新系统刚生成的同名文件，换成老系统的
+    pictures_left: int = 0                                        # 老知识库抠的图，没复制
     problems: list[str] = field(default_factory=list)
 
     def as_dict(self) -> dict[str, Any]:
@@ -197,6 +199,11 @@ class Report:
         if self.missing_files_count:
             lines.append(f"！库里有记录、磁盘上找不到原件的：{self.missing_files_count} 份。前几个：")
             lines.extend(f"    {k}" for k in self.missing_files[:20])
+        if self.pictures_left:
+            lines.append(f"老知识库从原件里抠的图 {self.pictures_left} 个，新系统用不上，不复制")
+        if self.replaced_files:
+            lines.append(f"新系统自己生成的 {len(self.replaced_files)} 个同名文件换成老系统的（新的改名留着）："
+                         + "、".join(self.replaced_files[:20]))
         if self.kept_files_count:
             lines.append(f"！新系统里已经有同名但大小不一样的：{self.kept_files_count} 个，没有覆盖。前几个：")
             lines.extend(f"    {k}" for k in self.kept_files[:20])
@@ -721,8 +728,12 @@ def hide_private(dst: Any, targets: dict[str, Any]) -> None:
             dst.execute(update(log).where(log.c.id == row_id).values(detail=new))
 
 
-def copy_files(src_dir: Path, dst_dir: Path, report: Report, apply: bool) -> None:
-    """原件：照原来的相对路径复制。目标已经有、大小一样的跳过。"""
+def copy_files(src_dir: Path, dst_dir: Path, report: Report, apply: bool, *, old_wins: bool = False,
+               not_needed: frozenset[str] = frozenset()) -> None:
+    """原件：照原来的相对路径复制。目标已经有、大小一样的跳过。
+
+    ``old_wins``：同名、大小不一样时用老系统的（搬进空库时：那是新系统刚起来自己生成的，比如线索清单），
+    新系统那份改名留着。``not_needed``：老知识库从原件里抠的图，不复制。"""
     if not src_dir.is_dir():
         raise MigrationError(f"--files-from 给的不是文件夹：{src_dir}")
     disk = dst_dir
@@ -734,6 +745,9 @@ def copy_files(src_dir: Path, dst_dir: Path, report: Report, apply: bool) -> Non
         rel = path.relative_to(src_dir)
         if old_rows.skip_file(rel.as_posix()):
             continue
+        if rel.as_posix() in not_needed:
+            report.pictures_left += 1
+            continue
         report.files_total += 1
         if not os.access(path, os.R_OK):
             unreadable += 1
@@ -743,7 +757,11 @@ def copy_files(src_dir: Path, dst_dir: Path, report: Report, apply: bool) -> Non
         if dest.is_file() and dest.stat().st_size == size:
             report.files_same += 1
             continue
-        if dest.is_file():                             # 两个老库各有一个同名的，或新系统里已经改过：不覆盖
+        if dest.is_file() and old_wins:
+            report.replaced_files.append(rel.as_posix())
+            if apply:
+                os.replace(dest, dest.with_name(dest.name + ".before-move"))
+        elif dest.is_file():                           # 两个老库各有一个同名的，或新系统里已经改过：不覆盖
             report.kept_files_count += 1
             if len(report.kept_files) < 50:
                 report.kept_files.append(str(rel))
@@ -779,6 +797,7 @@ def migrate(source_url: str, target_url: str, *, apply: bool = False, merge: boo
     from sqlalchemy import MetaData, create_engine, func, inspect, select, text
 
     report = Report(applied=apply)
+    pictures: frozenset[str] = frozenset()
     names = [t for t in TABLES if not only or t in only]
     unknown = sorted(set(only or []) - set(TABLES))
     if unknown:
@@ -829,6 +848,8 @@ def migrate(source_url: str, target_url: str, *, apply: bool = False, merge: boo
                     helper.after(name)
                     if name == "doc_share":
                         hide_private(dst, targets)     # 先定下哪些没分享，后面搬对话时要用
+                if files_from and "doc_image" in in_source:
+                    pictures = frozenset(src.scalars(text("SELECT DISTINCT file_key FROM doc_image WHERE file_key IS NOT NULL")))
                 if {"document", "doc_share", "audit_log"} & set(names):
                     hide_private(dst, targets)
                 if dst.dialect.name == "postgresql" and apply:
@@ -856,7 +877,7 @@ def migrate(source_url: str, target_url: str, *, apply: bool = False, merge: boo
         if files_from:
             if not files_to:
                 raise MigrationError("给了 --files-from 就要同时给 --files-to（新系统的 FILES_ROOT）。")
-            copy_files(Path(files_from), Path(files_to), report, apply and copy)
+            copy_files(Path(files_from), Path(files_to), report, apply and copy, old_wins=not merge, not_needed=pictures)
             report.files_only_counted = apply and not copy
     finally:
         src_engine.dispose()

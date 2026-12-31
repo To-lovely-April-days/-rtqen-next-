@@ -55,49 +55,30 @@ echo 'vm.max_map_count=262144' | sudo tee -a /etc/sysctl.conf
 
 第二条是让重启后还生效。
 
-### 4. 下载安装文件
+### 4. 放安装文件
+
+安装文件是官方 v1.1.0 的 `docker` 文件夹（一定要和镜像同一个版本），打成了 `ragflow-1.1.0.zip`，里面网页端口已经改成 8180 / 8143，也已经允许连公司内部的模型地址。传到服务器的 `/srv/rtqen-next/` 里。
 
 ```bash
-sudo mkdir -p /srv/ragflow && sudo chown $USER /srv/ragflow && cd /srv/ragflow
+sudo mkdir -p /srv/ragflow && sudo chown $USER /srv/ragflow
 ```
 
 ```bash
-curl -L -o ragflow-v1.1.0.tar.gz https://github.com/infiniflow/ragflow/archive/refs/tags/v1.1.0.tar.gz
+unzip -q -o /srv/rtqen-next/ragflow-1.1.0.zip -d /srv/ragflow
 ```
 
+### 5. 换掉默认密码
+
+默认密码是公开的，这些端口公司内网又都连得到。**一定要在第一次启动之前做，只做一次**。新密码只写进 `.env`，不显示：
+
 ```bash
-tar xzf ragflow-v1.1.0.tar.gz && cd ragflow-1.1.0/docker && ls
+cd /srv/ragflow/ragflow-1.1.0/docker && P=$(openssl rand -hex 16) && sed -i "s/=infini_rag_flow$/=$P/; s/^ADMIN_DEFAULT_PASSWORD=admin$/ADMIN_DEFAULT_PASSWORD=$P/" .env
 ```
 
-应该能看到 `.env`（要 `ls -a` 才显示）、`docker-compose.yml` 等。
-如果 GitHub 下不动，告诉我，我把这个 `docker` 文件夹打成一个小包，你传上去。
-
-### 5. 改设置（在 `/srv/ragflow/ragflow-1.1.0/docker` 里）
-
-改网页端口：
+检查。应该输出 `0`（没有默认密码了）：
 
 ```bash
-sed -i 's/^SVR_WEB_HTTP_PORT=80$/SVR_WEB_HTTP_PORT=8180/; s/^SVR_WEB_HTTPS_PORT=443$/SVR_WEB_HTTPS_PORT=8143/' .env
-```
-
-允许它连公司内部的模型地址（新版默认不许连内部地址，不开这个就接不上公司模型）：
-
-```bash
-sed -i 's/^ALLOW_ANY_HOST=0$/ALLOW_ANY_HOST=1/' .env
-```
-
-把默认密码换成随机的（默认密码是公开的，而且这些端口公司内网都能连到）：
-
-```bash
-P=$(openssl rand -hex 16); sed -i "s/=infini_rag_flow$/=$P/; s/^ADMIN_DEFAULT_PASSWORD=admin$/ADMIN_DEFAULT_PASSWORD=$P/" .env; echo "新密码：$P"
-```
-
-把打印出来的密码记下来。**这一步必须在第一次启动之前做**，启动过再改就不生效了。
-
-检查改对了没有：
-
-```bash
-grep -E '^(SVR_WEB_HTTP_PORT|SVR_WEB_HTTPS_PORT|ALLOW_ANY_HOST|RAGFLOW_IMAGE|MYSQL_PASSWORD|ADMIN_DEFAULT_PASSWORD)=' .env
+grep -cE '=infini_rag_flow$|^ADMIN_DEFAULT_PASSWORD=admin$' /srv/ragflow/ragflow-1.1.0/docker/.env
 ```
 
 ### 6. 拉镜像（走 daocloud 转发，后台跑）

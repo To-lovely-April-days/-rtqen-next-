@@ -505,10 +505,32 @@ def test_files_already_there_are_not_overwritten(dbs):
     (new_files / "2026" / "05" / "a_手册.pdf").write_bytes(b"new")
     (files / "made").mkdir()
     (files / "made" / "x-mesh4.json").write_bytes(b"{}")
-    report = m.migrate(old, new, apply=True, files_from=files, files_to=new_files)
+    m.migrate(old, new, apply=True)
+    report = m.migrate(old, new, apply=True, merge=True, files_from=files, files_to=new_files)
     assert (new_files / "2026" / "05" / "a_手册.pdf").read_bytes() == b"new" and report.kept_files == ["2026/05/a_手册.pdf"]
     assert not (new_files / "made").exists() and not list(new_files.rglob("*.part"))
     assert report.free_bytes and "没有覆盖" in report.text()
+
+
+def test_files_the_new_system_made_give_way_and_old_pictures_stay_behind(dbs):
+    """搬进空库：线索清单这种新系统刚起来自己生成的，换成老系统攒下的那份。老知识库抠的图不复制。"""
+    old, new, files, new_files = dbs
+    for root, body in ((files, b"old leads"), (new_files, b"new")):
+        (root / "leads").mkdir(parents=True)
+        (root / "leads" / "leads.json").write_bytes(body)
+    (files / "2026" / "05" / "抠的图.png").write_bytes(b"x")
+    eng = create_engine(old)
+    with eng.begin() as c:
+        c.execute(text("CREATE TABLE doc_image (id INTEGER PRIMARY KEY, file_key TEXT)"))
+        c.execute(text("INSERT INTO doc_image (file_key) VALUES ('2026/05/抠的图.png')"))
+    eng.dispose()
+    dry = m.migrate(old, new, files_from=files, files_to=new_files)
+    assert dry.replaced_files == ["leads/leads.json"] and (new_files / "leads" / "leads.json").read_bytes() == b"new"
+    report = m.migrate(old, new, apply=True, files_from=files, files_to=new_files)
+    assert (new_files / "leads" / "leads.json").read_bytes() == b"old leads"
+    assert (new_files / "leads" / "leads.json.before-move").read_bytes() == b"new"
+    assert report.pictures_left == 1 and not (new_files / "2026" / "05" / "抠的图.png").exists()
+    assert "抠的图 1 个" in report.text()
 
 
 def test_headquarters_ids_and_withdrawals_follow(dbs, tmp_path):
