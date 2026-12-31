@@ -220,7 +220,7 @@ def search_prices(ctx: ToolContext, args: dict) -> ToolOutcome:
             }, "name", "qty", "qty_unit")},
         }, "name", "lines")},
     }, "title", "groups"),
-    allowed=_price_tools_on, config_key="search_prices",
+    allowed=_price_tools_on, config_key="search_prices", private=("title", "subtitle", "groups"),
 )
 def cost_estimate(ctx: ToolContext, args: dict) -> ToolOutcome:
     api = prices_api()

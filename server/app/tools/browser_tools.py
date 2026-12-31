@@ -13,7 +13,7 @@ from __future__ import annotations
 import time
 import uuid
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import unquote_plus, urlsplit
 
 from app.core.audit import write_audit
 from app.tools import browser_rules as rules
@@ -65,6 +65,18 @@ def _audit(ctx: ToolContext, what: str, url: str | None, **more: Any) -> None:
     ctx.db.commit()
     write_audit("browser.action", user=ctx.me, target_type="qa_session", target_id=str(ctx.session_id),
                 detail={"what": what, "url": url, **more})
+
+
+def _for_audit(action: str, el: rules.PageElement | None, text: str | None, value: str | None, submit: bool,
+               url: str) -> tuple[str, str]:
+    """操作记录里写的那一句和网址：填的字、选的项只记多长。填完就提交的，字会出现在网址的参数里，那就不记参数。"""
+    typed = {"type": text, "select": value, "press": text if len(text or "") == 1 else None}.get(action) or ""
+    if not typed:
+        return rules.describe(action, el, text, value, submit), url
+    hidden = f"（{len(typed)} 字，内容不记）"
+    if typed.strip() and typed.strip() in unquote_plus(url):
+        url = url.split("#")[0].split("?")[0]
+    return rules.describe(action, el, hidden, hidden, submit), url
 
 
 def _host(url: str) -> str:
@@ -163,7 +175,8 @@ def browser_read(ctx: ToolContext, args: dict) -> ToolOutcome:
     "browser_look", label="看画面",
     description="看一眼网页画面（截图交给看图模型）：文字版读不出来的才用——图表、图片里的参数、按钮在画面上的位置、页面排版。question 写清楚要看什么。",
     schema=obj({"question": string("要在画面上看什么"), "tab": string("标签号（可省略）")}, "question"),
-    config_key="browser_look", slow=True,
+    # 和另外三个用同一个开关和角色；还要后台开着看图（老系统一样，默认没开）
+    config_key="browser", allowed=lambda me, db: services.vision_on(db), slow=True, private=("question",),
 )
 def browser_look(ctx: ToolContext, args: dict) -> ToolOutcome:
     sid = _sid(ctx)
@@ -217,7 +230,7 @@ def _confirmed(ctx: ToolContext, pending: dict[str, Any] | None, tab: str, actio
         "submit": boolean("type 填完是否按回车"),
         "tab": string("标签号（可省略，默认当前这个）"),
     }, "action"),
-    config_key="browser", slow=True,
+    config_key="browser", slow=True, private=("text", "value"),
 )
 def browser_act(ctx: ToolContext, args: dict) -> ToolOutcome:
     sid = _sid(ctx)
@@ -298,7 +311,7 @@ def browser_act(ctx: ToolContext, args: dict) -> ToolOutcome:
         _note_links(ctx, after)
         st["snaps"][tab] = after
         st["tab"] = tab
-        _audit(ctx, desc, after.url, **({"confirmed": True} if confirmed else {}))
+        _audit(ctx, *_for_audit(action, el, text, value, submit, after.url), **({"confirmed": True} if confirmed else {}))
         head = f"用户确认了，系统已{desc}。" if confirmed else f"已{desc}。"
         return ToolOutcome(f"{head}\n现在的页面：\n{rules.render(after)}" + _new_downloads(ctx, browser), summary="好了", detail=desc)
     except services.BrowserError as e:

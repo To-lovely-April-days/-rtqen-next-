@@ -271,7 +271,7 @@ def test_pages_are_opened_through_the_public_only_fetcher(world, monkeypatch):
     monkeypatch.setattr(leads_service, "_raw", None)
 
 
-def test_company_model_is_asked_in_openai_style(monkeypatch):
+def test_company_model_is_asked_in_openai_style(app, monkeypatch, set_config):
     from app.goose.settings import goose_settings
 
     seen = {}
@@ -290,6 +290,12 @@ def test_company_model_is_asked_in_openai_style(monkeypatch):
     assert leads_service._complete_with_company_model("s", "u") == "[]"
     assert seen["url"] == "http://10.0.0.5:8000/v1/chat/completions" and seen["auth"] == "Bearer k-1"
     assert seen["body"]["model"] == "company-model" and [m["role"] for m in seen["body"]["messages"]] == ["system", "user"]
+    # 系统设置里换了对话模型：这里也跟着换
+    set_config("model.chat.url", "http://new.test/v1")
+    set_config("model.chat.name", "new-model")
+    set_config("model.chat.api_key", "k-2")
+    assert leads_service._complete_with_company_model("s", "u") == "[]"
+    assert (seen["url"], seen["auth"], seen["body"]["model"]) == ("http://new.test/v1/chat/completions", "Bearer k-2", "new-model")
     monkeypatch.setattr(leads_service, "model_transport", httpx.MockTransport(lambda r: httpx.Response(500)))
     with pytest.raises(ModelUnavailable):
         leads_service._complete_with_company_model("s", "u")

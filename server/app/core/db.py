@@ -157,7 +157,8 @@ def init_engine(url: str | None = None) -> Engine:
     global _engine, _factory, _anchor
     dispose_engine()
     url = url or settings.database_url
-    kwargs: dict[str, Any] = {"echo": settings.db_echo, "json_serializer": _json_dumps}
+    # hide_parameters：数据库报错时，错误信息（会进日志）里不带这条语句的参数：里面可能有口令哈希、密钥、资料原文
+    kwargs: dict[str, Any] = {"echo": settings.db_echo, "json_serializer": _json_dumps, "hide_parameters": True}
     memory_shared = False
     if url.startswith("sqlite"):
         kwargs["connect_args"] = {"check_same_thread": False}

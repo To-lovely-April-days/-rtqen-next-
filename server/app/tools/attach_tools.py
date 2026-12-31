@@ -9,7 +9,9 @@ from typing import Any
 
 from app.core.audit import write_audit
 from app.tools import access, doccompare, files, services, translation
-from app.tools.base import ToolContext, ToolOutcome, ToolProblem, arg_int, arg_str, integer, obj, string, tool
+from app.tools.base import (
+    TOOLS, ToolContext, ToolOutcome, ToolProblem, arg_int, arg_str, integer, obj, string, tool, tool_allowed,
+)
 from app.tools.blocks import clip
 from app.tools.registry import Evidence
 
@@ -48,7 +50,10 @@ def read_attachments(ctx: ToolContext, args: dict) -> ToolOutcome:
     if unread:
         notes += "没读出文字的附件：" + "；".join(unread[:5]) + "。\n"
     if images:
-        notes += "图片附件（要看图里的内容用 view_image）：" + "、".join(f"《{n}》" for n in images[:5]) + "。\n"
+        # 看图没开时没有 view_image 这个工具，别让模型去找它
+        how = ("要看图里的内容用 view_image" if tool_allowed(TOOLS["view_image"], ctx.me, ctx.db)
+               else "现在看不了图里的内容，在回答里照实说")
+        notes += f"图片附件（{how}）：" + "、".join(f"《{n}》" for n in images[:5]) + "。\n"
     picked = files.pick_pieces(pieces, query, 5)
     if not picked:
         return ToolOutcome("附件里没有读到内容。" + ("\n" + notes if notes else ""), summary="没读到内容", detail=query)

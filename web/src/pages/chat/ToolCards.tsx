@@ -16,6 +16,7 @@ import { Btn, FootNote, KvList, ResultCard, Tag } from '../../components/Kit';
 import type { Tone } from '../../components/Kit';
 import { SiteIcon, hostOf } from '../../components/SiteIcon';
 import { AuthImage } from '../../components/Common';
+import { openExternal } from '../../lib/safe';
 
 // ── 请你确认 ─────────────────────────────────────────
 export function AskCard({ ask, active, onAnswer }: { ask: AskSpec; active: boolean; onAnswer: (text: string) => void }) {
@@ -398,7 +399,7 @@ function WebPageCard({ a }: { a: Extract<ToolArtifact, { kind: 'webpage' }> }) {
         <span className="site-box" aria-hidden="true"><SiteIcon host={a.host || hostOf(a.url)} size={16} /></span>
         <span className="web-t"><b>{a.title}</b><span>{a.host} · 已读，用了 <span className="m">{a.pieces}</span> 段</span></span>
         <Btn iconRight={open ? 'right' : 'external'}
-          onClick={() => (open ? open({ kind: 'web', url: a.url, title: a.title }) : window.open(a.url, '_blank', 'noopener,noreferrer'))}>
+          onClick={() => (open ? open({ kind: 'web', url: a.url, title: a.title }) : openExternal(a.url))}>
           {open ? '在右侧打开' : '打开网页'}
         </Btn>
       </div>

@@ -1,11 +1,9 @@
-"""工具这块自己要给界面的两组接口（``app.main`` 发现这里的 ``routers`` 就挂上）。
+"""工具这块自己要给界面的接口（``app.main`` 发现这里的 ``routers`` 就挂上）。
 
-1. ``/api/browser/{对话编号}/…``：右边网页面板「可操作」（照搬老系统 BrowserController）——服务器上那个浏览器的画面、标签、
-   谁在操作；员工在画面上点和打字、后退前进刷新、「停下」、把网页下载的文件放进对话附件。
-   只有这条对话的主人能用，而且要有「内置浏览器」工具的权限（后台助手工具里的开关和角色）。
-2. ``/api/ppt-templates``：PPT 模板的清单和封面（只读）。老系统后台的上传、导入、停用、重新分析、删除没有搬
-   （那一套要逐份分析模板、转缩略图，这一版做 PPT 走「自由设计」和三套自带主题，外来模板按 ``ppt.template_dir`` 目录里的
-   ``templates.json`` 认），这几个接口明说没接上，不装作办成了。
+``/api/browser/{对话编号}/…``：右边网页面板「可操作」（照搬老系统 BrowserController）——服务器上那个浏览器的画面、标签、
+谁在操作；员工在画面上点和打字、后退前进刷新、「停下」、把网页下载的文件放进对话附件。
+只有这条对话的主人能用，而且要有「内置浏览器」工具的权限（后台助手工具里的开关和角色）。
+PPT 模板的接口在 ``app/modules/ppt_templates``。
 
 等浏览器容器回话的时候不占着数据库连接：先把人、权限、对话核对完就把连接还回去（``_guard`` 最后的 ``db.rollback()``）。
 """
@@ -18,23 +16,21 @@ from typing import Any
 
 import httpx
 from fastapi import APIRouter, Depends, Query, Response
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
-from app.core import runtime_config
 from app.core.audit import write_audit
 from app.core.db import get_db
-from app.core.deps import CurrentUser, current_user, require_permission
+from app.core.deps import CurrentUser, current_user
 from app.core.errors import ApiError
 from app.core.schemas import CamelModel
-from app.tools import base, files, ppt, services
+from app.tools import base, services
 from app.tools import browser_rules as rules
 
 log = logging.getLogger("rtqen.tools")
 
 browser_router = APIRouter(prefix="/api/browser")
-ppt_router = APIRouter(prefix="/api/ppt-templates")
-routers = [browser_router, ppt_router]
+routers = [browser_router]
 
 MSG_BUSY = "助手正在操作这一页，先点「停下」再动手"
 
@@ -333,96 +329,3 @@ def wire() -> bool:
 def on_startup(app: Any) -> None:  # noqa: ARG001
     if not wire():
         log.warning("内置浏览器的「停下」没接到对话那块上：对话那一块没装")
-
-
-# ── PPT 模板（只读）──────────────────────────────────
-
-LICENSES = ["CC BY 4.0", "CC BY-SA 4.0", "CC0", "MIT", "Apache-2.0", "公司自有"]
-TYPE_LABELS = {"cover": "封面", "section": "过渡页", "toc": "目录", "list": "要点", "items": "几栏",
-               "num": "大数字", "table": "表格", "img": "图文", "end": "结尾"}
-MSG_NOT_PORTED = ("这一版没有接上后台管理 PPT 模板（上传、导入、停用、重新分析、删除）。"
-                  "外来模板放在服务器的模板目录里、登记在 templates.json 中就能用；助手做 PPT 默认走「自由设计」。")
-
-
-def _tags(t: ppt.Template) -> list[str]:
-    return [x for x in (s.strip() for s in t.tags.split(",")) if x]
-
-
-def _listed(db: Session) -> dict[str, dict[str, Any]]:
-    """模板目录里 templates.json 登记的那些（键是和 ``ppt.templates`` 一样算出来的编号）：页数、封面图在哪。"""
-    folder = Path(runtime_config.get_str(db, ppt.CONFIG_TEMPLATE_DIR, ppt.DEFAULT_TEMPLATE_DIR).strip() or ppt.DEFAULT_TEMPLATE_DIR)
-    try:
-        import json
-
-        rows = json.loads((folder / "templates.json").read_text(encoding="utf-8")).get("templates") or []
-    except (OSError, ValueError, AttributeError):
-        return {}
-    out: dict[str, dict[str, Any]] = {}
-    for r in rows:
-        if not isinstance(r, dict) or not r.get("id"):
-            continue
-        cover: Path | None = None
-        if isinstance(r.get("preview"), str) and r["preview"]:
-            # 只认模板目录的 previews 文件夹里的图，名字里带路径的一律只取文件名
-            p = folder / "previews" / Path(r["preview"]).name
-            cover = p if p.is_file() else None
-        out[ppt._tid(str(r["id"]))] = {"slides": r["slides"] if isinstance(r.get("slides"), int) else 0, "cover": cover}
-    return out
-
-
-def _rows(db: Session) -> list[dict[str, Any]]:
-    extra = _listed(db)
-    out = []
-    for t in ppt.templates(db):
-        x = extra.get(t.id, {})
-        out.append({"t": t, "slides": x.get("slides", 0), "cover": x.get("cover")})
-    return out
-
-
-@ppt_router.get("")
-def ppt_list(me: CurrentUser = Depends(current_user), db: Session = Depends(get_db)) -> list[dict[str, Any]]:
-    """能选的模板。这个人不能让助手做 PPT（后台没开、角色不能用、外部客户）：不给选。"""
-    if "pptx" not in files.file_kinds(db, me):
-        return []
-    return [{"id": r["t"].id, "name": r["t"].name, "tags": _tags(r["t"]), "slides": r["slides"],
-             "types": list(TYPE_LABELS.values()) if r["t"].kind != "file" else [],
-             "previews": 1 if r["cover"] else 0, "license": r["t"].license} for r in _rows(db)]
-
-
-@ppt_router.get("/admin")
-def ppt_admin(me: CurrentUser = Depends(require_permission("template.manage")), db: Session = Depends(get_db)) -> dict[str, Any]:
-    items = []
-    for r in _rows(db):
-        t: ppt.Template = r["t"]
-        size = 0
-        if t.path:
-            try:
-                size = Path(t.path).stat().st_size
-            except OSError:
-                size = 0
-        items.append({"id": t.id, "name": t.name, "tags": _tags(t), "builtIn": True, "enabled": True, "source": t.source,
-                      "license": t.license, "credit": t.credit, "slides": r["slides"], "previews": 1 if r["cover"] else 0,
-                      "size": size, "types": list(TYPE_LABELS) if t.kind != "file" else [], "status": "ready",
-                      "problem": None, "createdAt": None})
-    return {"items": items, "builtInTotal": len(items), "builtInMissing": 0, "licenses": LICENSES,
-            "allTypes": [{"code": c, "label": label} for c, label in TYPE_LABELS.items()]}
-
-
-@ppt_router.get("/{template_id:uuid}/preview/{n:int}")
-def ppt_preview(template_id: uuid.UUID, n: int, me: CurrentUser = Depends(current_user),
-                db: Session = Depends(get_db)) -> FileResponse:
-    """缩略图：现在每套外来模板只有一张封面（第 1 页）；自由设计和自带主题没有图。"""
-    cover = _listed(db).get(str(template_id), {}).get("cover") if n == 1 else None
-    if cover is None:
-        raise ApiError.not_found("NOT_FOUND", "没有这一页")
-    media = "image/png" if cover.suffix.lower() == ".png" else "image/jpeg"
-    return FileResponse(cover, media_type=media, headers={"Cache-Control": "private, max-age=86400"})
-
-
-@ppt_router.post("/admin/import")
-@ppt_router.post("/admin/upload")
-@ppt_router.patch("/admin/{template_id:uuid}")
-@ppt_router.post("/admin/{template_id:uuid}/reanalyze")
-@ppt_router.delete("/admin/{template_id:uuid}")
-def ppt_admin_not_ported(me: CurrentUser = Depends(require_permission("template.manage"))) -> None:
-    raise ApiError.not_ready(MSG_NOT_PORTED)

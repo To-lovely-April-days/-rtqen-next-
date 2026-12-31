@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.modules.terms.models import Term, TermStatus
 from app.modules.vocab.match import split_aliases
 from app.modules.vocab.models import VocabTerm
 
@@ -108,7 +109,7 @@ def build(question: str, terms: Sequence[TermEntry]) -> str:
 
 
 def expand(query: str, terms: Sequence[TermEntry]) -> str:
-    """检索时把别名对到的标准说法并进搜索词，资料里写的是标准说法也能查到。（搜资料的工具还没有接上它。）"""
+    """检索时把别名对到的标准说法并进搜索词，资料里写的是标准说法也能查到（搜资料的工具 search_knowledge 用）。"""
     add = [t.value for _, t in alias_hits(query, terms)]
     add += [names[0] for _, names in abbreviations(query, _customers(terms)) if len(names) == 1]
     add = list(dict.fromkeys(add))[:6]
@@ -121,3 +122,24 @@ def entries(db: Session, *, customers: bool = True) -> list[TermEntry]:
     rows = db.execute(select(VocabTerm.vocab_key, VocabTerm.value, VocabTerm.aliases).where(
         VocabTerm.is_active.is_(True), VocabTerm.vocab_key.in_(keys)).limit(5000)).all()
     return [TermEntry(KINDS[k], v, tuple(split_aliases(a))) for k, v, a in rows]
+
+
+def term_pairs(db: Session) -> list[tuple[str, str]]:
+    """已审定的中英对照（中文, 英文）。"""
+    rows = db.execute(select(Term.zh, Term.en).where(Term.status == TermStatus.APPROVED)
+                      .order_by(Term.created_at, Term.id).limit(2000)).all()
+    return [(zh, en) for zh, en in rows]
+
+
+def add_translations(query: str, pairs: Iterable[tuple[str, str]]) -> str:
+    """搜索词里有审定过的术语，就把另一种语言的说法并进去，中文问也能查到英文资料（老系统 InjectTermsAsync）。最多加 8 个。"""
+    low = query.lower()
+    add: list[str] = []
+    for zh, en in pairs:
+        has_zh, has_en = zh in query, en.lower() in low
+        if len(zh) >= 2 and has_zh and not has_en:
+            add.append(en)
+        elif len(en) >= 3 and has_en and not has_zh:
+            add.append(zh)
+    add = list(dict.fromkeys(add))[:8]
+    return query + " " + " ".join(add) if add else query

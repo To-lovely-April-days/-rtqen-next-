@@ -40,11 +40,9 @@ CONFIG_BROWSER_BLOCK = "browser.block_hosts"
 CONFIG_IMAGE_GEN_URL = "assistant.image_gen_url"
 CONFIG_DWSIM_URL = "assistant.dwsim_url"
 CONFIG_DWSIM_FILES_DIR = "assistant.dwsim_files_dir"
+CONFIG_VISION_ENABLED = "vision.enabled"
 CONFIG_VISION_URL = "vision.url"
 CONFIG_VISION_MODEL = "vision.name"
-CONFIG_MODEL_URL = "model.chat.url"          # 系统设置里没填过，就用接 goose 的那一组（OPENAI_HOST / GOOSE_MODEL）
-CONFIG_MODEL_NAME = "model.chat.name"
-CONFIG_MODEL_KEY = "model.chat.api_key"
 
 DEFAULT_SANDBOX_URL = "http://sandbox:8000"
 DEFAULT_OFFICE_URL = "http://office:3000/convert"
@@ -55,7 +53,6 @@ DEFAULT_DWSIM_FILES_DIR = "/dwsim-files"
 # 这一批工具新加的几个开关（老系统没有单独的键）：登记了默认值，系统设置页才认得
 runtime_config.register_defaults({
     "assistant.tool.make_ppt": "on",        # 做 PPT（另外还要后台开了 PPT 这种文件：assistant.file.pptx）
-    "assistant.tool.browser_look": "on",    # 内置浏览器的「看画面」
     "assistant.tool.remember": "on",        # 记住 / 删记忆（另外还看长期记忆的总开关和本人开没开）
 })
 
@@ -209,33 +206,12 @@ class VisionDown(Exception):
     """模型不收图片，或者看图接口连不上。"""
 
 
-def _set_value(db: Session, key: str) -> str:
-    """系统设置里 **真的填过** 的值（不算登记的默认值）；没填过给空串。"""
-    row = db.get(runtime_config._model(), key)
-    v = row.value if row is not None else None
-    return (v if isinstance(v, str) else "" if v is None else str(v)).strip()
-
-
 def _model_endpoint(db: Session) -> tuple[str, str, str]:
-    """（地址，带 /v1；模型名；密钥）。
+    """（地址，带 /v1；模型名；密钥）。和聊天用的是同一个（``app/goose/model.py`` 的 ``current_model``）；没配地址是空串。"""
+    from app.goose.model import current_model
 
-    先看系统设置里填没填（``model.chat.url`` / ``model.chat.name`` / ``model.chat.api_key``，和老系统同名）；
-    没填就用接 goose 的那一组（环境变量 OPENAI_HOST / GOOSE_MODEL / OPENAI_API_KEY）；都没有才用登记的默认值。
-    """
-    from app.goose.settings import goose_settings
-
-    url = _set_value(db, CONFIG_MODEL_URL)
-    if not url:
-        host = (goose_settings.openai_host or "").strip().rstrip("/")
-        if host:
-            url = host if host.endswith("/v1") else host + "/v1"
-    if not url:
-        url = runtime_config.get_str(db, CONFIG_MODEL_URL, "").strip()
-    name = (_set_value(db, CONFIG_MODEL_NAME) or (goose_settings.goose_model or "").strip()
-            or runtime_config.get_str(db, CONFIG_MODEL_NAME, "").strip())
-    key = (_set_value(db, CONFIG_MODEL_KEY) or (goose_settings.openai_api_key or "").strip()
-           or runtime_config.get_str(db, CONFIG_MODEL_KEY, "").strip())
-    return url.rstrip("/"), name, key
+    m = current_model(db)
+    return m.base_url, m.name, m.api_key
 
 
 def model_ready(db: Session) -> bool:
@@ -287,6 +263,11 @@ def model_chat(db: Session, system: str, user: str, *, max_tokens: int = 2000, t
                seconds: float = 120) -> str:
     """问公司模型一句（不带工具、不思考）：自动改代码、画 PPT 的每一页、翻译都走它。出错抛 ModelDown。"""
     return model_asker(db)(system, user, max_tokens, temperature, seconds)
+
+
+def vision_on(db: Session) -> bool:
+    """后台开没开看图（老系统 ImageDescriber.EnabledAsync）。默认没开：公司模型不一定收图片。"""
+    return runtime_config.get_str(db, CONFIG_VISION_ENABLED, "false").strip().lower() == "true"
 
 
 def model_see(db: Session, image: bytes, content_type: str, instruction: str, *, seconds: float = 120) -> str:

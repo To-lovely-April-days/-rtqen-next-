@@ -86,6 +86,22 @@ async def apply_level(acp: Any, goose_session_id: str | None, effort: str) -> tu
     return (want, True) if now == want else (None, False)       # goose 不认的值会原样不动（实测）
 
 
+async def use_model(inst: GooseInstance, acp: Any, goose_session_id: str) -> None:
+    """老对话重开以后，把现在该用的模型设上去。goose 把模型名记在每个会话里，换了设置、重起以后
+    老会话还是报老的；设一遍才换成新的（1.64.0 实测）。"""
+    model = inst.model
+    options = (getattr(acp, "session_options", None) or {}).get(goose_session_id) or []
+    provider, _ = option_values(options, "provider")
+    if model is None or not model.name or option_values(options, "model")[0] is None:
+        return
+    try:
+        if provider is not None and provider != model.provider:
+            await acp.set_config_option(goose_session_id, "provider", model.provider)
+        await acp.set_config_option(goose_session_id, "model", model.name)
+    except AcpError as e:
+        log.warning("对话 %s 没换成现在的模型 %s，还用它原来的：%s", goose_session_id, model.name, e)
+
+
 @dataclass
 class Segment:
     """一段回答：网页的一次请求听到的那一串事件，对应存下来的一条 qa_message。"""
@@ -482,19 +498,18 @@ class ChatManager:
         gid = run.goose_session_id
         if gid:
             expires = inst.opened.get(gid, 0.0)
-            if expires - time.time() > core_settings.tool_token_minutes * 30:      # 还剩一半以上的时间
+            if (expires - time.time() > core_settings.tool_token_minutes * 30      # 还剩一半以上的时间
+                    and inst.logins.get(gid) == run.me.session_id):                # 还是那次登录发的
                 return None
-            server, new_expires = service.steward_server(run.me.id, run.session_id)
             try:
-                await acp.load_session(gid, cwd, mcp_servers=[server] if server else [])
-                inst.opened[gid] = new_expires or (time.time() + 3600)
+                await self._load(inst, acp, gid, cwd, run.me, run.session_id)
                 return None
             except AcpError as e:
                 if not e.not_found:
                     raise
                 notice = MSG_LOST
         # goose 自带的跑命令、写文件：配置里开了也不给客户账号
-        exts, expires = service.enabled_extensions(run.me.id, run.session_id, developer=not run.me.is_customer)
+        exts, expires = service.enabled_extensions(run.me, run.session_id, developer=not run.me.is_customer)
         created = await acp.new_session(cwd, enabled_extensions=exts)
         if not created.session_id:
             raise AcpError(-32000, "goose 没有给出会话编号", method="session/new")
@@ -505,8 +520,20 @@ class ChatManager:
                 notice = MSG_NO_TOOLS if notice is None else notice
         run.goose_session_id = created.session_id
         inst.opened[created.session_id] = expires or (time.time() + 3600)
+        inst.logins[created.session_id] = run.me.session_id
         await service.in_thread(service.set_goose_session, run.session_id, created.session_id)
         return notice
+
+    @staticmethod
+    async def _load(inst: GooseInstance, acp: AcpClient, gid: str, cwd: str, me: CurrentUser, session_id: uuid.UUID,
+                    **kw: Any) -> list[Any]:
+        """重开一条老会话：换上新的身份令牌、现在该用的模型。返回重放的历史。"""
+        server, expires = service.steward_server(me, session_id)
+        events = await acp.load_session(gid, cwd, mcp_servers=[server] if server else [], **kw)
+        await use_model(inst, acp, gid)
+        inst.opened[gid] = expires or (time.time() + 3600)
+        inst.logins[gid] = me.session_id
+        return events
 
     async def load_history(self, me: CurrentUser, session_id: uuid.UUID, goose_session_id: str,
                            timeout: float = 20.0) -> list[Any] | None:
@@ -519,11 +546,8 @@ class ChatManager:
                 acp = await inst.acp()
                 if acp.busy(goose_session_id):
                     return None
-                server, expires = service.steward_server(me.id, session_id)
-                events = await acp.load_session(goose_session_id, str(inst.session_dir(str(session_id))),
-                                                mcp_servers=[server] if server else [], timeout=timeout)
-                inst.opened[goose_session_id] = expires or (time.time() + 3600)
-                return events
+                return await self._load(inst, acp, goose_session_id, str(inst.session_dir(str(session_id))), me,
+                                        session_id, timeout=timeout)
         except (GooseUnavailable, AcpError, AcpClosed, NotImplementedError) as e:
             log.warning("从 goose 取历史没成（对话 %s）：%s", session_id, e)
             return None

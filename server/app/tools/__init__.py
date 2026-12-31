@@ -30,6 +30,6 @@
 - ``doccompare.py`` / ``translation.py`` / ``attach_tools.py``   看附件、两份文件逐条对照、整份翻译
 - ``ask_tools.py``      请用户确认、询价缺项单、记住 / 删记忆、记下纠正
 - ``biz_tools.py``      查价格、材料成本估算、查项目、看取值
-- ``router.py``    给界面的接口：内置浏览器的面板（/api/browser/…：画面、标签、停下、下载放进附件）、PPT 模板清单（/api/ppt-templates，只读）
+- ``router.py``    给界面的接口：内置浏览器的面板（/api/browser/…：画面、标签、停下、下载放进附件）
 - ``data/``        国家目录的三份数据、三维网格转换的代码、画 PPT 给模型的规则
 """

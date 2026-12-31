@@ -36,7 +36,7 @@ def test_pieces_follow_page_marks_and_ranking_prefers_matching_text():
     assert [p.page for p in files.pieces_of(att, "不分页的一段")] == [None]
 
 
-def test_read_attachments_returns_numbered_pieces(run_tool, make_user, attachments):
+def test_read_attachments_returns_numbered_pieces(run_tool, make_user, attachments, set_config):
     attachments.add("技术要求.docx", text=SPEC)
     attachments.add("现场照片.png", b"\x89PNG", mime="image/png")
     attachments.add("扫描件.pdf", text=None)                                   # 还没读出文字的：不拦着别的附件
@@ -46,6 +46,9 @@ def test_read_attachments_returns_numbered_pieces(run_tool, make_user, attachmen
     src = rtqen(r)["sources"][0]
     assert src["kind"] == "attachment" and src["title"] == "技术要求.docx（本对话上传）" and src["pageNo"] == 2 and src["classification"] == "Internal"
     assert "没读出文字的附件：《扫描件.pdf》「扫描件.pdf」还没读出文字" in text_of(r)
+    assert "图片附件（现在看不了图里的内容，在回答里照实说）：《现场照片.png》" in text_of(r)       # 看图没开：不让模型去找没有的工具
+    set_config("vision.enabled", "true")
+    r = run_tool(make_user(), "read_attachments", {"query": "釜体用什么材质"})
     assert "图片附件（要看图里的内容用 view_image）：《现场照片.png》" in text_of(r)
 
 

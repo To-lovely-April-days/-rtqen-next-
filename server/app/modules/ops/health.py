@@ -17,6 +17,7 @@ from app.core.config import settings
 from app.core.db import Base, utcnow
 from app.core.deps import CurrentUser
 from app.core.kb_gateway import KbGateway
+from app.goose.model import NOT_CONFIGURED, current_model
 from app.goose.settings import goose_settings
 from app.modules.accounts.models import AuditLog
 
@@ -42,20 +43,19 @@ def reachable(url: str, seconds: float = 6.0, headers: dict[str, str] | None = N
 
 def model_status(db: Session) -> dict[str, Any]:
     """对话模型在不在（后台首页状态条）：探一次 /v1/models，3 秒为限。
-    模型的地址和名字现在在环境变量里（OPENAI_HOST / GOOSE_MODEL，接 goose 的那一组）。"""
+    看的是对话现在用的那个（系统设置里填过的，没填的用环境变量，见 app/goose/model.py）。"""
     vision = runtime_config.get_str(db, "vision.enabled", "false").strip().lower() == "true"
     max_tokens = runtime_config.get_int(db, "model.chat.max_tokens", 1024)
-    mode = (goose_settings.goose_provider or "openai").strip()
-    name = (goose_settings.goose_model or "").strip()
+    model = current_model(db)
+    mode, name = model.provider, model.name
     out: dict[str, Any] = {"mode": mode, "online": False, "name": name, "maxModelLen": None, "vision": vision,
                            "maxTokens": max_tokens, "error": None}
-    base = (goose_settings.openai_host or "").strip().rstrip("/")
-    if not base:
-        out["error"] = "还没有配置公司模型的地址（OPENAI_HOST）"
+    if not model.base_url:
+        out["error"] = NOT_CONFIGURED.rstrip("。")
         return out
-    headers = {"Authorization": f"Bearer {goose_settings.openai_api_key}"} if goose_settings.openai_api_key else {}
+    headers = {"Authorization": f"Bearer {model.api_key}"} if model.api_key else {}
     try:
-        resp = _get(f"{base}/v1/models", 3.0, headers)
+        resp = _get(f"{model.base_url}/models", 3.0, headers)
         out["online"] = resp.is_success
         if not resp.is_success:
             out["error"] = f"HTTP {resp.status_code}"

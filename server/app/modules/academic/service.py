@@ -2,6 +2,7 @@
 我的订阅——订期刊、学者、关键词，看它们新出的论文；AI 速览把订阅里最近的论文用中文讲一遍；
 期刊库——国际期刊、中国期刊两栏，找期刊、订期刊、看各刊新论文。论文都来自 OpenAlex；
 只有中国期刊里的化工学报、化工进展是每天从期刊官网取来的（cn_journals.py，OpenAlex 里没有这两本）。
+发给 OpenAlex 的词（找期刊、找学者、订的关键词）先隐去客户名、项目编号、金额（工具那块的 ``outbound``）。
 卡片上的中文标题和中文要点是大模型翻的（打开页面后另外取，不拖慢列表）；收藏只自己看，点赞按公司计数。
 """
 from __future__ import annotations
@@ -11,6 +12,7 @@ import logging
 import math
 import re
 import uuid
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -27,6 +29,7 @@ from app.modules.academic import cn_journals, openalex
 from app.modules.academic.models import AcademicSub, PaperMark
 from app.modules.home.cache import cache
 from app.modules.lit_tasks import oneshot, sources
+from app.tools import outbound
 
 log = logging.getLogger("rtqen.academic")
 
@@ -116,8 +119,8 @@ def delete_sub(db: Session, me: CurrentUser, sub_id: uuid.UUID) -> None:
     db.commit()
 
 
-def sub_queries(subs: list[AcademicSub]) -> list[tuple[str, str | None]]:
-    """把订阅拆成几次查询（期刊一起查、学者一起查、关键词一个一个查）。"""
+def sub_queries(subs: list[AcademicSub], clean: Callable[[str], str]) -> list[tuple[str, str | None]]:
+    """把订阅拆成几次查询（期刊一起查、学者一起查、关键词一个一个查）。clean：隐去关键词里的内部信息。"""
     since = (datetime.now(timezone.utc) - timedelta(days=2 * 365)).strftime("%Y-%m-%d")
     queries: list[tuple[str, str | None]] = []
     journals = list(dict.fromkeys(s.key for s in subs if s.kind == "journal"))
@@ -127,7 +130,7 @@ def sub_queries(subs: list[AcademicSub]) -> list[tuple[str, str | None]]:
     if authors:
         queries.append(("authorships.author.id:" + "|".join(authors), None))
     # 关键词一个词一次查（标题、摘要里要有这个词的每个字），查得准；超过 8 个的并成一次查
-    words = list(dict.fromkeys((s.lang, _FILTER_UNSAFE.sub(" ", s.key).strip()) for s in subs if s.kind == "keyword"))
+    words = list(dict.fromkeys((s.lang, _FILTER_UNSAFE.sub(" ", clean(s.key)).strip()) for s in subs if s.kind == "keyword"))
     words = [w for w in words if len(w[1]) >= 2]
     base = "language:{},primary_location.source.type:journal,from_publication_date:" + since + ",title_and_abstract.search:{}"
     for lang, word in words[:8]:
@@ -140,9 +143,10 @@ def sub_queries(subs: list[AcademicSub]) -> list[tuple[str, str | None]]:
     return queries
 
 
-def sub_papers(subs: list[AcademicSub], page: int, mailto: str) -> tuple[list[dict[str, Any]], bool]:
+def sub_papers(db: Session, me: CurrentUser, subs: list[AcademicSub], page: int) -> tuple[list[dict[str, Any]], bool]:
     """每页每次查询取几篇，合起来按日期排。返回（论文, 有没有哪次没取到）。"""
-    queries = sub_queries(subs)
+    queries = sub_queries(subs, outbound.redactor(db, me))
+    mailto = mailto_of(db)
     if not queries:
         return [], False
     per = max(3, math.ceil(PAGE_SIZE / len(queries)))
@@ -219,7 +223,7 @@ def feed(db: Session, me: CurrentUser, sub: str | None, page: int) -> dict[str, 
         subs = [s for s in subs if s.id == sid]
     if not subs:
         return {"items": [], "more": False}
-    papers, failed = sub_papers(subs, page, mailto_of(db))
+    papers, failed = sub_papers(db, me, subs, page)
     if failed and not papers:
         return {"items": [], "more": False, "error": MSG_DOWN}
     return {"items": cards_of(db, me, papers), "more": len(papers) >= PAGE_SIZE // 2}
@@ -256,6 +260,8 @@ def explore(db: Session, me: CurrentUser, scope: str | None, q: str | None, jour
         elif page == 1:
             local_hits = [_cn_card(p) for p in local if _cn_hit(p, q)][:PAGE_SIZE]
 
+    if q:
+        q = outbound.redact_for(db, me, q)[0]          # 往下都是发到外网去的
     mailto = mailto_of(db)
     search = None
     if journal is not None and SOURCE_ID.match(journal):
@@ -291,13 +297,13 @@ def explore(db: Session, me: CurrentUser, scope: str | None, q: str | None, jour
     return {"journals": journals, "items": items, "more": len(papers) >= PAGE_SIZE, "note": note}
 
 
-def find_authors(db: Session, q: str | None) -> list[dict[str, Any]]:
+def find_authors(db: Session, me: CurrentUser, q: str | None) -> list[dict[str, Any]]:
     """订阅学者时找人。"""
     q = (q or "").strip()
     if len(q) < 2:
         return []
     try:
-        return openalex.authors(q[:80], 8, mailto_of(db))
+        return openalex.authors(outbound.redact_for(db, me, q[:80])[0], 8, mailto_of(db))
     except Exception as e:  # noqa: BLE001
         log.info("学术发现：找学者没找到（%s）", e)
         return []
@@ -427,7 +433,7 @@ def brief_papers(db: Session, me: CurrentUser) -> list[dict[str, Any]]:
     subs = list_subs(db, me)
     if not subs:
         raise bad("先订阅几个期刊、学者或关键词，速览才有内容")
-    papers, _ = sub_papers(subs, 1, mailto_of(db))
+    papers, _ = sub_papers(db, me, subs, 1)
     papers = papers[:15]
     if not papers:
         raise bad("订阅里暂时没取到新论文，过一会儿再试")

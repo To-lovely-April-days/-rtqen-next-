@@ -28,6 +28,7 @@ from sqlalchemy.orm import Session
 from app.core import runtime_config
 from app.core.db import new_id, utcnow
 from app.core.deps import CurrentUser
+from app.goose.model import current_model
 from app.goose.settings import goose_settings
 from app.goose.workdir import WorkdirError, as_workdir
 from app.modules.accounts.models import AppUser, Company
@@ -166,7 +167,7 @@ def rules_text(db: Session, me: CurrentUser) -> str:
     text = re.sub(r"<!--.*?-->\s*", "", text, flags=re.S)
     company = db.scalar(select(Company.name).where(Company.id == me.company_id)) or "本公司"
     profile = runtime_config.get_str(db, "assistant.company_profile", "").strip()
-    model = (runtime_config.get_str(db, "model.chat.name", "") or goose_settings.goose_model or "").strip()
+    model = current_model(db).name
     if model.endswith("-default"):
         model = ""                                # 部署包占位名不往外说
     rules = [r.strip(" -\t") for r in runtime_config.get_str(db, "assistant.company_rules", "").splitlines()

@@ -1,7 +1,7 @@
 """假的管家工具：只用标准库写的一个 MCP 服务（HTTP），开 kb_search 和 ask_user（结果里带问题卡）两个工具。测试用，代替真的 app/tools。
 
 - 每次被调工具，把带来的请求头（看身份令牌带没带）和参数记到 <日志目录>/tool_calls.jsonl；
-- 干活中途报三次进度；
+- 干活中途报三次进度；日志目录里有 slow.txt 时，再多等它里面写的那么多秒（测工具的时间上限用）；
 - 结果分两处：content 是给模型看的一句话（带 [1]），structuredContent 是 {"rtqen": {"cards": [...], "sources": [...]}}。
 
 用法：python fake_steward.py <端口> [日志目录]
@@ -110,6 +110,10 @@ class Handler(BaseHTTPRequestHandler):
                       "params": {"progressToken": token, "progress": i + 1, "total": 3,
                                  "message": f"正在查第 {i + 1} 个资料库"}})
                 time.sleep(0.1)
+        slow = os.path.join(LOG_DIR, "slow.txt")
+        if os.path.exists(slow):
+            with open(slow, encoding="utf-8") as f:
+                time.sleep(float(f.read()))
         if params.get("name") == "ask_user":
             send({"jsonrpc": "2.0", "id": rid, "result": {
                 "content": [{"type": "text", "text": "问题已经交给用户，这一轮到此为止，等用户回答了再继续。"}],

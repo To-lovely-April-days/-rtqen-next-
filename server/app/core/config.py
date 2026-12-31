@@ -39,7 +39,8 @@ class Settings(BaseSettings):
 
     # ── 登录令牌（JWT）──
     jwt_signing_key: str = DEV_SIGNING_KEY
-    # 本机开发的总开关：true 才许用上面的默认密钥和系统管理员的默认口令（部署时 compose 写死成 false）
+    # 本机开发的总开关（部署时 compose 写死成 false）。true 才许用上面的默认密钥和系统管理员的默认口令、
+    # 才许不隔离就开 goose 自带的跑命令（GOOSE_DEVELOPER_TOOLS），也才有 /docs、/redoc、/openapi.json
     jwt_allow_insecure_dev_key: bool = False
     jwt_issuer: str = "ht-agent"
     jwt_audience: str = "ht-agent"

@@ -1,6 +1,7 @@
 """图片的三个工具：看图（view_image）、识别文字（ocr_image）、画图改图（make_image）。照搬老系统的说明和规矩。
 
 - 看图、识别文字：把本对话附件里的图片交给看图模型（公司模型的图片输入）；不是图片的附件直接给解析出的文字。
+  后台没开看图（``vision.enabled``，默认没开）就不给这两个工具。
 - 画图改图：把要求（英文）交给图像服务（deploy/imagegen），一次出两张候选，存成这条对话做出来的文件，
   回答里放一张图片卡。一次回答最多出两轮。后台没填图像服务的地址，这个工具就不给。
 """
@@ -58,7 +59,7 @@ def _look(ctx: ToolContext, args: dict, ocr: bool) -> ToolOutcome:
     "view_image", label="看图",
     description="看本对话上传的图片（图纸、PID 图、照片、截图），带着问题看，回答图里的具体内容。",
     schema=obj({"file": string("附件文件名"), "question": string("要在图里看什么，如「R-101 出口接的是什么」")}, "file", "question"),
-    config_key="view_image", slow=True,
+    config_key="view_image", allowed=lambda me, db: services.vision_on(db), slow=True, private=("question",),
 )
 def view_image(ctx: ToolContext, args: dict) -> ToolOutcome:
     return _look(ctx, args, ocr=False)
@@ -68,7 +69,7 @@ def view_image(ctx: ToolContext, args: dict) -> ToolOutcome:
     "ocr_image", label="识别文字",
     description="把本对话上传的图片或扫描件里的文字逐行读出来（手写询价单、拍照的铭牌、扫描页）。PDF/Word 附件直接返回已解析出的文字。",
     schema=obj({"file": string("附件文件名")}, "file"),
-    config_key="view_image", slow=True,
+    config_key="view_image", allowed=lambda me, db: services.vision_on(db), slow=True,
 )
 def ocr_image(ctx: ToolContext, args: dict) -> ToolOutcome:
     return _look(ctx, args, ocr=True)
@@ -99,7 +100,7 @@ def _stem(name: str) -> str:
                   "description": "画幅：square 方图、wide 横图（16:9）、tall 竖图（3:4）。不填：改图跟原图一样，从头画出方图"},
     }, "title", "prompt"),
     allowed=lambda me, db: bool(services.image_gen_url(db)),
-    config_key="make_image", slow=True,
+    config_key="make_image", slow=True, private=("prompt",),
 )
 def make_image(ctx: ToolContext, args: dict) -> ToolOutcome:
     prompt = arg_str(args, "prompt") or ""

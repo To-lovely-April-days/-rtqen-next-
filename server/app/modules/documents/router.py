@@ -39,7 +39,7 @@ from app.core.kb_gateway import KbGateway, get_kb_gateway
 from app.modules.accounts.permissions import PermissionKeys as P
 from app.modules.documents import kbsync, kbview, publish, retrieval, review, service, wiring
 from app.modules.documents.schemas import (
-    DocIdsBody, KbCreateBody, KbUpdateBody, PublishDraftBody, PublishWithdrawBody, RejectBody,
+    DocIdsBody, KbCreateBody, KbUpdateBody, MetaBatchBody, PublishDraftBody, PublishWithdrawBody, RejectBody,
     ReparseBody, RetrieveBody,
 )
 from app.modules.documents.storage import FileStorage, get_storage
@@ -176,8 +176,10 @@ def parse_queue(db: Session = Depends(get_db), kb: KbGateway = Depends(get_kb_ga
 
 
 @doc_router.post("/metadata/batch")
-def metadata_batch():
-    raise ApiError.not_ready("上传时那张信息表已经不用了，批量修正也跟着不做了")
+def metadata_batch(body: MetaBatchBody, me: CurrentUser = Depends(require_permission(P.META_MANAGE)),
+                   db: Session = Depends(get_db)):
+    """批量修正元数据：按条件挑出来的文件，信息表里的几项一起改。返回改了几份。"""
+    return {"affected": service.batch_update_metadata(db, me, body.filter, body.set)}
 
 
 @doc_router.get("/{doc_id}")

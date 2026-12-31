@@ -23,6 +23,7 @@ import httpx
 
 from app.modules.documents.storage import get_storage
 from app.modules.lit_tasks.bg import BackgroundLoop
+from app.tools import outbound
 
 log = logging.getLogger("rtqen.academic.cn")
 
@@ -189,8 +190,9 @@ def refresh_site(site: Site, *, gap: float = PAGE_GAP_SECONDS, home_retry_wait: 
     added: list[dict[str, Any]] = []
     error: str | None = None
     try:
-        with httpx.Client(transport=_transport, timeout=httpx.Timeout(30.0, connect=10.0), follow_redirects=True,
-                          headers={"User-Agent": USER_AGENT}, trust_env=_transport is None) as client:
+        # 只连公网：官网跳到哪，每一跳都查
+        with httpx.Client(transport=_transport or outbound.PublicTransport(), timeout=httpx.Timeout(30.0, connect=10.0),
+                          follow_redirects=True, headers={"User-Agent": USER_AGENT}, trust_env=False) as client:
             home = _get_home(client, site.home, home_retry_wait)
             dois: list[str] = []
             for m in _ARTICLE_LINK.finditer(home):

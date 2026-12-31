@@ -137,6 +137,22 @@ def test_config_shows_old_defaults_and_masks_secrets(admin_client, auth_client, 
     assert "assistant.engine" not in cfg                        # 老的问答方式开关不带过来
 
 
+def test_every_secret_key_is_masked_and_the_mask_cannot_be_saved_back(admin_client, set_config, db):
+    secrets = sorted(k for k in config_keys.known_keys() if "api_key" in k) + ["sync.token", "sync.accept_token"]
+    assert len(secrets) == 9
+    for k in secrets:
+        set_config(k, f"plain-{k}-7890")
+    set_config("model.chat.max_tokens", "4096")
+    cfg = admin_client.get("/api/config").json()
+    assert {k: cfg[k] for k in secrets} == {k: "••••7890" for k in secrets}
+    assert "plain-" not in str(cfg)
+    assert cfg["model.chat.max_tokens"] == "4096" and cfg["retrieval.context_tokens"] == "6000"    # 数量不是密钥
+    r = admin_client.put("/api/config", json={"values": {"sync.token": cfg["sync.token"]}})
+    assert r.status_code == 422 and r.json()["code"] == "CONFIG_MASKED_VALUE"
+    db.expire_all()
+    assert db.get(SysConfig, "sync.token").value == "plain-sync.token-7890"
+
+
 def test_config_tables_match_the_old_system():
     assert len(config_keys.OLD_KEYS) == 174 and len(set(config_keys.OLD_KEYS)) == 174    # 老系统 176 个常量，去掉一个不要的和一个前缀
     assert len(config_keys.OLD_DEFAULTS) == 116

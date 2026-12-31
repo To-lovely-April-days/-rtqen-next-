@@ -156,8 +156,7 @@ export default async function run() {
     await card.getByPlaceholder('客户').fill('没有这个客户');
     await card.locator('select').selectOption({ index: 1 });
     await card.getByRole('button', { name: '执行修正' }).click();
-    // 后端现在回「不做了」（501），见 docs/界面走查问题.md；页面要把这句话显示出来
-    await card.getByText(/已修正 0 份|批量修正也跟着不做了/).waitFor();
+    await card.getByText('已修正 0 份').waitFor();
     await shot('meta-ledger');
   });
   await step('项目详情页', async () => { await go('/projects/' + projectNo); await page.getByText('走查大学').first().waitFor(); await shot('project-detail'); });

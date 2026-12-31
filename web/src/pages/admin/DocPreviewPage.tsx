@@ -10,6 +10,7 @@ import { useQuery } from '@tanstack/react-query';
 import * as pdfjs from 'pdfjs-dist';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
 import { get, fetchBlob, download, ApiError } from '../../lib/api';
+import { renderDocxInto } from '../../lib/docxRender';
 import { AuthImage, ErrorBox, Spinner } from '../../components/Common';
 import { Icon } from '../../components/Icons';
 
@@ -102,11 +103,7 @@ export default function DocPreviewPage() {
     const blob = docxBlob.current;
     container.innerHTML = '';
     // 渲染器按需加载：只有真的打开 Word 原件才下载这段代码，不压在主包里
-    void import('docx-preview')
-      .then(({ renderAsync }) => renderAsync(blob, container, undefined, {
-        className: 'docx', inWrapper: true, breakPages: true,
-        ignoreHeight: false, ignoreWidth: false, renderHeaders: true, renderFooters: true,
-      }))
+    void renderDocxInto(blob, container, { ignoreHeight: false, ignoreWidth: false })
       .catch(() => { if (alive) setMode('text'); });
     return () => { alive = false; };
   }, [mode, forceText, docId]);

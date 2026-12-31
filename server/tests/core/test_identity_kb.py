@@ -44,7 +44,7 @@ def test_user_from_tool_token_checks_db_each_time(app, db, auth_client, admin_cl
     # 令牌里的是对话编号（qa_session.id）；老键名 goose_session_id 留着，值一样
     assert me.extra["session_id"] == "goose-9" and me.extra["goose_session_id"] == "goose-9"
 
-    # 人在网页上被顶下线不影响工具令牌；只开资料夹时权限照样收
+    # 后台发起的（令牌没绑登录）不看网页上在不在线；只开资料夹时权限照样收
     set_config("app.drive_only", "on")
     db.rollback()
     assert identity.user_from_tool_token(db, token).permissions == frozenset()
@@ -59,6 +59,46 @@ def test_user_from_tool_token_checks_db_each_time(app, db, auth_client, admin_cl
     with pytest.raises(ApiError) as e:
         identity.user_from_tool_token(db, "garbage")
     assert e.value.status == 401 and e.value.code == "TOOL_TOKEN_INVALID"
+
+
+def test_tool_token_of_a_login_dies_with_that_login(app, db, make_user, login_as, admin_client):
+    """从登录着的人发起的对话，令牌跟着那次登录：别处登录、退出、重置口令以后都不能再用工具。"""
+    from app.core.deps import build_current_user
+    from app.modules.accounts.models import AppUser
+
+    user = make_user("bound1")
+
+    def token() -> str:
+        db.expire_all()
+        sid = db.get(AppUser, user.id).active_session_id
+        return identity.issue_tool_token(build_current_user(db, user.id, session_id=sid), "s")
+
+    def code(t: str) -> str | None:
+        db.expire_all()
+        try:
+            identity.user_from_tool_token(db, t)
+        except ApiError as e:
+            assert e.status == 401
+            return e.code
+        return None
+
+    web = login_as("bound1")
+    first = token()
+    assert code(first) is None and identity.verify_tool_token(first).login_id is not None
+    desktop = login_as("bound1", terminal_id="t-desktop")               # 桌面端登录：网页那边被顶下线
+    assert web.get("/api/auth/me").status_code == 401
+    assert code(first) == "SESSION_SUPERSEDED"
+    second = token()
+    assert code(second) is None
+    assert desktop.post("/api/auth/logout").status_code < 300
+    assert code(second) == "SESSION_SUPERSEDED"
+    login_as("bound1")
+    third = token()
+    assert code(third) is None
+    assert admin_client.post(f"/api/users/{user.id}/reset-password", json={"newPassword": "12345678"}).status_code < 300
+    assert code(third) == "SESSION_SUPERSEDED"
+    # 后台自己发起的没有登录，不受影响（这个人现在要先改口令，另外拦）
+    assert identity.verify_tool_token(identity.issue_tool_token(user.id, "s")).login_id is None
 
 
 # ── 假知识库 ──

@@ -172,7 +172,8 @@ def test_browser_client_refuses_ids_that_are_not_plain(db, services_http, tab):
     assert services.browser_id_ok("2c6ba6e9") and services.browser_id_ok("t_1-A")
 
 
-def test_model_cannot_reach_another_session_through_the_tab_argument(run_tool, make_user, services_http, turn):
+def test_model_cannot_reach_another_session_through_the_tab_argument(run_tool, make_user, services_http, turn, set_config):
+    set_config("vision.enabled", "true")
     sent: list[str] = []
 
     def handler(request: httpx.Request) -> httpx.Response:

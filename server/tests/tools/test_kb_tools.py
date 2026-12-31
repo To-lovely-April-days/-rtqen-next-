@@ -323,3 +323,27 @@ def test_a_new_user_turn_resets_the_per_turn_limits(run_tool, make_user, library
     registry.clear()
     chat_service.begin_turn(SimpleNamespace(id=user.id), qa_session)
     assert rtqen(run_tool(user, "search_knowledge", args, session=sid))["sources"]
+
+
+def test_search_also_looks_for_the_standard_terms(run_tool, make_user, library, kb, db, monkeypatch):
+    """公司词表里的别名、审定过的中英对照并进搜索词；界面上还是原来那句；客户全名不给外部客户的检索用。"""
+    from app.core.db import utcnow
+    from app.modules.terms.models import Term
+    from app.modules.vocab.models import VocabTerm
+
+    asked: list[str] = []
+    real = kb.retrieve
+    monkeypatch.setattr(kb, "retrieve", lambda q, *a, **k: asked.append(q) or real(q, *a, **k))
+    db.add_all([VocabTerm(vocab_key="common_term", value="高压釜", aliases="压力锅"),
+                VocabTerm(vocab_key="customer_name", value="华东理工大学", aliases="华理"),
+                Term(domain="设备", zh="密封面", en="sealing face", created_at=utcnow()),
+                Term(domain="设备", zh="釜体", en="vessel body", created_at=utcnow()),
+                Term(domain="设备", zh="压力锅", en="cooker", status="Pending", created_at=utcnow())])
+    db.commit()
+    r = run_tool(make_user(permissions=["qa.internal"]), "search_knowledge", {"query": "华理 压力锅 vessel body"})
+    assert asked[0].startswith("华理 压力锅 vessel body ") and set(asked[0].split()[4:]) == {"高压釜", "华东理工大学", "釜体"}
+    assert "高压釜报价" in text_of(r) and rtqen(r)["step"]["detail"] == "华理 压力锅 vessel body"
+    run_tool(make_user(permissions=["qa.public"]), "search_knowledge", {"query": "华理 密封面"})
+    assert asked[1] == "华理 密封面 sealing face"
+    run_tool(make_user(permissions=["qa.internal"]), "search_knowledge", {"query": "升压速率"})
+    assert asked[2] == "升压速率"

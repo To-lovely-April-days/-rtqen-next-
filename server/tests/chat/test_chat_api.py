@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import uuid
 
+import pytest
 from sqlalchemy import select
 
 from app.core.identity import verify_tool_token
@@ -318,6 +319,39 @@ def test_reopening_session_after_goose_restart_refreshes_identity(chat, fake_goo
     assert load["session_id"] == "g-1" and len(fake_goose.acp.new_sessions) == 1
     token = load["mcp_servers"][0]["headers"][0]["value"]
     assert verify_tool_token(token).session_id == sid
+
+
+def test_tools_get_a_long_time_limit_on_new_and_reopened_sessions(chat, fake_goose, monkeypatch):
+    monkeypatch.setattr(goose_settings, "goose_tool_timeout", 1234)
+    sid = ask(chat, "你好")[0][1]["sessionId"]
+    assert fake_goose.acp.new_sessions[0]["enabled_extensions"][0]["timeout"] == 1234
+    fake_goose.instances[str(chat.user.id)].opened.clear()
+    ask(chat, "你好", sid)
+    assert fake_goose.acp.loads[0]["mcp_servers"][0]["_meta"] == {"timeout": 1234}      # 重开时 goose 只认这里
+    assert type(goose_settings).model_fields["goose_tool_timeout"].default >= 1800
+
+
+def test_logging_in_again_puts_a_fresh_token_into_the_session(chat, fake_goose, login_as, db):
+    """重新登录以后老令牌作废：接着问同一条对话时要把会话重开一下，换上新令牌，工具才用得了。"""
+    from app.core.errors import ApiError
+    from app.core.identity import user_from_tool_token
+
+    sid = ask(chat, "你好")[0][1]["sessionId"]
+    old = fake_goose.acp.new_sessions[0]["enabled_extensions"][0]["server"]["headers"][0]["value"]
+    ask(chat, "你好", sid)
+    assert fake_goose.acp.loads == [] and user_from_tool_token(db, old).id == chat.user.id      # 同一次登录不用重开
+    again = login_as(chat.user.username)
+    chat.headers.update({"Authorization": f"Bearer {again.token}", "X-Terminal-Id": again.terminal_id})
+    ask(chat, "你好", sid)
+    (load,) = fake_goose.acp.loads
+    new = load["mcp_servers"][0]["headers"][0]["value"]
+    db.rollback()
+    assert user_from_tool_token(db, new).id == chat.user.id
+    with pytest.raises(ApiError) as e:
+        user_from_tool_token(db, old)
+    assert e.value.code == "SESSION_SUPERSEDED"
+    ask(chat, "你好", sid)
+    assert len(fake_goose.acp.loads) == 1
 
 
 # ── 清单、历史、改名、删除 ──────────────────────────────────

@@ -4,7 +4,8 @@
 //   cd web && node tests/smoke/stack.mjs                                起好以后一直开着，Ctrl+C 关掉
 //
 // 可改的环境变量：STACK_DIR 数据放哪（默认系统临时目录里新建一个，跑完删掉）、STACK_PORT 起始端口（默认 8390）、
-// STACK_MODE goose 的模式（默认 auto；approve = 每个工具都先问用户）、STACK_HQ=true 当总部那一套起（审定案例要）。
+// STACK_MODE goose 的模式（默认 auto；approve = 每个工具都先问用户）、STACK_HQ=true 当总部那一套起（审定案例要）、
+// STACK_DIST=true 不用开发服务，发打包好的 dist，响应头照 nginx.conf.template 来（先 pnpm build；核对内容安全策略用）。
 import { spawn } from 'node:child_process';
 import { mkdirSync, mkdtempSync, openSync, rmSync, readFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
@@ -61,6 +62,7 @@ start('server', join(root, 'server/.venv/bin/uvicorn'), ['app.main:create_app', 
   cwd: dir,
   env: {
     ...process.env, PATH,
+    JWT_ALLOW_INSECURE_DEV_KEY: 'true',   // 用的是默认管理员口令：不开这个，后端不肯起
     JWT_SIGNING_KEY: 'smoke-only-signing-key-0123456789abcdef',
     DATABASE_URL: `sqlite+pysqlite:///${join(dir, 'smoke.db')}`,
     FILES_ROOT: join(dir, 'files'),
@@ -75,7 +77,9 @@ start('server', join(root, 'server/.venv/bin/uvicorn'), ['app.main:create_app', 
     NODE_IS_HEADQUARTERS: process.env.STACK_HQ ?? 'false',
   },
 });
-start('web', join(root, 'web/node_modules/.bin/vite'), ['--port', String(port + 1), '--strictPort'], {
+const dist = process.env.STACK_DIST === 'true';
+start('web', dist ? process.execPath : join(root, 'web/node_modules/.bin/vite'),
+  dist ? [join(here, 'serve.mjs'), join(root, 'web/nginx.conf.template'), join(root, 'web/dist'), String(port + 1), api] : ['--port', String(port + 1), '--strictPort'], {
   cwd: join(root, 'web'), env: { ...process.env, PATH, API_TARGET: api },
 });
 await ready(api + '/api/auth/me', '后端');

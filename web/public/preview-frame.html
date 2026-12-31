@@ -1,0 +1,22 @@
+<!doctype html>
+<!-- 网页预览用的空页：模型写的网页由系统页面递进来，在这里面显示。
+     只在沙箱里干活（来源是「空」，拿不到本系统的登录信息）；直接打开它什么都不会发生。
+     它有自己的一条内容安全策略，见 nginx.conf.template 里的 /preview-frame.html。 -->
+<html>
+  <head><meta charset="utf-8" /></head>
+  <body>
+    <script>
+      (function () {
+        if (self.origin !== 'null') return;   // 不在沙箱里：不干
+        addEventListener('message', function (e) {
+          // 只认本系统的页面递来的
+          if (e.origin !== location.origin || !e.data || e.data.rtqenPreview !== 'show') return;
+          document.open();   // 会把上面这个监听一起清掉
+          document.write(String(e.data.html));
+          document.close();
+        });
+        parent.postMessage({ rtqenPreview: 'ready' }, '*');
+      })();
+    </script>
+  </body>
+</html>

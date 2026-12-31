@@ -17,6 +17,7 @@ import { PixelSprite } from '../../../components/pet/PixelSprite';
 import { tintOf } from '../../../components/pet/tints';
 import { LiveView } from './LiveView';
 import { SiteIcon } from '../../../components/SiteIcon';
+import { openExternal } from '../../../lib/safe';
 
 /** 一个网页标签。live：内置浏览器里的标签号（「可操作」的网页才有）。 */
 export interface WebTab { url: string; title?: string; label?: string; quotes?: string[]; live?: string }
@@ -339,7 +340,7 @@ export function WebBrowser({ tabs, active, sessionId, onActivate, onCloseTab, on
           {menu && (
             <div className="wb-menu" role="menu">
               <button type="button" onClick={() => { setMenu(false); void nav('reload'); }}>刷新</button>
-              <button type="button" onClick={() => { setMenu(false); window.open(url, '_blank', 'noopener,noreferrer'); }}>在新窗口打开</button>
+              <button type="button" onClick={() => { setMenu(false); openExternal(url); }}>在新窗口打开</button>
               <button type="button" onClick={() => { setMenu(false); void copy(); }}>复制链接</button>
               {canSave && mode === 'reader' && <><i /><button type="button" disabled={!data?.ok} title="存成文档，走正常的上传审核后入库" onClick={() => { setMenu(false); save(); }}>收进资料库</button></>}
             </div>
@@ -385,7 +386,7 @@ export function WebBrowser({ tabs, active, sessionId, onActivate, onCloseTab, on
           <div className="wb-empty">
             <b>没有在系统里读网页的权限</b>
             <span>可以直接在新窗口打开这个网页。</span>
-            <button type="button" className="pbtn" onClick={() => window.open(url, '_blank', 'noopener,noreferrer')}>新窗口打开</button>
+            <button type="button" className="pbtn" onClick={() => openExternal(url)}>新窗口打开</button>
           </div>
         ) : q.isPending ? (
           <div style={{ padding: 20 }}><Spinner text="服务器正在读这个网页…" /></div>
@@ -394,7 +395,7 @@ export function WebBrowser({ tabs, active, sessionId, onActivate, onCloseTab, on
         ) : data && !data.ok ? (
           <div className="wb-empty">
             <b>阅读模式读不出来</b><span>{data.note}</span>
-            <button type="button" className="pbtn" onClick={() => window.open(url, '_blank', 'noopener,noreferrer')}>新窗口打开</button>
+            <button type="button" className="pbtn" onClick={() => openExternal(url)}>新窗口打开</button>
           </div>
         ) : data ? <Reader data={data} sentences={sentences} /> : null}
       </div>

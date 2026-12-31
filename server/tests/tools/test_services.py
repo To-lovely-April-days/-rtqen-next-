@@ -48,6 +48,12 @@ def test_model_endpoint_falls_back_to_the_goose_settings(db, set_config, service
     db.expire_all()
     services.model_chat(db, "系统", "用户")
     assert str(seen[1].url) == "http://model.internal/v1/chat/completions" and json.loads(seen[1].content)["model"] == "other"
+    # 换成「内置演示」：聊天回到环境变量那一组，工具也跟着回去，公司内容不再发到原来填的那家
+    set_config("model.chat.provider", "stub")
+    db.expire_all()
+    services.model_chat(db, "系统", "用户")
+    assert str(seen[2].url) == "http://10.0.0.5:8000/v1/chat/completions" and json.loads(seen[2].content)["model"] == "qwen-max"
+    assert seen[2].headers["authorization"] == "Bearer sk-company"
 
 
 def test_model_trouble_raises_model_down(db, set_config, services_http):

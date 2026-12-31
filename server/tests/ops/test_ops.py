@@ -237,6 +237,17 @@ def test_model_status(admin_client, model, set_config, monkeypatch):
     assert r["online"] is False and "OPENAI_HOST" in r["error"]
 
 
+def test_model_status_follows_the_settings_page(admin_client, model, set_config):
+    _, seen = model
+    set_config("model.chat.provider", "deepseek")
+    set_config("model.chat.url", "https://other.test/v1")
+    set_config("model.chat.name", "other-model")
+    set_config("model.chat.api_key", "sk-other")
+    r = admin_client.get("/api/ops/model-status").json()
+    assert r["name"] == "other-model" and r["online"] is True
+    assert str(seen[-1].url) == "https://other.test/v1/models" and seen[-1].headers["authorization"] == "Bearer sk-other"
+
+
 def test_system_health(admin_client, model, files_root):
     h = admin_client.get("/api/ops/health").json()
     assert set(h) == {"database", "knowledgeBase", "files", "model", "goose", "backup", "ok"}

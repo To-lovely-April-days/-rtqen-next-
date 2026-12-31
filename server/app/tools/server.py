@@ -190,7 +190,7 @@ def _call_sync(name: str, args: dict[str, Any], authorization: str | None, call_
             log.exception("工具 %s 出错（%s）", name, me.username)
             outcome = ToolOutcome("这个工具出错了，没有做成。换个办法，或者在回答里说明这一步没做成。",
                                   summary="出错了", detail=_brief(args), failed=True)
-        _record(me, name, args, session_id, started, ok)
+        _record(me, spec, args, session_id, started, ok)
         _save_state(db, conv)
         return _result(outcome, spec, name)
     finally:
@@ -198,12 +198,24 @@ def _call_sync(name: str, args: dict[str, Any], authorization: str | None, call_
         db.close()
 
 
-def _record(me: Any, name: str, args: dict[str, Any], session_id: str, started: float, ok: bool) -> None:
+def _for_audit(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
+    """操作记录里记的参数：``spec.private`` 里的只记多长；有这种参数的工具，模型自己多写的参数也一样（里面可能就是那些内容）。"""
+    if not spec.private:
+        return args
+    known = spec.schema.get("properties", {})
+
+    def size(v: Any) -> str:
+        return f"（{len(v if isinstance(v, str) else json.dumps(v, ensure_ascii=False))} 字，内容不记）"
+
+    return {k: size(v) if k in spec.private or k not in known else v for k, v in args.items()}
+
+
+def _record(me: Any, spec: ToolSpec, args: dict[str, Any], session_id: str, started: float, ok: bool) -> None:
     """每次真的干了活的工具调用记一条操作记录（老系统一样）：后台「助手工具」页的次数和用时、价格库的「近 30 天查了几次」都数它。
     调之前业务会话要已经提交或回滚。"""
-    text = json.dumps(args, ensure_ascii=False)
+    text = json.dumps(_for_audit(spec, args), ensure_ascii=False)
     write_audit("qa.tool", "Success" if ok else "Failed", user=me, target_type="qa_session", target_id=session_id,
-                detail={"tool": name, "ms": int((time.monotonic() - started) * 1000), "args": text[:300]})
+                detail={"tool": spec.name, "ms": int((time.monotonic() - started) * 1000), "args": text[:300]})
 
 
 def _brief(args: dict[str, Any]) -> str:

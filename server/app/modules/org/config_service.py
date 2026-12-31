@@ -1,6 +1,8 @@
 """系统设置：看全部运行参数、改运行参数。照搬老系统 ConfigController.cs。改后下一次读就是新值，不用重启。"""
 from __future__ import annotations
 
+import re
+
 from sqlalchemy.orm import Session
 
 from app.core import runtime_config
@@ -13,9 +15,18 @@ from app.modules.org import config_keys
 _JWT_MINUTES = "auth.jwt_lifetime_minutes"
 
 
+# 键名里单独有这几个词的也是密钥（sync.token、sync.accept_token）。按整个词认：max_tokens、context_tokens 是数量，不能盖
+_SECRET_WORDS = {"token", "secret", "password", "passwd"}
+
+
+def is_secret(key: str) -> bool:
+    key = key.lower()
+    return "api_key" in key or not _SECRET_WORDS.isdisjoint(re.split(r"[._-]", key))
+
+
 def mask_if_secret(key: str, value: str) -> str:
     """密钥类配置只回显掩码（后 4 位），不把明文送回浏览器。"""
-    if "api_key" in key.lower() and value:
+    if value and is_secret(key):
         return "••••" + (value[-4:] if len(value) > 4 else "")
     return value
 

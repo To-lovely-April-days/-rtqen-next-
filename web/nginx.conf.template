@@ -20,6 +20,15 @@ server {
     gzip_vary on;
     gzip_types application/json application/javascript text/javascript text/css image/svg+xml text/plain application/xml;
 
+    # 内容安全策略：登录令牌在浏览器里，万一有别人写的脚本混进页面（文件预览、模型回答里带的），浏览器也不执行。
+    #   script-src  只跑我们自己发的脚本文件；两个 sha256 是 index.html 和 guide.html 里直接写着的那段脚本，
+    #               改了那两段，pnpm build 最后的 scripts/check-csp.mjs 会报错并给出新的值
+    #   img-src     几个外站是系统设置页上模型服务商的图标，那一页加了新的这里也要加；别的外站图片不加载（免得回答里夹一张图把内容带出去）
+    #   blob: data: PDF 预览、带登录头取来的图、Word 里嵌的字体
+    # 注意：location 里只要自己写了一条 add_header，这里的就不继承了，要用的地方得再写一遍
+    set $csp "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' 'sha256-6ivDtlFXWLi+jw99f8KGz+rsbydA0PgI4BsrE+Fw9DI=' 'sha256-v/SPzs/tX0OjtdvcMUnP5nLAla5UfyaLcCjU7z/YbGo='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://www.deepseek.com https://qwenlm.github.io https://siliconflow.cn https://mineru.net; font-src 'self' data: blob:; connect-src 'self' data: blob:; media-src 'self' data: blob:; worker-src 'self' blob:; frame-src 'self' blob:; object-src 'none'; base-uri 'self'";
+    add_header Content-Security-Policy $csp always;
+
     location /api/ {
         set $api_target ${API_TARGET};
         proxy_pass $api_target;
@@ -33,6 +42,9 @@ server {
         # 以后前面要是再加一层网关，这里改回 $proxy_add_x_forwarded_for，并在后端限定只信那层网关
         proxy_set_header X-Forwarded-For $remote_addr;
         proxy_set_header X-Forwarded-Proto $scheme;
+        # 「从客户门户进来的」这个标记只有门户的 nginx 能写，浏览器自己带来的去掉。
+        # （带了也只会让自己多受限制：后端见了它只放客户账号登录）
+        proxy_set_header X-Rtqen-Entry "";
         # 对话是一点点流回来的（SSE）：不缓冲、不缓存，读超时放到一小时
         proxy_buffering off;
         proxy_cache off;
@@ -47,9 +59,24 @@ server {
     # 入口页不缓存：更新后打开就是新版本
     location = /index.html {
         add_header Cache-Control "no-cache";
+        add_header Content-Security-Policy $csp always;
+    }
+    # 网页预览的空页：里面跑的是模型写的网页，脚本要能跑，所以不用上面那一条。
+    # sandbox 让它的来源是「空」：读不到本系统的登录信息，也调不了接口；直接打开这个地址也一样
+    location = /preview-frame.html {
+        add_header Cache-Control "no-cache";
+        add_header Content-Security-Policy "sandbox allow-scripts allow-forms allow-modals allow-popups" always;
     }
     # 带哈希的静态文件，内容变了文件名就变：可以放心长期缓存
     location /assets/ {
+        add_header Cache-Control "public, max-age=31536000, immutable";
+        try_files $uri =404;
+    }
+
+    # PDF 预览的后台脚本是 .mjs，nginx 自带的类型表里没有它，按 octet-stream 发出去浏览器不肯执行
+    location ~ ^/assets/.+\.mjs$ {
+        types { }
+        default_type application/javascript;
         add_header Cache-Control "public, max-age=31536000, immutable";
         try_files $uri =404;
     }

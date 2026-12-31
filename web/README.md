@@ -23,7 +23,9 @@ pnpm build      # tsc -b && vite build
 
 ```bash
 pnpm walk                                   # 每一页都点一遍，几分钟
-node tests/smoke/stack.mjs node tests/smoke/walk.mjs admin   # 只走一部分：chat / front / biz / files / admin
+node tests/smoke/stack.mjs node tests/smoke/walk.mjs admin   # 只走一部分：chat / front / biz / files / admin / safe（别人写的脚本进不了页面）
+pnpm build && STACK_DIST=true pnpm walk     # 用打包好的界面、照 nginx.conf.template 的响应头跑，核对内容安全策略
+node tests/smoke/stack.mjs node tests/smoke/walk.mjs portal  # 客户门户（先在 portal/ 里打包）
 node tests/smoke/stack.mjs                  # 只起一整套环境，自己拿浏览器看，Ctrl+C 关掉
 ```
 

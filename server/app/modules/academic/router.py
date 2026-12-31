@@ -72,7 +72,7 @@ def explore(scope: str | None = Query(None), q: str | None = Query(None), journa
 
 @router.get("/authors")
 def authors(q: str | None = Query(None), me: CurrentUser = Depends(current_user), db: Session = Depends(get_db)):
-    return service.find_authors(db, q)
+    return service.find_authors(db, me, q)
 
 
 @router.get("/journal-cover/{source_id}")

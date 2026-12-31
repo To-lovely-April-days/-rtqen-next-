@@ -18,6 +18,7 @@ from typing import Any
 from sqlalchemy.orm import Session
 
 from app.core import runtime_config
+from app.goose.model import current_model
 from app.goose.settings import goose_settings
 
 LEVELS = ("fast", "standard", "deep", "max")
@@ -32,7 +33,6 @@ KEY_DEFAULT = "assistant.level.default"
 KEY_USER_CHOICE = "assistant.level.user_choice"
 KEY_CONTEXT = "model.chat.context_tokens"
 KEY_PROVIDER = "model.chat.provider"
-KEY_MODEL = "model.chat.name"
 
 # 出厂默认值（后台可改）：思考强度、最多查几轮、回答最长（0 = 不另设上限）、温度
 DEFAULTS: dict[str, tuple[str, int, int, float]] = {
@@ -153,8 +153,7 @@ def load(db: Session) -> LevelConfig:
     """后台设的思考档位。上下文长度：后台填了就按填的，没填按接 goose 的配置（GOOSE_CONTEXT_LIMIT）。"""
     filled = max(0, runtime_config.get_int(db, KEY_CONTEXT, 0))
     context = filled if filled > 0 else max(0, int(goose_settings.goose_context_limit or 0)) or 8192
-    glimmer = is_glimmer(runtime_config.get_str(db, KEY_PROVIDER, ""),
-                         runtime_config.get_str(db, KEY_MODEL, "") or goose_settings.goose_model)
+    glimmer = is_glimmer(runtime_config.get_str(db, KEY_PROVIDER, ""), current_model(db).name)
     levels: dict[str, LevelSettings] = {}
     for lv in LEVELS:
         d_effort, d_rounds, d_tokens, d_temp = DEFAULTS[lv]

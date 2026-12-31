@@ -2,6 +2,7 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { CodeBlock } from './CodeBlock';
+import { safeChartOption } from './chartOption';
 import { downloadText, serializeSvg, svgToPng } from './text';
 
 /** 外框：标题、看源码 / 看图切换、下载。 */
@@ -80,11 +81,11 @@ export function SvgView({ code }: { code: string }) {
   );
 }
 
-/** ECharts：配置是纯 JSON（不收函数），画成能交互的图。 */
+/** ECharts：配置是纯 JSON（不收函数），画成能交互的图。会被当成 HTML、链接用的那几处先过一遍，见 chartOption。 */
 export function EChartView({ code }: { code: string }) {
   const box = useRef<HTMLDivElement>(null);
   const chart = useRef<{ getDataURL: (o: object) => string; dispose: () => void; resize: () => void } | null>(null);
-  const option = useMemo(() => { try { return JSON.parse(code) as object; } catch { return null; } }, [code]);
+  const option = useMemo(() => { try { return safeChartOption(JSON.parse(code)) as object; } catch { return null; } }, [code]);
   const [bad, setBad] = useState<string | null>(null);
   const error = option ? (bad === code ? '图的配置有误，下面是源码' : null) : '配置不是合法的 JSON，下面是源码';
   useEffect(() => {

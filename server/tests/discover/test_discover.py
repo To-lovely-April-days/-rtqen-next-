@@ -231,3 +231,19 @@ def test_figure_from_pdf_handles_garbage():
     assert covers.likely("https://doi.org/10.1016/j.x.1", False) and covers.likely(None, True)
     assert not covers.likely("https://doi.org/10.1021/acs.x", False)
     assert json.dumps(catalog.tree(), ensure_ascii=False)
+
+
+def test_queries_read_from_memories_are_redacted(auth_client, openalex, model, set_config):
+    """从记忆里读出来的检索词是模型写的：带了客户名、项目编号、金额也不能发到论文库。"""
+    from app.modules.home import service as home_service
+
+    seen, _ = openalex
+    set_config("assistant.redact_names", "ECUST")
+    provider = lambda db, me: ["在给 ECUST 做 P-2025-001"]  # noqa: E731
+    home_service.register_memories(provider)
+    try:
+        model.reply = lambda text: '[{"tag":"加氢釜放大","query":"ECUST P-2025-001 120万元 hydrogenation"}]'
+        auth_client(role="presales").get("/api/discover/recommend")
+        assert [p["search"] for p in seen] == ["某客户 某项目 某金额 hydrogenation"]
+    finally:
+        home_service._memory_providers.remove(provider)

@@ -4,6 +4,7 @@
 """
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
 import logging
@@ -24,6 +25,7 @@ from app.modules.discover import covers
 from app.modules.discover.catalog import CATALOG, NAMES, Topic
 from app.modules.home.cache import cache
 from app.modules.lit_tasks import oneshot, sources
+from app.tools import outbound
 
 log = logging.getLogger("rtqen.discover")
 
@@ -265,6 +267,10 @@ def recommend(db: Session, me: CurrentUser, kb: KbGateway, topics: list[Topic], 
     except Exception:  # noqa: BLE001
         log.exception("为你推荐：公司资料没取到")
         docs = []
+    # 从记忆里读出来的词是模型写的，提示词让它别带客户名、价格，但不能只靠提示词：发到外网之前再隐去一遍
+    if any(t.tab == "记忆" for t in topics):
+        clean = outbound.redactor(db, me)
+        topics = [dataclasses.replace(t, query=clean(t.query)) if t.tab == "记忆" else t for t in topics]
     papers, down = papers_page(topics, page, mailto)
     if down:
         return {"items": mix([], docs), "more": False, "error": MSG_DOWN}

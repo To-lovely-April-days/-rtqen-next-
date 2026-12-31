@@ -209,7 +209,7 @@ await step('资料管理：员工上传（接口）→ 管理员在界面上通�
   let login = await call('POST', '/api/auth/login', { json: { username, password } });
   if (login.profile?.mustChangePassword) {
     const next = password + 'x';
-    await call('POST', '/api/auth/change-password', { token: login.token, json: { currentPassword: password, newPassword: next } });
+    await call('POST', '/api/auth/change-password', { token: login.token, json: { oldPassword: password, newPassword: next } });
     login = await call('POST', '/api/auth/login', { json: { username, password: next } });
   }
   const c = await call('GET', '/api/my-files/context', { token: login.token });

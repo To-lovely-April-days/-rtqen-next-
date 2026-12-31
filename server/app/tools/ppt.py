@@ -5,7 +5,7 @@
   标题、页脚、页码由沙箱统一画。做不成就整份退回同一配色的自带主题。
 - 自带主题（RTQEN 靛蓝 / 深海蓝 / 石墨橙）：沙箱里的 htdeck 按内容用代码排版，几秒钟做完。
 - 外来的模板文件：放在 ``ppt.template_dir`` 指的目录里、在 templates.json 里登记过的，沙箱里的 htppt 套上去。
-  （老系统有模板库的管理页面和上传；那一块还没搬，这里只认目录里现成的。）
+  管理员上传的、停用的由模板库那块（``app/modules/ppt_templates``）管：它启动时把清单登记进来（``register_templates``），以它的为准。
 """
 from __future__ import annotations
 
@@ -201,8 +201,19 @@ def _tid(slug: str) -> str:
     return str(uuid.uuid5(uuid.NAMESPACE_URL, "rtqen-ppt-template:" + slug))
 
 
+_source: Callable[[Session], list[Template]] | None = None
+
+
+def register_templates(fn: Callable[[Session], list[Template]] | None) -> None:
+    """模板库那块把「现在能用的模板」登记进来（带上传的、去掉停用的）；给 None 就是取消。"""
+    global _source
+    _source = fn
+
+
 def templates(db: Session) -> list[Template]:
-    """现在能用的模板：自由设计排第一，然后三套自带主题，再是目录里登记过、文件在的外来模板。"""
+    """现在能用的模板：自由设计排第一，然后三套自带主题，再是目录里登记过、文件在的外来模板。模板库登记了清单就用它的。"""
+    if _source is not None:
+        return _source(db)
     out = [Template(_tid(THEME_PREFIX + "design"), DESIGN_NAME, DESIGN_TAGS, "design")]
     out += [Template(_tid(THEME_PREFIX + code), name, tags, "theme", theme=code) for code, name, tags in THEMES]
     folder = Path(runtime_config.get_str(db, CONFIG_TEMPLATE_DIR, DEFAULT_TEMPLATE_DIR).strip() or DEFAULT_TEMPLATE_DIR)

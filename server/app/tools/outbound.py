@@ -50,30 +50,36 @@ http_transport: httpx.BaseTransport | None = None
 
 # ── 只连公网 ─────────────────────────────────────────
 
+_NAT64 = ipaddress.IPv6Network("64:ff9b::/96")
+_IPV4_COMPATIBLE = ipaddress.IPv6Network("::/96")
+_GLOBAL_UNICAST = ipaddress.IPv6Network("2000::/3")     # IPv6 的公网地址现在都在这一段里
+
+
+def _embedded_ipv4(addr: ipaddress.IPv6Address) -> list[ipaddress.IPv4Address]:
+    """IPv6 地址里包着的 IPv4 地址（最后真正连到的是它）：IPv4 映射、IPv4 兼容、NAT64、6to4、Teredo。没包返回空。"""
+    if addr.ipv4_mapped is not None:
+        return [addr.ipv4_mapped]
+    if addr in _NAT64 or addr in _IPV4_COMPATIBLE:
+        return [ipaddress.IPv4Address(addr.packed[12:])]
+    if addr.sixtofour is not None:
+        return [addr.sixtofour]
+    return list(addr.teredo or ())          # Teredo 里有两个：中转服务器和对方
+
+
 def is_public_ip(ip: str | ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
-    """这个地址是不是公网地址。本机、内网、链路本地、运营商 NAT、测试网段、组播和保留地址都不算。"""
+    """这个地址是不是公网地址。本机、内网、链路本地、运营商 NAT、测试网段、组播和保留地址都不算；
+    IPv6 里包着 IPv4 的，拆出来看里面那个。"""
     try:
         addr = ipaddress.ip_address(ip) if isinstance(ip, str) else ip
     except ValueError:
         return False
-    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
-        addr = addr.ipv4_mapped
-    if addr.is_loopback:
-        return False
-    if isinstance(addr, ipaddress.IPv4Address):
-        b = addr.packed
-        return not (b[0] in (10, 0, 127)
-                    or (b[0] == 172 and 16 <= b[1] <= 31)
-                    or (b[0] == 192 and b[1] == 168)
-                    or (b[0] == 169 and b[1] == 254)
-                    or (b[0] == 100 and 64 <= b[1] <= 127)      # 运营商 NAT
-                    or (b[0] == 198 and b[1] in (18, 19))       # 测试网段
-                    or b[0] >= 224)                             # 组播与保留
-    if addr.is_link_local or addr.is_site_local or addr.is_multicast or addr.is_unspecified:
-        return False
-    if (addr.packed[0] & 0xFE) == 0xFC:     # fc00::/7 唯一本地
-        return False
-    return True
+    if isinstance(addr, ipaddress.IPv6Address):
+        inner = _embedded_ipv4(addr)
+        if inner:
+            return all(is_public_ip(x) for x in inner)
+        if addr not in _GLOBAL_UNICAST:
+            return False
+    return addr.is_global and not (addr.is_multicast or addr.is_reserved or addr.is_loopback)
 
 
 def is_allowed_url(url: str) -> bool:
@@ -206,22 +212,30 @@ def sensitive_gaps() -> list[str]:
     return gaps
 
 
-def redact_for(db: Session, user: CurrentUser, text: str) -> tuple[str, bool]:
-    """按库里现有的客户名、项目编号和配置的项目编号样式，隐去 ``text`` 里的内部信息。"""
+def redactor(db: Session, user: CurrentUser) -> Callable[[str], str]:
+    """名单只读一次，返回「隐去内部信息」的函数：一次要处理好几段话（订阅的一串关键词）时用。"""
     names, nos = sensitive_terms(db, user)
     pattern = runtime_config.get_str(db, CONFIG_PROJECT_NO_PATTERN, "")
-    return redact(text, names, nos, pattern)
+    return lambda text: redact(text, names, nos, pattern)[0]
+
+
+def redact_for(db: Session, user: CurrentUser, text: str) -> tuple[str, bool]:
+    """按库里现有的客户名、项目编号和配置的项目编号样式，隐去 ``text`` 里的内部信息。返回（换过的话, 有没有换）。"""
+    s = redactor(db, user)(text)
+    return s, s != text
 
 
 # ── 网页 → 正文 ──────────────────────────────────────
 
-_DROP = re.compile(r"<(script|style|noscript|svg|nav|footer|header|form|iframe)[^>]*>[\s\S]*?</\1\s*>", re.IGNORECASE)
-_COMMENT = re.compile(r"<!--[\s\S]*?-->")
+# 网页是外人写的：几十万个没有收尾的标签，会让「从头到尾找一对」的正则算上几小时，而 Python 的正则算的时候整个后端都停着。
+# 所以下面都只往前扫一遍：找一对的自己一步步找（找不到收尾就不再找第二遍），单个标签的先切到最后一个 > 为止（_sub_tags）。
+_DROP = re.compile(r"<(script|style|noscript|svg|nav|footer|header|form|iframe)", re.IGNORECASE)
 _BLOCK = re.compile(r"<\s*(br|/p|/div|/li|/h[1-6]|/tr|/section|/article|/table|p|li|h[1-6]|tr)\b[^>]*>", re.IGNORECASE)
 _CELL_CLOSE = re.compile(r"<\s*/\s*(td|th)\s*>", re.IGNORECASE)
 _CELL_OPEN = re.compile(r"<\s*(td|th)\b[^>]*>", re.IGNORECASE)
 _TAG = re.compile(r"<[^>]+>")
-_TITLE = re.compile(r"<title[^>]*>([\s\S]*?)</title>", re.IGNORECASE)
+_TITLE_OPEN = re.compile(r"<title", re.IGNORECASE)
+_TITLE_CLOSE = re.compile(r"</title>", re.IGNORECASE)
 _SPACES = re.compile("[ \t\r\f\v\u00a0\u3000]+")
 
 
@@ -229,31 +243,96 @@ def _clean(s: str) -> str:
     return _SPACES.sub(" ", s).strip().strip("|").strip()
 
 
+def _sub_tags(rx: re.Pattern[str], repl: str, s: str) -> str:
+    """换掉一种标签。最后一个 > 之后不会再有完整的标签，先切掉，免得每个没写完的标签都往后找到底。"""
+    end = s.rfind(">") + 1
+    return rx.sub(repl, s[:end]) + s[end:]
+
+
+def _title_html(s: str) -> str:
+    """第一对 <title>…</title> 中间的东西。第一个开头配不上，后面的也配不上，不用再试。"""
+    m = _TITLE_OPEN.search(s)
+    start = s.find(">", m.end()) if m else -1
+    end = _TITLE_CLOSE.search(s, start + 1) if start >= 0 else None
+    return s[start + 1:end.start()] if end else ""
+
+
+def _drop_comments(s: str) -> str:
+    out: list[str] = []
+    last = 0
+    while (i := s.find("<!--", last)) >= 0 and (j := s.find("-->", i + 4)) >= 0:
+        out += [s[last:i], " "]
+        last = j + 3
+    out.append(s[last:])
+    return "".join(out)
+
+
+def _drop_parts(s: str) -> str:
+    """脚本、样式、导航这些标签连里面的东西一起去掉（不管嵌套，遇到第一个收尾就算）。"""
+    out: list[str] = []
+    last = pos = 0
+    gt = -1
+    closers: dict[str, re.Pattern[str] | None] = {}       # None = 后面再也没有这种收尾了
+    while (m := _DROP.search(s, pos)) is not None:
+        pos = m.end()
+        if gt < pos:
+            gt = s.find(">", pos)
+            if gt < 0:
+                break
+        tag = m.group(1).lower()
+        if tag not in closers:
+            closers[tag] = re.compile(rf"</{tag}\s*>", re.IGNORECASE)
+        closer = closers[tag]
+        end = closer.search(s, gt + 1) if closer is not None else None
+        if end is None:
+            closers[tag] = None
+            continue
+        out += [s[last:m.start()], " "]
+        last = pos = end.end()
+    out.append(s[last:])
+    return "".join(out)
+
+
 def extract_text(html: str) -> tuple[str, str]:
     """网页 → (标题, 正文)：去掉脚本、样式、导航这些，留下可读文字。不求完美，够模型读就行。"""
-    m = _TITLE.search(html)
-    title = _clean(html_lib.unescape(_TAG.sub("", m.group(1)))) if m else ""
-    s = _COMMENT.sub(" ", html)
-    s = _DROP.sub(" ", s)
-    s = _CELL_OPEN.sub(" ", s)
+    title = _clean(html_lib.unescape(_sub_tags(_TAG, "", _title_html(html))))
+    s = _drop_parts(_drop_comments(html))
+    s = _sub_tags(_CELL_OPEN, " ", s)
     s = _CELL_CLOSE.sub(" | ", s)
-    s = _BLOCK.sub("\n", s)
-    s = _TAG.sub(" ", s)
+    s = _sub_tags(_BLOCK, "\n", s)
+    s = _sub_tags(_TAG, " ", s)
     s = html_lib.unescape(s)
     lines = [line for line in (_clean(x) for x in s.split("\n")) if len(line) > 1]
     return title, "\n".join(lines)
 
 
-_HREF = re.compile(r"<a\b[^>]*?\bhref\s*=\s*(?:\"([^\"]*)\"|'([^']*)'|([^\s>\"']+))", re.IGNORECASE)
+_LINK = re.compile(r"<a\b", re.IGNORECASE)
+_HREF = re.compile(r"\bhref\s*=\s*", re.IGNORECASE)
+_HREF_VALUE = re.compile(r"\"([^\"]*)\"|'([^']*)'|([^\s>\"']+)")
 MAX_LINKS = 500
+
+
+def _hrefs(html: str) -> Iterable[str]:
+    """每个 <a …> 里的 href。和找成对标签一样只往前扫一遍：一段里找过没有的，不再找第二遍。"""
+    pos = 0
+    while (m := _LINK.search(html, pos)) is not None:
+        end = html.find(">", m.end())
+        end = len(html) if end < 0 else end
+        pos = end
+        for name in _HREF.finditer(html, m.end(), end):
+            value = _HREF_VALUE.match(html, name.end())
+            if value is not None:
+                yield next(g for g in value.groups() if g is not None)
+                pos = value.end()
+                break
 
 
 def page_links(html: str, base: str) -> list[str]:
     """网页上的链接（拼成完整网址），只要 http/https 的。"""
     out: dict[str, None] = {}
-    for m in _HREF.finditer(html):
+    for href in _hrefs(html):
         try:
-            url = urljoin(base, html_lib.unescape(next(g for g in m.groups() if g is not None)).strip())
+            url = urljoin(base, html_lib.unescape(href).strip())
         except ValueError:
             continue
         if url.startswith(("http://", "https://")):
@@ -314,7 +393,7 @@ def is_block_page(html: str) -> bool:
     """网站防火墙的拦截页（状态码常常还是 200）：页面很短、写着拦截。不当正文读。"""
     if len(html) > 20000:
         return False
-    text = _TAG.sub(" ", html)
+    text = _sub_tags(_TAG, " ", html)
     return bool(re.search(r"WAF|防火墙|安全狗|云防护|Web应用防护", text, re.IGNORECASE)
                 and re.search(r"拦截|阻断|攻击|访问被拒绝|非法请求", text))
 
@@ -504,6 +583,35 @@ def set_fetcher(fetcher: WebFetcher | None) -> None:
     """换掉读网页的那个（测试用）；给 None 回到默认。"""
     global _fetcher
     _fetcher = fetcher
+
+
+class PublicTransport(httpx.BaseTransport):
+    """给自己开 ``httpx.Client`` 的地方用（论文库、期刊官网、天气、头像）：和读网页过同一关——只连公网，
+    连接那一刻按真实解析出的地址判断，并钉死连这个地址。跟着跳转时每一跳都从这里过，所以每一跳都查。
+
+    不让连的抛 ``httpx.ConnectError``（各处本来就接着 ``httpx.HTTPError``）。用它的 Client 要写 ``trust_env=False``：
+    走系统代理的话，连到哪由代理说了算，这里就管不住了。"""
+
+    def __init__(self) -> None:
+        # 连接按地址存着复用，两个网站可能在同一个地址上：不留闲着的连接，免得用着甲的证书去连乙
+        self._inner: httpx.BaseTransport = get_fetcher()._transport or http_transport or httpx.HTTPTransport(
+            trust_env=False, limits=httpx.Limits(max_connections=20, max_keepalive_connections=0))
+
+    def handle_request(self, request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        try:
+            if not is_allowed_url(url):
+                raise FetchError("只能连 http/https 的公开地址")
+            target, pinned, extensions = get_fetcher()._pin(url)
+        except FetchError as e:
+            raise httpx.ConnectError(str(e), request=request) from e
+        headers = httpx.Headers(request.headers)
+        headers.update(pinned)
+        return self._inner.handle_request(httpx.Request(
+            request.method, target, headers=headers, stream=request.stream, extensions={**request.extensions, **extensions}))
+
+    def close(self) -> None:
+        self._inner.close()
 
 
 # ── 联网搜索（SearXNG）───────────────────────────────

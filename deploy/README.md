@@ -54,10 +54,10 @@ cd /srv/rtqen-next/deploy && ls
 cp .env.example .env
 ```
 
-生成数据库口令和登录密钥，直接填进去：
+生成数据库口令、登录密钥，和联网搜索、流程模拟两个容器的口令，直接填进去：
 
 ```bash
-sed -i "s/^POSTGRES_PASSWORD=$/POSTGRES_PASSWORD=$(openssl rand -hex 24)/; s/^JWT_SIGNING_KEY=$/JWT_SIGNING_KEY=$(openssl rand -hex 32)/" .env
+sed -i "s/^POSTGRES_PASSWORD=$/POSTGRES_PASSWORD=$(openssl rand -hex 24)/; s/^JWT_SIGNING_KEY=$/JWT_SIGNING_KEY=$(openssl rand -hex 32)/; s/^SEARXNG_SECRET=$/SEARXNG_SECRET=$(openssl rand -hex 16)/; s/^DWSIM_TOKEN=$/DWSIM_TOKEN=$(openssl rand -hex 16)/" .env
 ```
 
 定系统管理员（账号 `admin`）的初始口令。把下面的「这里换成你定的口令」换掉再执行，口令里不要有 `/` 和 `&`：
@@ -189,6 +189,10 @@ docker compose exec server python -c "import os,urllib.request; print(urllib.req
 docker compose up -d server
 ```
 
+也可以不改 `.env`，在界面的「系统设置」里换「对话模型」：那里填过的盖过 `.env` 里的，存了以后每个人下一次提问就用新的（正在答的那一问照旧答完）。注意地址是后端容器去连的，服务器本机上的模型要写 `http://host.docker.internal:8000/v1`，不能写 `127.0.0.1`。那里的「内置演示」在新系统里没有，选了它就还是用 `.env` 里的。
+
+公司的模型要是收图片，在「系统设置」里把「解析时看图」（`vision.enabled`）设成 `true`，助手才有「看图」「识别文字」「看画面」这几个工具；它默认是关的。模型不收图片就不要开。
+
 ### 8. 接 RAGFlow（RAGFlow 装好之后）
 
 不接也能启动，只是资料库是假的（存在内存里，重启就清空）。接法：编辑 `.env`，去掉 `RAGFLOW_URL` 和 `RAGFLOW_API_KEY` 两行行首的 `#`，填上密钥。
@@ -213,7 +217,13 @@ docker compose up -d server
 nohup docker compose --profile tools build > build-tools.log 2>&1 &
 ```
 
-启动：
+`.env` 里的 `SEARXNG_SECRET` 要有值（第 4 步那条命令会生成；没有默认值，空着时 `searxng` 不肯起，会报 `searxng-check` 没成）。`.env` 是以前建的、里面没有这两项或还是老的默认值，就先补上：
+
+```bash
+sed -i -E '/^(# ?)?(SEARXNG_SECRET|DWSIM_TOKEN)=/d' .env && printf '\nSEARXNG_SECRET=%s\nDWSIM_TOKEN=%s\n' "$(openssl rand -hex 16)" "$(openssl rand -hex 16)" >> .env
+```
+
+启动（上面补过口令的，这一条也会让后端重新读）：
 
 ```bash
 docker compose --profile tools up -d
@@ -239,10 +249,10 @@ sudo iptables -I INPUT -s 172.31.92.0/24 -j DROP
 sudo iptables -I INPUT -s 10.213.0.0/16 -j DROP
 ```
 
-这次更新给两张网定了网段、多了一张网，已经起过旧的那一版的，要先停掉再起（数据卷不受影响）：
+这次更新给几张网定了网段、多了两张网，已经起过旧的那一版的，要先停掉再起（数据卷不受影响）：
 
 ```bash
-docker compose --profile tools down
+docker compose --profile tools --profile dwsim down
 ```
 
 **沙箱隔开没有。** 起来以后试三下。第一下：每次运行的用户编号要不一样（两万以上），而且看不到别人的文件（后面是空的 `[]`）。多跑两遍，编号会变：
@@ -265,8 +275,16 @@ docker compose exec -T server python -c "import httpx;print(httpx.post('http://s
 
 内置浏览器也试一下：在对话里让助手「用内置浏览器打开 http://server:8080」，应该说不让打开。
 
-- 流程模拟（DWSIM）：`docker compose --profile dwsim up -d`。镜像要从 ghcr.io 拉，服务器拉不动的话先在别处拉好再导进来。口令在 `.env` 的 `DWSIM_TOKEN`。
+- 流程模拟（DWSIM）：`docker compose --profile dwsim up -d`。镜像要从 ghcr.io 拉，服务器拉不动的话先在别处拉好再导进来。口令在 `.env` 的 `DWSIM_TOKEN`，没有默认值，空着时它不肯起（会报 `dwsim-check` 没成）。
 - 画图（要显卡）：老系统里它不是容器，是直接起在显卡那台机器上的。接着用那一个就行：在「系统设置」里把图像服务的地址填成 `http://host.docker.internal:8003`。`docker-compose.yml` 里也留了一个 `imagegen` 容器的位置（`--profile imagegen`），但 `deploy/imagegen` 里现在只有程序、没有 Dockerfile，用不了。
+
+**PPT 模板。** 助手做 PPT 用的 30 套模板（`.pptx`）和封面图（`previews/`）因为许可不许转发，没有放进 git，`git clone` 和 `git pull` 都不会带过来，要从开发的那台电脑手工拷到服务器的 `deploy/ppt-templates`（一共约 100 MB）。在开发电脑的仓库根目录执行，「用户@服务器」换成你登录服务器用的：
+
+```bash
+scp -r deploy/ppt-templates/*.pptx deploy/ppt-templates/previews 用户@服务器:/srv/rtqen-next/deploy/ppt-templates/
+```
+
+这个文件夹只读地挂进后端容器（`/app/ppt-templates`）。拷完到后台的「PPT 模板」里点一次「导入自带模板」。没拷的话做 PPT 只有「自由设计」和三套自带主题。
 
 ### 10. 接钉钉（同步组织架构用；可选）
 
@@ -388,11 +406,12 @@ docker compose exec -T pg pg_dump -U rtqen -Fc rtqen > /srv/rtqen-next/rtqen-$(d
 
 ## 搬老系统的数据
 
-脚本在 `migrate/migrate_old.py`，说明写在它开头。**没有对着真的数据库跑过**，只用两个假库测过搬的逻辑。它搬账号、角色、公司、部门、职位、终端绑定、注册申请、系统设置、操作记录、资料库、文件夹、文件记录和它们的信息、分享、客户端钥匙，以及磁盘上的原件；编号、口令、状态的写法原样保留。分块和向量不搬：文件会被标成「等待」，后端起来后自己一份份送进 RAGFlow。
+脚本在 `migrate/migrate_old.py`，说明写在它开头。在真的 PostgreSQL 16 上跑通过（老库是按老系统的建表语句现造的，里面只有几行样例数据），**没有对着公司真的老库跑过**。它搬账号、角色、公司、部门、职位、终端绑定、注册申请、系统设置、操作记录、资料库、文件夹、文件记录和它们的信息、分享、客户端钥匙，以及磁盘上的原件；编号、口令、状态的写法原样保留。分块和向量不搬：文件会被标成「等待」，后端起来后自己一份份送进 RAGFlow。
 
 要点：
 
 - 新库要是空的。最省事的顺序是：先只起数据库（`docker compose up -d pg`），搬完数据，再起后端。后端第一次启动时发现管理员、角色已经在了，就不会再建。
+- 老系统的「系统设置」会一起搬过来，里面的对话模型（地址、模型名、密钥）在新系统里也管用，盖过 `.env` 里的。搬完到「系统设置」里核对一下地址后端容器连不连得到。
 - 默认只试跑，什么都不写，打一份报告。看过没问题，同一条命令后面加 `--apply`。
 - 老库和新库都要从跑脚本的地方连得到。新库默认不对外开端口，最简单是在后端容器里跑（它连得到 `pg`），老库的地址写服务器的地址。
 
@@ -472,7 +491,7 @@ docker network ls --filter label=rtqen.goose=1
 docker compose -f docker-compose.yml -f docker-compose.docker-runner.yml logs --tail 80 server
 ```
 
-这些都通了以后，才可以在 `.env` 里打开 `GOOSE_DEVELOPER_TOOLS`（如 `shell,write`）。「系统设置」里的总表（`/api/ops/health`）会检查这一条：没换成每人一个容器就开了它，会标红。
+这些都通了以后，才可以在 `.env` 里打开 `GOOSE_DEVELOPER_TOOLS`（如 `shell,write`）。没换成每人一个容器就开了它，后端不肯启动，日志里会写明原因。
 
 ## 桌面客户端（在外面用）
 
@@ -518,7 +537,7 @@ docker compose up -d web
 
 ## 客户门户（给客户用的查资料、报修、查进度；可选）
 
-单独的一个容器 `rtqen-portal-1`，端口 **8380**，默认不启动。源码在仓库的 `portal/`。没在服务器上构建过、起过。
+单独的一个容器 `rtqen-portal-1`，端口 **8380**（被占了就在 `.env` 里改 `PORTAL_PORT`，下面命令里的 8380 跟着换），默认不启动。源码在仓库的 `portal/`。没在服务器上构建过、起过。
 
 查 8380 有没有被占（什么都不输出就是空着）：
 
@@ -569,7 +588,8 @@ docker compose --profile portal stop portal
 - **goose 平时跑在后端容器里面**，和后端同一个用户。所以网页版只给它开我们自己的工具和技能，不开跑命令、写文件；要开那两样，先换成每人一个容器（上面那一节）。
 - **技能装在后端镜像里。** 构建时把仓库根的 `skills/` 放进了 `/app/skills`，所以服务器上要有整个仓库，不能只拷 `deploy` 文件夹；改了技能文件，要重新构建 `server` 再起。
 - **界面和后端那张网的网段是固定的**（`172.31.90.0/24`）：后端只信这张网上传来的来访地址，跑代码的容器冒充不了别人。和服务器上别的网段撞了，在 `.env` 里换 `RTQEN_FRONT_SUBNET`。
-- **跑代码的容器、内置浏览器各自一张网**（`172.31.92.0/24`、`172.31.93.0/24`，`.env` 里的 `RTQEN_SANDBOX_SUBNET`、`RTQEN_BROWSER_SUBNET`）：后端连得到它们，它们来找后端的一律拒绝；数据库不在这两张网上。
+- **跑代码的容器、内置浏览器各自一张网，其余工具（转 PDF、联网搜索、流程模拟、画图）共用一张**（`172.31.92.0/24`、`172.31.93.0/24`、`172.31.94.0/24`，`.env` 里的 `RTQEN_SANDBOX_SUBNET`、`RTQEN_BROWSER_SUBNET`、`RTQEN_TOOLS_SUBNET`）：后端连得到它们，它们来找后端的一律拒绝；数据库不在这三张网上。
+- **退出登录、被顶下线、口令被重置以后，助手手里的工具也马上不能用了**：正在答的那一问，字还会写完，再调工具会被拒绝。
 - **登录输错口令有次数限制**：同一个账号 10 分钟错 5 次锁 10 分钟；同一个来访地址 10 分钟错 30 次停 10 分钟。记在后端内存里，重启后端就清零。
 - **界面这一层的设置**（`web/nginx.conf.template`）：上传最大 512 MB；对话是一点点流回来的，所以关了缓冲、读超时放到一小时；把来访的地址传给后端，操作记录里的 IP 才是同事电脑的，不是 nginx 的。
 - **8290 默认只绑在 127.0.0.1。** 要让别的机器直接连后端，在 `.env` 里设 `API_BIND=0.0.0.0`。那样的话操作记录里的 IP 可以被直接连 8290 的人伪造，没必要就不要开。
@@ -604,6 +624,7 @@ cd web && pnpm install && pnpm dev
 | `goose-user/` | 每人一个 goose 容器用的镜像，和它怎么被起的说明 |
 | `sandbox/` `office/` `browser/` `imagegen/` | 工具容器的程序（从老系统原样搬来） |
 | `searxng/` | 联网搜索的设置文件 |
+| `ppt-templates/` | 做 PPT 的模板（`.pptx` 和封面图不在 git 里，要手工拷，见第 9 步） |
 | `migrate/` | 搬老系统数据的脚本 |
 | `wg-relay/` | 云服务器上的中转、公司服务器上收紧端口的脚本（从老系统原样搬来） |
 | `tests/` | 下面说的自动检查 |
@@ -633,9 +654,10 @@ cd server && ~/.local/bin/uv run pytest ../deploy/tests -q -p no:cacheprovider
 9. 「每人一个容器」整套：镜像、每人一张出不去的网（后端建网、把自己接上去、用完删掉）、后端用服务器的 Docker、模型经后端转、从容器来的请求只放行两处。全部只对着假的 Docker 测过。
 9a. 桌面客户端连新系统：客户端认死 `10.8.0.3:8080` 是读它的源码得出的；`WEB_PORT=8080` 以后从通道进来的请求，nginx 看到的来源地址是不是钥匙在通道里的地址（Docker 直接转发时应该是），没有在服务器上验过。验法：用客户端登录一次，在「操作记录」里看那次登录的 IP 是不是 `10.8.0.x`。
 10. 备份：真的 `pg_dump` 没跑过（测试里是假的）；上面「备份和恢复」里的恢复命令没跑过。
-11. 搬老数据的脚本：没有对着真的 PostgreSQL 和真的老库跑过；在后端容器里跑的那条命令也没跑过。
+11. 搬老数据的脚本：在真的 PostgreSQL 上用现造的老库（几行样例数据）跑通过，没有对着公司真的老库跑过；在后端容器里跑的那条命令也没跑过。
 12. 仓库根的 `skills/` 作为另一个构建文件夹装进后端镜像（`COPY --from=skills`）：没实际构建过。
 13. 后端按 `FORWARDED_ALLOW_IPS`（界面那张网的网段）认 nginx 传来的来访地址：登录一次，看「操作记录」里的 IP 是不是同事电脑的。
 14. 客户门户的镜像没构建过；`portal/nginx.conf.template` 里的接口白名单、限速没在真的 nginx 上跑过（门户的页面和接口在本机对着后端走通了）。
 15. 沙箱「每次运行换一个用户」、内置浏览器的出门检查（`browser/egress.py`）、网关地址去掉（`isolated`）、后端拒绝工具容器来的请求：程序在本机测过，出门检查用真的 Chromium 试过（跳转和 WebSocket 都进不了内网，但用的是 Node 版 Playwright，不是镜像里 Python 的 1.48），容器里的没试过。验法在第 9 步。
+15a. 工具容器共用的那张网（`172.31.94.0/24`）、没填口令时 `searxng-check`、`dwsim-check` 拦下来、PPT 模板挂进后端：只核对过部署文件，没真的起过。验法：不填 `DWSIM_TOKEN` 起流程模拟应该报 `dwsim-check` 没成；助手能搜网页、能导出 PDF。
 16. `wg-relay/` 的两个脚本在老系统里用过，搬过来以后没有再跑。

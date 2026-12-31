@@ -31,7 +31,8 @@ export async function docxFile(name, paras) {
 export const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
 export const uniq = () => Date.now().toString().slice(-7) + Math.random().toString().slice(2, 4);
 
-export async function open(group) {
+/** expected：这一部分里本来就该出现的控制台报错（比如故意试坏文件时浏览器说「拦下了」），不算。 */
+export async function open(group, { expected } = {}) {
   mkdirSync(SHOTS, { recursive: true });
   const steps = [], consoleErrors = [], failedCalls = [];
   let current = '开始';
@@ -43,6 +44,7 @@ export async function open(group) {
     page.on('console', (m) => {
       if (m.type() !== 'error') return;
       const text = m.text();
+      if (expected?.test(text)) return;
       if (text.startsWith('Failed to load resource')) return;   // 没成功的请求下面单独记，不重复
       consoleErrors.push({ step: current, at: page.url().replace(BASE, ''), text: text.slice(0, 500) });
     });
@@ -78,7 +80,7 @@ export async function open(group) {
     let login = await call('POST', '/api/auth/login', { json: { username, password } });
     if (login.profile?.mustChangePassword) {
       const next = password + 'x';
-      await call('POST', '/api/auth/change-password', { token: login.token, json: { currentPassword: password, newPassword: next } });
+      await call('POST', '/api/auth/change-password', { token: login.token, json: { oldPassword: password, newPassword: next } });
       login = await call('POST', '/api/auth/login', { json: { username, password: next } });
     }
     const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: 'zh-CN', acceptDownloads: true });

@@ -269,6 +269,7 @@ def web_calls(root: Path = WEB_SRC) -> list[Call]:
 def backend_routes() -> list[tuple[str, str]]:
     """create_app() 挂上的全部接口：[(方式, 地址)]。"""
     os.environ.setdefault("JWT_SIGNING_KEY", "contract-check-key-0123456789-abcdefghij")
+    os.environ.setdefault("JWT_ALLOW_INSECURE_DEV_KEY", "true")          # 只看有哪些接口，不真的起服务：不用另定管理员口令
     os.environ.setdefault("PASSWORD_ITERATIONS", "1000")
     os.environ.setdefault("DATABASE_URL", "sqlite+pysqlite:///:memory:")
     if str(SERVER_DIR) not in sys.path:

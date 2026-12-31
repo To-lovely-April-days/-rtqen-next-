@@ -466,3 +466,41 @@ def test_enroll_and_login_share_one_count(gated, imported, make_user):
     for _ in range(5):
         assert lan.post("/api/auth/login", json={"username": "zhang", "password": "wrong"}).status_code == 401
     assert enroll(gated).status_code == 429
+
+
+# ── WebSocket 也拦 ──────────────────────────────────────────
+
+def test_websockets_go_through_the_same_gate(gated, imported, monkeypatch):
+    from starlette.websockets import WebSocket, WebSocketDisconnect
+
+    from app.modules.remote.gate import RemoteGateMiddleware
+
+    async def inner(scope, receive, send):
+        ws = WebSocket(scope, receive, send)
+        await ws.accept()
+        await ws.send_text("进来了")
+        await ws.close()
+
+    def code(ip: str, real_ip: str | None = None, path: str = "/ws") -> int:
+        c = TestClient(RemoteGateMiddleware(inner), client=(ip, 5000), headers={"X-Real-IP": real_ip} if real_ip else {})
+        try:
+            with c.websocket_connect(path) as ws:
+                assert ws.receive_text() == "进来了"
+                return 0
+        except WebSocketDisconnect as e:
+            return e.code
+
+    assert code("192.168.1.9") == 0                                      # 公司内网不受影响
+    assert code("127.0.0.1") == 0
+    assert code("10.8.0.11") == 1008                                     # 没发出去的钥匙
+    assert code("192.168.1.9", real_ip="10.8.0.11") == 1008
+    assert code(DOOR) == 1008 and code(DOOR, path="/api/remote/enroll") == 1008     # 门铃钥匙只能登录换钥匙
+
+    service.gate_cache.clear()
+
+    def down():
+        raise RuntimeError("数据库问不到")
+
+    monkeypatch.setattr(service, "current_gate", down)
+    monkeypatch.setattr(service.gate_cache, "stale", lambda: None)
+    assert code("192.168.1.9") == 1008                                   # 查不到谁要拦：先不放

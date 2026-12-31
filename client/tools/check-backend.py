@@ -88,7 +88,9 @@ def main() -> None:
                       str(API_PORT), "--log-level", "warning"],
           {"DATABASE_URL": f"sqlite+pysqlite:///{tmp}/rtqen.db", "FILES_ROOT": str(tmp / "files"),
            "GOOSE_ROOT": str(tmp / "goose"), "JWT_SIGNING_KEY": "client-check-key-0123456789abcdef0123",
-           "SEED_ADMIN_PASSWORD": ADMIN_PW, "RAGFLOW_URL": "", "RAGFLOW_API_KEY": "",
+           "SEED_ADMIN_PASSWORD": ADMIN_PW,
+           "JWT_ALLOW_INSECURE_DEV_KEY": "true",  # 试验用：不开的话，管理员第一次登录必须先改口令
+           "RAGFLOW_URL": "", "RAGFLOW_API_KEY": "",
            "SEED_CONFIG": json.dumps({"app.drive_only": "off", "remote.lan_url": f"http://127.0.0.1:{LAN_PORT}"})}, SERVER)
     start("relay", [str(tmp / "fakerelay"), str(tmp / "relay")],
           {"FAKE_BACKEND": API, "FAKE_LAN": f"127.0.0.1:{LAN_PORT}", "FAKE_PORT": str(UDP_PORT)})

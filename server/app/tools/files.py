@@ -373,7 +373,10 @@ def deliver_files(ctx: ToolContext, result: services.RunResult) -> tuple[str, li
     for f in result.files:
         kind = made.kind_of(f.name)
         if kind is None:
-            text.append(f"没收下的文件：{f.name}（只收 xlsx、docx、pptx、pdf、csv）")
+            # 网页、文字、代码：能替用户操作电脑时留着给 use_computer 用，别的时候不收
+            from app.tools import pc_files
+
+            text.append(pc_files.keep_text(ctx, f.name, f.data) or f"没收下的文件：{f.name}（只收 xlsx、docx、pptx、pdf、csv）")
             continue
         if not made.is_cad(kind) and made.switch_of(kind) not in kinds:
             text.append(f"《{f.name}》没有交给用户：{made.label(kind)} 文件现在不能做（后台没开，或这个人的角色不能用）。请在回答里直接给内容。")

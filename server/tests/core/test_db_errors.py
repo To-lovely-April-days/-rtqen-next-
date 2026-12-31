@@ -185,3 +185,15 @@ def test_validation_error_is_422_with_code_and_message(app):
 
 def test_healthz(client):
     assert client.get("/healthz").json() == {"ok": True}
+
+
+def test_database_errors_do_not_carry_the_values(app, db):
+    """数据库报的错会进日志：里面不能带这条语句的参数（口令哈希、密钥、原文）。"""
+    from sqlalchemy.exc import DBAPIError
+
+    db.add_all([SysConfig(key="t.dup", value="sk-very-secret"), SysConfig(key="t.dup2", value="x")])
+    db.commit()
+    with pytest.raises(DBAPIError) as e:
+        db.execute(SysConfig.__table__.insert().values(key="t.dup", value="sk-very-secret", updated_at=core_db.utcnow()))
+    db.rollback()
+    assert "sk-very-secret" not in str(e.value) and "hide_parameters" in str(e.value)

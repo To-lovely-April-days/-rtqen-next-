@@ -3,6 +3,7 @@
 专利：欧洲专利局 OPS（免费，需在 developers.epo.org 注册拿一对密钥；含中国专利）。没配密钥就只查论文。
 
 发出去的只有检索词（调用的人先隐去客户名、项目编号、金额）和配置里的联系邮箱、密钥。
+只连公网：每次连接、每一跳跳转都过工具那块的 ``outbound.PublicTransport``，不走系统代理。
 """
 from __future__ import annotations
 
@@ -15,6 +16,8 @@ from typing import Any
 from urllib.parse import quote
 
 import httpx
+
+from app.tools import outbound
 
 CONFIG_MAILTO = "assistant.openalex_mailto"
 CONFIG_EPO_KEY = "assistant.epo_api_key"
@@ -38,8 +41,8 @@ def set_transport(transport: httpx.BaseTransport | None) -> None:
 
 
 def client(timeout: float = 20.0) -> httpx.Client:
-    return httpx.Client(transport=_transport, timeout=httpx.Timeout(timeout, connect=8.0),
-                        headers={"User-Agent": USER_AGENT}, follow_redirects=True, trust_env=_transport is None)
+    return httpx.Client(transport=_transport or outbound.PublicTransport(), timeout=httpx.Timeout(timeout, connect=8.0),
+                        headers={"User-Agent": USER_AGENT}, follow_redirects=True, trust_env=False)
 
 
 @dataclass(frozen=True)

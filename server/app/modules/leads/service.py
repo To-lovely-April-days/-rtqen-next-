@@ -80,15 +80,15 @@ model_transport: httpx.BaseTransport | None = None
 
 
 def _complete_with_company_model(system: str, user: str) -> str:
-    from app.goose.settings import goose_settings      # 用到才引
+    from app.goose.model import current_model      # 用到才引
 
-    host = goose_settings.openai_host.strip().rstrip("/")
-    model = goose_settings.goose_model.strip()
-    if not host or not model:
-        raise ModelUnavailable("还没有配公司模型（OPENAI_HOST、GOOSE_MODEL）")
-    url = f"{host}/chat/completions" if host.endswith("/v1") else f"{host}/v1/chat/completions"
-    headers = {"Authorization": f"Bearer {goose_settings.openai_api_key}"} if goose_settings.openai_api_key else {}
-    body = {"model": model, "temperature": 0, "stream": False,
+    with session_scope() as db:                    # 和聊天用同一个模型：系统设置里填过的盖过环境变量
+        m = current_model(db)
+    if not m.base_url or not m.name:
+        raise ModelUnavailable("还没有配公司模型（OPENAI_HOST、GOOSE_MODEL，或者系统设置里的对话模型）")
+    url = f"{m.base_url}/chat/completions"
+    headers = {"Authorization": f"Bearer {m.api_key}"} if m.api_key else {}
+    body = {"model": m.name, "temperature": 0, "stream": False,
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]}
     try:
         with httpx.Client(transport=model_transport, timeout=httpx.Timeout(180.0, connect=10.0), trust_env=False) as http:

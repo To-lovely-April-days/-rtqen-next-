@@ -51,7 +51,7 @@ def _memo(ctx: ToolContext) -> dict[str, Any]:
         "inputs": {"type": "array", "maxItems": 3, "items": {"type": "string"},
                    "description": "要放进 in/ 的附件文件名（做文件、改客户文件时用；不用就不填）"},
     }, "code"),
-    config_key="run_python", slow=True,
+    config_key="run_python", slow=True, private=("code",),
 )
 def run_python(ctx: ToolContext, args: dict) -> ToolOutcome:
     code = arg_str(args, "code") or ""

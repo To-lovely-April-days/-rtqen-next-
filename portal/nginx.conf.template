@@ -30,6 +30,14 @@ server {
     # 后端信这张网上传来的这一项，接着加的话外面的人就能伪造操作记录里的 IP
     proxy_set_header X-Forwarded-For $remote_addr;
     proxy_set_header X-Forwarded-Proto $scheme;
+    # 告诉后端这是从客户门户进来的：只许客户账号登录，员工和管理员的账号在这里登不进去。
+    # 上面这几行写在 server 这一层，下面各个 location 里不要再写 proxy_set_header，写了一条这里的就全不继承了
+    proxy_set_header X-Rtqen-Entry portal;
+
+    # 内容安全策略：只跑门户自己的脚本文件，页面里直接写的、外站的一律不执行。
+    # location 里只要自己写了一条 add_header，这里的就不继承了，要用的地方得再写一遍
+    set $csp "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'self'";
+    add_header Content-Security-Policy $csp always;
 
     # 门户接口白名单：匿名查询和报修（/api/portal）、登录（只有这一个地址）、客户自助（/api/customer）。
     # 内网其余接口（包括 /api/auth 下的注册、职位清单）在这层直接拒绝，不透传。
@@ -52,6 +60,7 @@ server {
     # 入口页不缓存：更新后打开就是新版本
     location = /index.html {
         add_header Cache-Control "no-cache";
+        add_header Content-Security-Policy $csp always;
     }
 
     location / {

@@ -5,7 +5,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { CodeBlock } from '../../../components/code/CodeBlock';
 import { downloadText } from '../../../components/code/text';
 import { htmlTitle } from '../../../components/code/preview';
-import { inlineVendors, openInWindow, prepareHtml, SANDBOX } from './html';
+import { FRAME_URL, inlineVendors, openInWindow, prepareHtml, SANDBOX, sendToFrame } from './html';
 import { Icon } from '../../../components/Icons';
 
 const DEVICES = [
@@ -31,6 +31,8 @@ export function HtmlPreview({ code, versions, onPick, onClose }: {
     return () => { alive = false; };
   }, [prepared.html]);
   const doc = ready?.for === prepared.html ? ready.html : null;
+  const frame = useRef<HTMLIFrameElement>(null);
+  useEffect(() => (doc == null ? undefined : sendToFrame(() => frame.current, doc)), [doc]);
   const title = htmlTitle(code);
   const idx = versions.lastIndexOf(code);
   const width = DEVICES.find((d) => d.key === device)?.width ?? null;
@@ -79,7 +81,7 @@ export function HtmlPreview({ code, versions, onPick, onClose }: {
       {tab === 'preview' ? (
         <div className={'pv-stage' + (width ? ' framed' : '')}>
           {doc == null ? <div className="hint" style={{ padding: 16 }}>正在准备预览…</div> : (
-            <iframe key={nonce} title={`网页预览：${title}`} sandbox={SANDBOX} srcDoc={doc}
+            <iframe key={nonce} ref={frame} title={`网页预览：${title}`} sandbox={SANDBOX} src={FRAME_URL}
               style={width ? { width, maxWidth: '100%' } : undefined} referrerPolicy="no-referrer" />
           )}
         </div>

@@ -138,3 +138,25 @@ def test_a_broken_saved_file_is_downloaded_again(client, make_user, tmp_path):
     _serve(lambda r: httpx.Response(200, content=JPEG))
     assert client.get(f"/api/avatars/{token}").content == JPEG
     assert (folder / token).read_bytes() == JPEG
+
+
+def test_avatars_are_only_fetched_from_public_addresses(client, make_user):
+    from app.tools import outbound
+
+    where = {"ip": "10.0.0.5"}
+    sent = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append((request.url.host, request.headers["host"]))
+        return httpx.Response(200, content=JPEG)
+
+    outbound.set_fetcher(outbound.WebFetcher(transport=httpx.MockTransport(handler), resolver=lambda host, port: [where["ip"]]))
+    try:
+        token = avatars.avatar_token(make_user("lin", avatar_url=URL).id, URL)
+        assert client.get(f"/api/avatars/{token}").status_code == 404 and sent == []
+        where["ip"] = "93.184.216.34"
+        avatar_service.set_transport(None)               # 忘掉「十分钟内不再试」
+        assert client.get(f"/api/avatars/{token}").status_code == 200
+        assert sent == [("93.184.216.34", "static-legacy.dingtalk.com")]
+    finally:
+        outbound.set_fetcher(None)

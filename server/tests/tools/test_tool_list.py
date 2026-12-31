@@ -13,8 +13,8 @@ def _names(user) -> set[str]:
         return {t.name for t in base.tools_for(me, s)}
 
 
-SECOND_BATCH = {"run_python", "make_ppt", "process_sim", "browser_open", "browser_read", "browser_act", "browser_look", "chemical_info",
-                "hazard_lookup", "search_literature", "read_attachments", "view_image", "ocr_image", "compare_documents",
+SECOND_BATCH = {"run_python", "make_ppt", "process_sim", "browser_open", "browser_read", "browser_act", "chemical_info",
+                "hazard_lookup", "search_literature", "read_attachments", "compare_documents",
                 "ask_user", "inquiry_form", "note_correction"}
 
 
@@ -39,7 +39,21 @@ def test_permissions_and_settings_open_the_rest(make_user, set_config):
     set_config("assistant.tool.search_prices.roles", "purchasing")
     names = _names(make_user(permissions=["qa.internal", "price.view"]))
     assert not {"run_python", "browser_open", "browser_read", "browser_act", "search_prices", "cost_estimate"} & names
-    assert "browser_look" in names                                                              # 「看画面」有自己的开关
+
+
+def test_tools_that_look_at_pictures_need_vision_and_follow_the_browser_switch(make_user, set_config):
+    """看图（vision.enabled）默认没开：看图、识别文字、看画面都不给。「看画面」跟着内置浏览器的开关和角色走。"""
+    looking = {"view_image", "ocr_image", "browser_look"}
+    user = make_user(role="presales")
+    assert not looking & _names(user) and "browser_open" in _names(user)
+    set_config("vision.enabled", "true")
+    assert looking <= _names(user)
+    set_config("assistant.tool.browser.roles", "purchasing")
+    assert looking & _names(user) == {"view_image", "ocr_image"}
+    set_config("assistant.tool.browser.roles", "")
+    set_config("assistant.tool.browser", "off")
+    set_config("assistant.tool.view_image", "off")
+    assert not looking & _names(user)
 
 
 def test_customers_only_get_the_few_display_tools(make_user):

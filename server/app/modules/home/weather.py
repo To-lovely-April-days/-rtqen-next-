@@ -20,6 +20,7 @@ from sqlalchemy.orm import Session
 from app.core import runtime_config
 from app.modules.admin_home.logic import cn_now
 from app.modules.home.cache import cache
+from app.tools import outbound
 
 log = logging.getLogger("rtqen.home.weather")
 
@@ -187,7 +188,8 @@ def _num(obj: Any, name: str) -> float | None:
 
 
 def _fetch(city: str, key: str) -> dict[str, Any] | None:
-    with httpx.Client(transport=_transport, timeout=httpx.Timeout(8.0, connect=5.0), trust_env=_transport is None) as client:
+    with httpx.Client(transport=_transport or outbound.PublicTransport(), timeout=httpx.Timeout(8.0, connect=5.0),
+                      trust_env=False) as client:
         # 城市名 → 城市编码（adcode），记 7 天
         code_key = "weather-adcode:" + city
         adcode = cache.get(code_key)

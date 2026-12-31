@@ -78,7 +78,7 @@ def ask_text(ask: dict[str, Any]) -> str:
                      "multiple": boolean("能不能多选"),
                  }, "question", "options")},
     }, "question", "options"),
-    config_key="ask_user", for_customers=True,
+    config_key="ask_user", for_customers=True, private=("question", "options", "more"),
 )
 def ask_user(ctx: ToolContext, args: dict) -> ToolOutcome:
     q = arg_str(args, "question") or "请确认一下"
@@ -99,7 +99,7 @@ def ask_user(ctx: ToolContext, args: dict) -> ToolOutcome:
                            "more": more or None}
     ctx.db.commit()
     write_audit("qa.assistant.ask", user=ctx.me, target_type="qa_session", target_id=str(ctx.session_id),
-                detail={"question": clip(q, 200), "options": len(ask["options"]), "questions": len(more) + 1})
+                detail={"question": f"（{len(q)} 字，内容不记）", "options": len(ask["options"]), "questions": len(more) + 1})
     text = ("问题已经交给用户，这一轮到此为止：不要再调用工具，也不要替用户选。用户的回答就是下一句话，照它接着做。\n\n"
             + ask_text(ask))
     summary = f"{len(more) + 1} 个问题，等你选" if more else f"{len(ask['options'])} 个选项，等你选"
@@ -123,7 +123,7 @@ def ask_user(ctx: ToolContext, args: dict) -> ToolOutcome:
             }, "field", "status")},
         }, "name", "items")},
     }, "title", "groups"),
-    config_key="inquiry_form", for_customers=True,
+    config_key="inquiry_form", for_customers=True, private=("title", "groups"),
 )
 def inquiry_form(ctx: ToolContext, args: dict) -> ToolOutcome:
     title = arg_str(args, "title") or "询价缺项单"
@@ -257,7 +257,7 @@ def _mem_field(m: Any, key: str) -> Any:
     "remember", label="记住",
     description="把关于提问人的一件事记进长期记忆（以后的对话都会带上）。只记用户明确交代的或反复提到的：偏好、工作范围、正在跟的客户。",
     schema=obj({"text": string("一句话，如「价格按含税价写」"), "kind": {"type": "string", "enum": list(MEMORY_KINDS)}}, "text"),
-    allowed=_memory_on, config_key="remember",
+    allowed=_memory_on, config_key="remember", private=("text",),
 )
 def remember(ctx: ToolContext, args: dict) -> ToolOutcome:
     text = (arg_str(args, "text") or "").strip()
@@ -279,7 +279,7 @@ def remember(ctx: ToolContext, args: dict) -> ToolOutcome:
     "forget", label="删记忆",
     description="删掉一条长期记忆（用户要求忘掉，或情况变了）。",
     schema=obj({"ref": string("记忆编号，如 M2")}, "ref"),
-    allowed=_memory_on, config_key="remember",
+    allowed=_memory_on, config_key="remember", private=("ref",),        # 也认记忆的原文
 )
 def forget(ctx: ToolContext, args: dict) -> ToolOutcome:
     ref = (arg_str(args, "ref") or "").strip()
@@ -313,6 +313,7 @@ def forget(ctx: ToolContext, args: dict) -> ToolOutcome:
         "said": string("用户用的、你当时没认出来的说法（如简称、内部叫法），可不填"),
         "means": string("这个说法对应的标准说法，可不填"),
     }, "wrong", "right"),
+    private=("wrong", "right", "said", "means"),                         # 要留的那几句记在 qa.correction 里
 )
 def note_correction(ctx: ToolContext, args: dict) -> ToolOutcome:
     ctx.db.commit()

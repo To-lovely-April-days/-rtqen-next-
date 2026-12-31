@@ -159,7 +159,6 @@ def test_text_files_are_not_kept_when_the_tool_cannot_be_used(desk, set_config):
     assert pc_files.keep_text(_ctx(desk), "页面.html", b"x") is None
 
 
-@pytest.mark.xfail(reason="app/tools/files.py 的 deliver_files 还没调 pc_files.keep_text；接上以后把这个标记去掉")
 def test_text_files_written_by_code_reach_the_computer(desk):
     """代码写到 out/ 的网页，从 deliver_files 一路到 use_computer：内容原样送过去，不用助手重抄一遍。"""
     ran = services.RunResult("", None, [], 0.1, files=[services.SandFile("页面.html", "<h1>你好</h1>".encode())])

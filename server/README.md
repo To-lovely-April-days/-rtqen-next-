@@ -32,13 +32,13 @@ JWT_ALLOW_INSECURE_DEV_KEY=true \
 |---|---|---|
 | `DATABASE_URL` | `sqlite+pysqlite:///./data/rtqen.db` | 正式用 `postgresql+psycopg://用户:口令@主机:5432/库`（写 `postgresql://` 也认） |
 | `DB_AUTO_CREATE` | `true` | 启动时建表 |
-| `JWT_SIGNING_KEY` | 开发默认值 | 必须换，至少 32 字节；确实是本机开发才设 `JWT_ALLOW_INSECURE_DEV_KEY=true` |
+| `JWT_SIGNING_KEY` | 开发默认值 | 必须换，至少 32 字节；确实是本机开发才设 `JWT_ALLOW_INSECURE_DEV_KEY=true`（接口说明 `/docs`、`/redoc`、`/openapi.json` 也只在这时候有） |
 | `JWT_LIFETIME_MINUTES` | `480` | 库里 `auth.jwt_lifetime_minutes` 有值就按库里的 |
 | `SEED_ADMIN_USERNAME` / `SEED_ADMIN_PASSWORD` | `admin` / `Admin@12345` | 只在第一次初始化时用。**不能为空，也不能是这个公开的默认值**（除非开着 `JWT_ALLOW_INSECURE_DEV_KEY`），不然启动直接报错 |
 | `SEED_COMPANY_CODE` / `SEED_COMPANY_NAME` / `SEED_COMPANY_SHORT_NAME` | `HT` / 上海霍桐实验仪器有限公司 / 上海霍桐 | 同上 |
 | `SEED_CONFIG` | `{}` | 第一次初始化时写进 `sys_config` 的配置，JSON，如 `{"app.drive_only":"off"}` |
-| `BLOCKED_CLIENT_NETS` | 空 | 从这些网段来的请求一律 403，逗号分开（compose 里填的是跑代码的容器、内置浏览器那两张网） |
-| `TOOL_TOKEN_KEY` / `TOOL_TOKEN_MINUTES` | 从 JWT 密钥派生 / `720` | 给 goose 调工具用的身份令牌 |
+| `BLOCKED_CLIENT_NETS` | 空 | 从这些网段来的请求一律 403，逗号分开（compose 里填的是跑代码的容器、内置浏览器、其余工具那三张网） |
+| `TOOL_TOKEN_KEY` / `TOOL_TOKEN_MINUTES` | 从 JWT 密钥派生 / `720` | 给 goose 调工具用的身份令牌。对话里发的跟着那次登录走：退出、被顶下线、口令被重置就作废；后台自己发起的不绑登录 |
 | `RAGFLOW_URL` / `RAGFLOW_API_KEY` | 空 | 空着用内存里的假知识库 |
 | `FILES_ROOT` | 空（= `./data/files`） | 原件、头像存在本机磁盘的哪个目录。代码里取 `settings.files_dir` |
 | `NODE_IS_HEADQUARTERS` | 没配（= 不是） | 是不是「总部」那一套；不是总部的不能往共享库里写。代码里取 `settings.is_headquarters` |
@@ -66,13 +66,14 @@ JWT_ALLOW_INSECURE_DEV_KEY=true \
 | `GOOSE_ROOT` | `./data/goose` | 每人一份的数据放哪：`<这里>/<账号编号>/root`（goose 自己的数据）和 `/work`（工作文件夹） |
 | `GOOSE_RUNNER` | `local` | `local` = 本机进程；`docker` = 每人一个容器（没在真的 Docker 上跑过；它自己的设置见下面） |
 | `GOOSE_PROVIDER` | `openai` | 公司模型按 OpenAI 兼容接口接 |
-| `OPENAI_HOST` / `OPENAI_API_KEY` | 空 | 公司模型的地址（如 `http://10.0.0.5:8000`）和密钥 |
+| `OPENAI_HOST` / `OPENAI_API_KEY` | 空 | 公司模型的地址（如 `http://10.0.0.5:8000`）和密钥。这两项和下面的模型名是默认值，系统设置里 `model.chat.*` 填过的盖过它们（`app/goose/model.py`） |
 | `GOOSE_MODEL` | 空 | 模型名 |
 | `GOOSE_CONTEXT_LIMIT` | `1000000` | 模型一次能装多少（goose 默认当 12.8 万） |
 | `GOOSE_MODE` | `auto` | `auto` 工具不用问；`approve` 每个工具都问用户；`smart_approve` 只问敏感的 |
 | `GOOSE_IDLE_MINUTES` | `30` | 一个人这么久没用，他那份 goose 就关掉 |
 | `GOOSE_START_TIMEOUT` | `30` | 等 goose 起来最多几秒 |
-| `GOOSE_DEVELOPER_TOOLS` | 空 | goose 自带的「跑命令、写文件」开哪几个，逗号隔开（如 `shell,write`）。空着就不开。**只在隔离环境里开** |
+| `GOOSE_TOOL_TIMEOUT` | `3600` | 我们自己的工具一次最多跑几秒（goose 自己的默认是 300，到点就掐，做 PPT 不够） |
+| `GOOSE_DEVELOPER_TOOLS` | 空 | goose 自带的「跑命令、写文件」开哪几个，逗号隔开（如 `shell,write`）。空着就不开。**要 `GOOSE_RUNNER=docker`**，不然启动直接报错（开着 `JWT_ALLOW_INSECURE_DEV_KEY` 的本机开发除外） |
 | `STEWARD_MCP_URL` | `http://127.0.0.1:8290/mcp` | 我们自己的工具对 goose 的地址。后端不听在 8290（容器里是 8080）就必须配 |
 | `SKILLS_DIR` | 仓库根的 `skills/` | 系统自带的技能和每条对话都要守的规矩（`_system/规矩.md`）放哪。镜像里是 `/app/skills` |
 | `CHAT_MAX_RUNNING` | `6` | 同时在答的对话最多几路（多的排队），免得把模型打满 |
@@ -269,7 +270,7 @@ def test_only_purchasing_sees_prices(auth_client):
 
 - `POST /api/chat/completions`（SSE）、`POST /api/chat/stop`、`GET /api/chat/pending`、`POST /api/chat/answer`
 - `GET /api/qa-sessions`、`POST /api/qa-sessions/hide`、`GET/PUT/PATCH/DELETE /api/qa-sessions/{id}`、`PUT …/{id}/project`、`GET …/{id}/timeline`、`PUT …/{id}/blocks/{draft}`、`GET …/{id}/blocks/{draft}/history`、`POST /api/qa-sessions/messages/{id}/feedback`
-- `app/goose`：`runner.py`（每人一份 goose 的启停：本机进程）、`docker_runner.py`（每人一个容器）、`acp.py`（连 goose）、`translate.py`（goose 的事件 → 聊天页的事件）、`settings.py`
+- `app/goose`：`runner.py`（每人一份 goose 的启停：本机进程）、`model.py`（用哪个模型：系统设置填过的盖过环境变量；改了以后没在答的那一份下次用时重起，老对话重开时也换；`model.chat.max_tokens` 不传给 goose）、`docker_runner.py`（每人一个容器）、`acp.py`（连 goose）、`translate.py`（goose 的事件 → 聊天页的事件）、`settings.py`
 - 口子（`app.modules.chat.service`，在自己的 `on_startup` 里登记）：
   - `register_prompt_context(fn)`：`fn(db, me, session, body) -> str | None`，每一问发给 goose 之前附几句给模型看的说明（附件清单、项目资料、记忆……）
   - `register_project_check(fn)`：`fn(db, me, project_id) -> bool`，这个项目是不是本人的、还没归档
@@ -315,9 +316,10 @@ def test_only_purchasing_sees_prices(auth_client):
 
 ### 工具（`app/tools`，挂在 `/mcp`）
 
-已有 35 个：查资料、读原文（`kb_tools.py`），计算和单位换算（`calc_tools.py`），联网搜索和开网页（`web_tools.py`），卡片（`card_tools.py`），请用户确认、缺项单、记忆（`ask_tools.py`），看附件、对比、翻译文件（`attach_tools.py`），查价格、估价、查项目（`biz_tools.py`），内置浏览器（`browser_tools.py`），化学品和危化品（`chem_tools.py`），看图、画图（`image_tools.py`），论文专利（`lit_tools.py`），做 PPT（`ppt_tools.py`），跑代码（`python_tools.py`），流程模拟（`sim_tools.py`），以及故障案例、文献任务自己块里的 `tools.py`。
+已有 36 个：查资料、读原文（`kb_tools.py`），计算和单位换算（`calc_tools.py`），联网搜索和开网页（`web_tools.py`），卡片（`card_tools.py`），请用户确认、缺项单、记忆（`ask_tools.py`），看附件、对比、翻译文件（`attach_tools.py`），查价格、估价、查项目（`biz_tools.py`），内置浏览器（`browser_tools.py`），化学品和危化品（`chem_tools.py`），看图、画图（`image_tools.py`），论文专利（`lit_tools.py`），做 PPT（`ppt_tools.py`），跑代码（`python_tools.py`），流程模拟（`sim_tools.py`），电脑助手（`pc_tools.py`），以及故障案例、文献任务自己块里的 `tools.py`。
 
 每次调用由工具入口统一记一条操作记录 `qa.tool`（`{tool, ms, args}`），后台「助手工具」页和价格库的次数都数它，工具里不用再记。
+参数里有私人或保密内容的（要用户确认的话、代码、写给别人看的正文、估算明细……），登记时写 `private=("参数名", …)`：这几项只记多少字、不记内容，模型自己多写的参数也一样。工具自己另外写操作记录时也不要写进原文。
 
 新加一个工具：在 `app/tools/<名字>_tools.py` 或自己那块的 `app/modules/<块>/tools.py` 里写（两处都自动引入）：
 
@@ -342,6 +344,9 @@ def price_search(ctx: ToolContext, args: dict) -> ToolOutcome:
   - `app.tools.access.install(allowed_scope=, describe_chunk=, locate_document=)`：换掉查资料范围的默认实现。资料那块已经换了
   - `app.tools.outbound.register_sensitive_terms(fn)`：`fn(db, user) -> (客户名列表, 项目编号列表)`，这些词出外网前隐去。项目、词表两块已经登记了
   - `app.tools.registry.registry`：每条对话的引用编号表（`ctx.conv` 就是它里面的一份）；存在 `tool_conv`、`tool_conv_item` 两张表里
+  - `app.tools.outbound.PublicTransport()`：自己开 `httpx.Client` 连外网的（论文库、期刊官网、天气、头像）用它当 `transport`，并写 `trust_env=False`。只连公网、钉死连核过的地址，每一跳跳转都重新核；不让连的抛 `httpx.ConnectError`
+- 工具和后台要自己问公司模型时，地址、模型名、密钥从 `app.goose.model.current_model(db)` 取（或用 `app/tools/services.py` 的 `model_chat`），不要直接读 `goose_settings`：系统设置里换了模型要一起换
+- 看图的三个工具（`view_image`、`ocr_image`、`browser_look`）另外要系统设置 `vision.enabled` 为 true，默认关
 - 系统设置里每个工具一个开关：`assistant.tool.<config_key>`（on/off）和 `assistant.tool.<config_key>.roles`
 
 ### 接 RAGFlow（`app/ragflow`）

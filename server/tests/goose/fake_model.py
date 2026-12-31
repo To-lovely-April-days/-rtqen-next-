@@ -8,7 +8,7 @@
 - 有「慢慢说」：一点点吐很长的思考和回答（给「中途喊停」用）。
 - 其它：想两句，回一句「你好，我是假模型。」
 
-goose 发来的每个请求记到 <日志目录>/requests.jsonl。
+goose 发来的每个请求（带没带密钥也记）记到 <日志目录>/requests.jsonl。
 
 用法：python fake_model.py <端口> [日志目录]
 """
@@ -59,7 +59,8 @@ class Handler(BaseHTTPRequestHandler):
         n = int(self.headers.get("Content-Length", "0"))
         req = json.loads(self.rfile.read(n) or b"{}")
         with open(os.path.join(LOG_DIR, "requests.jsonl"), "a", encoding="utf-8") as f:
-            f.write(json.dumps({"path": self.path, "body": req}, ensure_ascii=False) + "\n")
+            f.write(json.dumps({"path": self.path, "authorization": self.headers.get("Authorization"), "body": req},
+                               ensure_ascii=False) + "\n")
 
         msgs = req.get("messages", [])
         tools = req.get("tools") or []

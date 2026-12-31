@@ -13,8 +13,6 @@ from app.tools import services
 from tests.tools.conftest import attachments, rtqen, run_tool, text_of  # noqa: F401 借用工具那边的 fixture
 from tests.tools.test_ppt import PAGES, Deck
 
-HOOKED = callable(getattr(ppt, "register_templates", None))
-
 
 class TemplateDeck(Deck):
     """多认一样：套模板文件（htppt.build），记下交过来的是哪个文件。"""
@@ -84,24 +82,18 @@ def _check(run_tool, user, deck):  # noqa: F811
     assert deck.model_calls == []
 
 
-@pytest.mark.xfail(not HOOKED, strict=True, reason="app/tools/ppt.py 还没有 register_templates，模板库的清单到不了 make_ppt")
 def test_make_ppt_follows_the_library(run_tool, attachments, deck, started, make_user, tmp_path):  # noqa: F811
     _library(tmp_path)
     started()
     _check(run_tool, make_user(), deck)
 
 
-def test_make_ppt_follows_the_library_once_the_hook_exists(run_tool, attachments, deck, started, make_user, tmp_path, monkeypatch):  # noqa: F811
-    """工具那边的口照约定补上以后就通（这里先替它补一个，只证明这一块的一半是好的）。"""
-    old = ppt.templates
-    source = {"fn": None}
-    monkeypatch.setattr(ppt, "register_templates", lambda fn: source.update(fn=fn), raising=False)
-    monkeypatch.setattr(ppt, "templates", lambda db: source["fn"](db) if source["fn"] else old(db))
+def test_shutdown_takes_the_library_list_back(app, deck, started, db, tmp_path):
     _library(tmp_path)
     started()
-    _check(run_tool, make_user(), deck)
-    router.on_shutdown(None)
-    assert source["fn"] is None
+    assert "公司模板" in [t.name for t in ppt.templates(db)]
+    router.on_shutdown(app)
+    assert [t.name for t in ppt.templates(db)][0] == "自由设计"        # 回到自带的那几套
 
 
 def test_missing_hook_is_logged(started, monkeypatch, caplog):

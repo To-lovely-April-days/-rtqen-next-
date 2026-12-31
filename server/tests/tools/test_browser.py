@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from urllib.parse import urlencode
 
 import httpx
 import pytest
@@ -148,6 +149,25 @@ def test_ordinary_actions_go_straight_through(run_tool, make_user, browser, say)
     assert "还没有打开网页" in text_of(run_tool(make_user(), "browser_read", {}))
 
 
+def test_audit_says_where_it_typed_but_not_what(run_tool, make_user, browser, say, audit_rows, monkeypatch):
+    """替用户填的字、选的项：操作记录里只记多长；填完就提交、字跑进网址参数里的，参数也不记。界面上和给模型看的照旧。"""
+    user, secret = make_user(), "底价四十二万"
+    run_tool(user, "browser_open", {"url": "https://www.hd-steel.com/select"})
+    r = run_tool(user, "browser_act", {"action": "type", "n": 9, "text": secret})
+    assert f"已在 [9]「联系人」里填 {secret}。" in text_of(r)
+    assert audit_rows("browser.action")[-1].detail["what"] == "在 [9]「联系人」里填 （6 字，内容不记）"
+    run_tool(user, "browser_act", {"action": "select", "n": 3, "value": "316L"})
+    row = audit_rows("browser.action")[-1].detail
+    assert row == {"what": "[3]「材质」选 （4 字，内容不记）", "url": PAGE["url"]}
+    run_tool(user, "browser_act", {"action": "type", "n": 9, "text": secret, "submit": True})
+    registry.begin_turn(user.id, "s1")
+    say(f"确认在 [9]「联系人」里填 {secret} 并按回车")
+    monkeypatch.setitem(PAGE, "url", "https://www.hd-steel.com/s?" + urlencode({"q": secret}))
+    assert text_of(run_tool(user, "browser_act", {"action": "type", "n": 9, "text": secret, "submit": True})).startswith("用户确认了")
+    row = audit_rows("browser.action")[-1].detail
+    assert row == {"what": "在 [9]「联系人」里填 （6 字，内容不记） 并按回车", "url": "https://www.hd-steel.com/s", "confirmed": True}
+
+
 def test_password_boxes_are_never_filled(run_tool, make_user, browser, say):
     user = make_user()
     run_tool(user, "browser_open", {"url": "https://www.hd-steel.com/select"})
@@ -226,6 +246,7 @@ def test_new_downloads_are_mentioned_once(run_tool, make_user, browser, say):
 
 def test_look_sends_the_screenshot_to_the_vision_model(run_tool, make_user, services_http, set_config, say):
     set_config("model.chat.url", "http://model.internal/v1")
+    set_config("vision.enabled", "true")
     browser = FakeBrowser()
     seen: list[dict] = []
 

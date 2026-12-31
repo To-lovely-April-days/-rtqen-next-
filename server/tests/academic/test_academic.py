@@ -1,6 +1,7 @@
 """学术发现：订阅、订阅里的新论文、期刊库（含中国期刊）、收藏点赞、中文要点、AI 速览、期刊封面、从期刊官网取论文。"""
 from __future__ import annotations
 
+import json
 import uuid
 
 import httpx
@@ -324,3 +325,51 @@ def test_journal_cover_by_issn_then_springer_and_remembers_miss(auth_client):
     assert c.get("/api/academic/journal-cover/W123").status_code == 404
     assert journal_covers.is_source_id("S12") and not journal_covers.is_source_id("S1")
     assert str(uuid.uuid4())
+
+
+# ── 出外网的规矩 ───────────────────────────────────────────
+
+def test_internal_information_never_reaches_openalex(auth_client, openalex, set_config):
+    seen, _ = openalex
+    set_config("assistant.redact_names", "华东理工")
+    c = auth_client(role="presales")
+    c.get("/api/academic/explore", params={"scope": "intl", "q": "华东理工 P-2025-001 120万元 hydrogenation"})
+    c.get("/api/academic/authors", params={"q": "P-2025-001 Zhang"})
+    for i in range(10):                                   # 超过 8 个的并成一次查，那一次也要隐去
+        c.post("/api/academic/subs", json={"kind": "keyword", "key": f"华东理工 nylon{i}"})
+    c.get("/api/academic/feed?sub=all")
+    c.post("/api/academic/brief", json={})
+    sent = json.dumps([p for _, p in seen], ensure_ascii=False)
+    assert "某客户 某项目 某金额 hydrogenation" in sent and "某项目 Zhang" in sent and "某客户 nylon9" in sent
+    assert "华东理工" not in sent and "P-2025" not in sent and "120万" not in sent
+    assert "华东理工 nylon0" in [s["key"] for s in c.get("/api/academic/subs").json()]      # 自己看的还是原话
+
+
+@pytest.fixture()
+def hostile_dns():
+    """论文库、期刊官网都把人往内网带：回一个跳转。返回真正发出去的请求。"""
+    from app.tools import outbound
+
+    sent: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(f"{request.headers['host']} {request.url.host}")
+        return httpx.Response(302, headers={"location": "http://db.internal/"})
+
+    outbound.set_fetcher(outbound.WebFetcher(
+        transport=httpx.MockTransport(handler),
+        resolver=lambda host, port: ["192.168.1.9"] if host == "db.internal" else ["93.184.216.34"]))
+    yield sent
+    outbound.set_fetcher(None)
+
+
+def test_redirects_to_the_intranet_are_not_followed(hostile_dns):
+    st = cn_journals.refresh_site(cn_journals.SITES[0], gap=0, home_retry_wait=0)
+    assert "官网连不上" in st["error"] and "内网" in st["error"]
+    assert hostile_dns == ["www.hgxb.com.cn 93.184.216.34"] * 2            # 首页试两次，跳到的内网地址一次也没连
+    hostile_dns.clear()
+    with pytest.raises(httpx.HTTPError):
+        sources.papers("nylon", 5)
+    with pytest.raises(httpx.HTTPError):
+        sources.patents("nylon", 5, "key", "secret")
+    assert set(hostile_dns) == {"api.openalex.org 93.184.216.34"} | {"ops.epo.org 93.184.216.34"}

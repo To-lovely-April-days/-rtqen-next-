@@ -69,6 +69,15 @@ def _evidence(ctx: ToolContext, chunk: Chunk, *, with_score: bool) -> tuple[Evid
     return ctx.conv.add(key, make), info.year
 
 
+def _expanded(ctx: ToolContext, query: str) -> str:
+    """交给知识库的搜索词：把公司词表里别名对应的标准说法、已审定的中英对照并进去（老系统 InjectTermsAsync）。
+    只用来找资料，给人看的还是原来那句。客户的全名只给内部同事用。"""
+    from app.modules.evolve import hints        # 用到再引，不让工具这边一引入就带上业务模块
+
+    terms = hints.entries(ctx.db, customers=ctx.me.has("qa.internal") and not ctx.me.is_customer)
+    return hints.add_translations(hints.expand(query, terms), hints.term_pairs(ctx.db))
+
+
 def _can_search(me: Any, db: Any) -> bool:
     return access.can_search(me)
 
@@ -96,8 +105,9 @@ def search_knowledge(ctx: ToolContext, args: dict) -> ToolOutcome:
     ctx.progress(0, 2, f"正在 {len(dataset_ids)} 个资料库里找「{clip(query, 30)}」")
 
     # 第二道：知识库只在这个范围里找
+    wider = _expanded(ctx, query)
     try:
-        found = ctx.kb.retrieve(query, dataset_ids, document_ids, top_k=top_k)
+        found = ctx.kb.retrieve(wider, dataset_ids, document_ids, top_k=top_k)
     except Exception as e:  # noqa: BLE001 知识库那边出什么错都不能让对话断掉
         log.warning("查资料出错：%s", e)
         return ToolOutcome("公司资料库现在查不了（知识库没有回应）。请根据已有信息回答，并说明没能在公司资料库里核实；不要反复重试。",

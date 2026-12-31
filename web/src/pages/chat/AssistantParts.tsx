@@ -9,6 +9,7 @@ import { DocPreviewModal } from './ResultCards';
 import { Icon } from '../../components/Icons';
 import { SiteIcon, hostOf } from '../../components/SiteIcon';
 import { FileTile, fileKind } from '../../components/FileTypeIcon';
+import { openExternal } from '../../lib/safe';
 
 // ── ① 过程 ───────────────────────────────────────────
 export function StepsCard({ steps, streaming, seconds, tokens }: { steps: AssistantStep[]; streaming?: boolean; seconds?: number | null; tokens?: number | null }) {
@@ -150,7 +151,7 @@ export function RefPanel({ used, other, focus, onFocus, onClose, onOpenWeb }: {
 
   const open = (c: EvidenceCard) => {
     if (c.kind === 'ledger' && c.projectNo) { nav(`/projects/${encodeURIComponent(c.projectNo)}`); return; }
-    if (c.kind === 'web' && c.url) { if (onOpenWeb) onOpenWeb(c.n); else window.open(c.url, '_blank', 'noopener,noreferrer'); return; }
+    if (c.kind === 'web' && c.url) { if (onOpenWeb) onOpenWeb(c.n); else openExternal(c.url); return; }
     if (c.kind === 'price') { nav(`/prices?q=${encodeURIComponent(c.title.split(' · ').slice(1).join(' '))}`); return; }
     if (c.kind !== 'doc' || !c.docId) return;
     const hl = c.highlights[0];

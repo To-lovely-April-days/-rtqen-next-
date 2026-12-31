@@ -38,6 +38,7 @@ from fastapi import APIRouter, FastAPI
 from app.core import db as core_db
 from app.core.config import settings
 from app.core.errors import install_error_handlers
+from app.goose.settings import goose_settings
 
 log = logging.getLogger("rtqen.main")
 
@@ -148,6 +149,7 @@ def install_middleware(app: FastAPI) -> list[str]:
 
 def create_app() -> FastAPI:
     settings.check()
+    goose_settings.check(dev=settings.jwt_allow_insecure_dev_key)
 
     hooked: list[ModuleType] = []
 
@@ -169,7 +171,11 @@ def create_app() -> FastAPI:
                         except Exception:  # noqa: BLE001 关的时候一个出错不耽误别的
                             log.exception("关闭时出错：%s", mod.__name__)
 
-    app = FastAPI(title="rtqen 管家后端", lifespan=lifespan)
+    # 接口说明的网页（/docs、/redoc、/openapi.json）谁都能看，等于把全部接口摊开：只在本机开发时开
+    dev = settings.jwt_allow_insecure_dev_key
+    app = FastAPI(title="rtqen 管家后端", lifespan=lifespan,
+                  docs_url="/docs" if dev else None, redoc_url="/redoc" if dev else None,
+                  openapi_url="/openapi.json" if dev else None)
     install_error_handlers(app)
     app.add_middleware(core_db.ReleaseDbMiddleware)      # 最先加 = 套在最里面，贴着接口
 

@@ -1,6 +1,8 @@
 """用官方库的真客户端连 /mcp：认人、列工具、调工具、进度、卡片数据。"""
 from __future__ import annotations
 
+import json
+
 import httpx
 import pytest
 
@@ -165,3 +167,31 @@ def test_every_tool_call_leaves_one_audit_row(run_tool, make_user, audit_rows):
     assert row.detail["tool"] == "calculate" and row.detail["ms"] >= 0 and '"1+1"' in row.detail["args"]
     run_tool(user, "calculate", {"expression": "1+"})
     assert audit_rows("qa.tool")[-1].result == "Failed"
+
+
+def test_audit_keeps_only_the_length_of_private_text(run_tool, make_user, audit_rows, set_config):
+    """记忆、要问用户的话、代码、写给别人看的内容：操作记录里只记多长，不记写了什么。
+    qa.correction 除外：它本来就是留着给改进用的，和老系统一样。"""
+    set_config("vision.enabled", "true")
+    user = make_user(permissions=["qa.internal", "price.view"])
+    secret = "华东理工底价四十二万"
+    for name, args in [
+        ("remember", {"text": secret, "kind": "customer", "reason": secret}),       # 模型自己多写的参数也不记
+        ("forget", {"ref": secret}),
+        ("ask_user", {"question": secret, "options": [{"label": secret}, {"label": "乙"}]}),
+        ("inquiry_form", {"title": secret, "groups": [{"name": secret, "items": [{"field": secret, "status": "must"}]}]}),
+        ("note_correction", {"wrong": secret, "right": secret}),
+        ("show_table", {"kind": "plain", "title": secret, "columns": [{"label": secret}], "rows": [[secret]], "note": secret}),
+        ("browser_act", {"action": "type", "n": 1, "text": secret}),
+        ("run_python", {"code": f"print('{secret}')"}),
+        ("make_ppt", {"pages": [{"type": "cover", "title": secret}]}),
+        ("view_image", {"file": "a.png", "question": secret}),
+        ("cost_estimate", {"title": secret, "subtitle": secret, "groups": [{"name": secret, "lines": []}]}),
+    ]:
+        run_tool(user, name, args, session=f"s-{name}")
+        row = audit_rows("qa.tool")[-1]
+        assert row.detail["tool"] == name and row.detail["ms"] >= 0
+        assert secret not in str(row.detail) and "字，内容不记" in row.detail["args"], name
+    assert audit_rows("qa.assistant.ask") and not [
+        r.action for r in audit_rows() if r.action != "qa.correction" and secret in json.dumps(r.detail, ensure_ascii=False)]
+    assert '"action": "type"' in next(r for r in audit_rows("qa.tool") if r.detail["tool"] == "browser_act").detail["args"]

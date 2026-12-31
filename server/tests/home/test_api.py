@@ -221,3 +221,18 @@ def test_week_recap_counts_what_was_really_done(auth_client, db):
     assert service.this_week(db, me, datetime(2026, 11, 25, 15, 0, tzinfo=CN))["show"] is False       # 周三不出
     r = c.get("/api/home/week")
     assert r.status_code == 200 and set(r.json()) == {"show", "from", "to", "questions", "files", "lookups", "hardest"}
+
+
+def test_weather_only_connects_to_public_addresses(auth_client, set_config):
+    from app.tools import outbound
+
+    sent, asked = [], []
+    outbound.set_fetcher(outbound.WebFetcher(transport=httpx.MockTransport(lambda r: sent.append(r) or httpx.Response(200, json={})),
+                                             resolver=lambda host, port: asked.append(host) or ["10.0.0.5"]))
+    try:
+        set_config("home.weather_city", "上海内网")
+        set_config("home.weather_api_key", "k-123")
+        assert auth_client(role="presales").get("/api/home/weather").json() == {"ok": False}
+        assert asked == ["restapi.amap.com"] and sent == []
+    finally:
+        outbound.set_fetcher(None)

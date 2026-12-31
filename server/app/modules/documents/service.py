@@ -3,6 +3,7 @@
 规则照老系统 DocumentService / KnowledgeBaseService。文件夹、改名挪动、改分享范围、回收站在资料夹那块
 （app/modules/drive/service.py），它调这里的 upload_mine / set_share / supersede / delete_document。
 已定不做的：上传时那张信息表（客户、年份、设备类型、文档类别、项目编号）——上传只认「放哪个库」和「密级」。
+表里已经有的（老库导过来的、项目台账登记的）还能在后台批量修正。
 
 注意次序：先 ``db.commit()`` 再 ``write_audit``（见 app/core/audit.py 的说明）。
 """
@@ -38,6 +39,7 @@ from app.modules.documents.enums import (
 from app.modules.documents.models import (
     DocMetadata, DocShare, Document, DocumentKb, KnowledgeBase, ParseJob, PublishRecord,
 )
+from app.modules.documents.schemas import MetaBatchFilter, MetaBatchSet
 from app.modules.documents.storage import FileStorage
 
 log = logging.getLogger("rtqen.documents")
@@ -831,6 +833,43 @@ def stats(db: Session) -> dict[str, Any]:
             "tally": t.as_dict(),
         })
     return {"total": upload_stats.tally(groups).as_dict(), "users": rows}
+
+
+# ═══ 批量修正元数据 ═══════════════════════════════════════
+
+def batch_update_metadata(db: Session, me: CurrentUser, where: MetaBatchFilter, to: MetaBatchSet) -> int:
+    """照老系统 BatchUpdateMetadataAsync：至少给一个条件；写进去的设备类型、文档类别要在词表里，项目编号要在台账里。"""
+    from app.modules.projects.models import Project
+    from app.modules.vocab import service as vocab
+
+    # 只有空格的当没给
+    cond, new = ({k: v for k, v in b.model_dump().items() if v is not None and str(v).strip()} for b in (where, to))
+    if not cond:
+        raise ApiError.rule("BATCH_FILTER_EMPTY", "批量修正必须至少给一个筛选条件，不允许全库改写")
+    if not new:
+        raise ApiError.rule("BATCH_SET_EMPTY", "没有要写入的值")
+    if "device_type" in new and not vocab.is_valid(db, vocab.VocabKeys.DEVICE_TYPE, new["device_type"]):
+        raise ApiError.rule("META_DEVICE_TYPE", f"设备类型「{new['device_type']}」不在受控词表中")
+    if "doc_category" in new and not vocab.is_valid(db, vocab.VocabKeys.DOC_CATEGORY, new["doc_category"]):
+        raise ApiError.rule("META_DOC_CATEGORY", f"文档类别「{new['doc_category']}」不在受控词表中")
+    if "project_no" in new and db.get(Project, new["project_no"]) is None:
+        raise ApiError.rule("META_PROJECT_NOT_FOUND", f"项目编号 {new['project_no']} 不在台账中")
+
+    q = select(DocMetadata).join(Document, Document.id == DocMetadata.document_id)
+    # 共享库的由总部下发，本地批改不碰
+    if not is_headquarters():
+        q = q.join(KnowledgeBase, KnowledgeBase.id == Document.kb_id).where(KnowledgeBase.tier != KbTier.SHARED)
+    for key, value in cond.items():
+        q = q.where((Document.kb_id if key == "kb_id" else getattr(DocMetadata, key)) == value)
+    rows = db.scalars(q).all()
+    for m in rows:
+        for key, value in new.items():
+            setattr(m, key, value)
+    db.commit()
+    write_audit("meta.batch_update", user=me, detail={
+        "filter": where.model_dump(mode="json", by_alias=True), "set": to.model_dump(mode="json", by_alias=True),
+        "affected": len(rows)})
+    return len(rows)
 
 
 # ═══ 下载、预览 ═══════════════════════════════════════════

@@ -1,6 +1,6 @@
 """化学品数据（chemical_info）和国家目录（hazard_lookup）。照搬老系统的说明和交回的样子。
 
-- chemical_info：查 PubChem 的公开数据，并按 CAS 号对一下本地的《危险化学品目录》。出外网，只连公网。
+- chemical_info：查 PubChem 的公开数据，并按 CAS 号对一下本地的《危险化学品目录》。出外网，只连公网，名称先隐去内部信息。
 - hazard_lookup：查本地的国家目录（重点监管危险化工工艺、危险化学品目录、易制爆、易制毒），不联网。
   查到的原文进参考资料（可以引用），界面上出一张卡片；查不到就明说，不让模型凭记忆补。
 """
@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from app.tools import hazard, lookups
+from app.tools import hazard, lookups, outbound
 from app.tools.base import ToolContext, ToolOutcome, arg_str, obj, string, tool
 from app.tools.registry import Evidence
 
@@ -21,7 +21,7 @@ from app.tools.registry import Evidence
     config_key="chemical_info", read_only=True, slow=True,
 )
 def chemical_info(ctx: ToolContext, args: dict) -> ToolOutcome:
-    name = arg_str(args, "name") or ""
+    name, _ = outbound.redact_for(ctx.db, ctx.me, arg_str(args, "name") or "")
     ctx.progress(0, 1, f"正在查 PubChem：{name[:40]}")
     try:
         info = lookups.pubchem_lookup(name)

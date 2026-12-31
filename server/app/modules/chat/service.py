@@ -494,21 +494,26 @@ def prompt_blocks(question: str, context: str) -> list[dict[str, Any]]:
 
 # ── goose 会话开哪些工具 ────────────────────────────────────
 
-def steward_server(user_id: uuid.UUID, session_id: uuid.UUID) -> tuple[dict[str, Any] | None, float]:
+def steward_server(user: CurrentUser | uuid.UUID, session_id: uuid.UUID) -> tuple[dict[str, Any] | None, float]:
     """我们自己的工具在 goose 里的登记，带着这个人的身份令牌。返回（登记, 令牌到期的时间）。
 
     令牌里记的会话编号是 **我们这边的对话编号**（qa_session.id）：新建 goose 会话之前还不知道 goose 的编号，
-    工具要找的也是「哪条对话」。工具里用 ``session_for_tool`` 取。"""
+    工具要找的也是「哪条对话」。工具里用 ``session_for_tool`` 取。
+    给登录着的 CurrentUser 时，令牌跟着那次登录走：退出、被顶下线以后就不能再用工具（见 core/identity.py）。
+
+    ``_meta.timeout``：goose 重开老会话（session/load）时只从这里认工具一次最多跑几秒，不写就退回它自己的 300 秒
+    （1.64.0 实测）；新建会话时不看这里，看 ``enabled_extensions`` 里那一份。"""
     url = (goose_settings.steward_mcp_url or "").strip()
     if not url:
         return None, 0.0
-    token = issue_tool_token(user_id, str(session_id))
+    token = issue_tool_token(user, str(session_id))
     expires = time.time() + settings.tool_token_minutes * 60
     return ({"type": "http", "name": "steward", "url": url,
-             "headers": [{"name": "Authorization", "value": f"Bearer {token}"}]}, expires)
+             "headers": [{"name": "Authorization", "value": f"Bearer {token}"}],
+             "_meta": {"timeout": goose_settings.goose_tool_timeout}}, expires)
 
 
-def enabled_extensions(user_id: uuid.UUID, session_id: uuid.UUID, *,
+def enabled_extensions(user: CurrentUser | uuid.UUID, session_id: uuid.UUID, *,
                        developer: bool = True) -> tuple[list[dict[str, Any]], float]:
     """新建 goose 会话时点名的工具：我们的工具；配置允许时再加 goose 自带的「跑命令、写文件」里点名的那几个。
     没点名的 goose 一样都不带（「加载技能」除外，它关不掉）。"""
@@ -516,9 +521,9 @@ def enabled_extensions(user_id: uuid.UUID, session_id: uuid.UUID, *,
     tools = goose_settings.developer_tools if developer else []
     if tools:
         exts.append({"type": "platform", "name": "developer", "available_tools": tools})
-    server, expires = steward_server(user_id, session_id)
+    server, expires = steward_server(user, session_id)
     if server is not None:
-        exts.append({"type": "mcp", "server": server})
+        exts.append({"type": "mcp", "server": server, "timeout": goose_settings.goose_tool_timeout})
     return exts, expires
 
 

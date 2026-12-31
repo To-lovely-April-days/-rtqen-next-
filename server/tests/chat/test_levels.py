@@ -105,6 +105,13 @@ def test_levels_follow_the_model(db, set_config):
     assert [c.levels[lv].effort for lv in c.shown] == ["low", "medium", "high", "xhigh"]
 
 
+def test_levels_know_a_model_named_only_in_the_environment(db, monkeypatch):
+    """系统设置里没填过模型名：看环境变量里的，不是登记的默认值 chat-default。"""
+    monkeypatch.setattr(levels.goose_settings, "goose_model", "meta-models/Muse-Glimmer-1.5")
+    c = levels.load(db)
+    assert c.model_levels and [c.levels[lv].effort for lv in c.shown] == ["low", "medium", "high", "xhigh"]
+
+
 def test_levels_endpoint_is_what_the_picker_reads(chat, set_config):
     r = chat.get("/api/chat/levels").json()
     assert r["default"] == "deep" and r["userChoice"] is True and r["deepAvailable"] is True

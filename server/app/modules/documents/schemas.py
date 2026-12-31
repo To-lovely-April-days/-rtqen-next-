@@ -35,6 +35,31 @@ class ReparseBody(CamelModel):
     new_strategy: str | None = None
 
 
+class MetaBatchFilter(CamelModel):
+    """批量修正元数据：改哪些。几个条件要同时满足，值要完全一样；空的不算条件。"""
+
+    kb_id: uuid.UUID | None = None
+    customer_name: str | None = None
+    doc_category: str | None = None
+    year: int | None = None
+    device_type: str | None = None
+
+
+class MetaBatchSet(CamelModel):
+    """改成什么；空的不改。"""
+
+    customer_name: str | None = None
+    device_type: str | None = None
+    doc_category: str | None = None
+    year: int | None = None
+    project_no: str | None = None
+
+
+class MetaBatchBody(CamelModel):
+    filter: MetaBatchFilter
+    set: MetaBatchSet
+
+
 class PublishDraftBody(CamelModel):
     doc_id: uuid.UUID
     # 源文档是「机密」时必须明确写 true 才给发（界面现在不发这一项，所以机密的要另传一份能公开的）

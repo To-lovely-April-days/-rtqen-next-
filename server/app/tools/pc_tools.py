@@ -146,7 +146,7 @@ async def _work(me: CurrentUser, job: Job, files: list[LocalFile], allowed: bool
                  "description": "你直接写的文本类文件（一段话、一个网页、一段代码）：给文件名和全部内容，系统会先存到这台电脑的「下载」文件夹"},
         "wait": boolean("上一次说「还在做」时填 true：不开始新的事，接着等那一件的结果"),
     }, "task"),
-    allowed=pc_files.allowed, slow=True,
+    allowed=pc_files.allowed, slow=True, private=("task", "files", "save"),
 )
 def use_computer(ctx: ToolContext, args: dict) -> ToolOutcome:
     task = arg_str(args, "task") or ""

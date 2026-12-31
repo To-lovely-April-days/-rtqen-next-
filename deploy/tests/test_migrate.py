@@ -1,7 +1,8 @@
 """老数据搬迁脚本（deploy/migrate/migrate_old.py）。
 
 **只用两个 SQLite 库测了搬的逻辑**（老库是照新系统的表定义建的，再加上老库才有的列和表、去掉新库才有的列），
-没有对着真的 PostgreSQL、真的老库跑过。
+快，不用装数据库。真的 PostgreSQL 上的那一遍（老系统的建表语句现造老库、几行样例数据：先试跑、再真搬、合并着重跑、搬完起后端）
+在 server/tests/core/test_pg.py，加 ``--pg`` 才跑。公司真的老库没有跑过。
 
 跑法（在 server 文件夹里）：~/.local/bin/uv run pytest ../deploy/tests -q -p no:cacheprovider
 """

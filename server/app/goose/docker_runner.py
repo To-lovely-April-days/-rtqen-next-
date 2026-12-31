@@ -26,6 +26,7 @@
    这样容器所在的那张网上根本没有通往模型的路，真的模型地址和密钥也不进容器
    （打开「跑命令」以后，用户的代码读得到容器里所有的环境变量）。用户的代码仍然可以拿容器里的令牌经后端去问模型，
    这一点 Docker 拦不住（goose 自己就要问），但每一次都记得到是谁的容器。
+   系统设置里换了模型：没有正在答的，下一次用之前重起容器；正在答的那一份照旧连它起来时的那个模型（``inst.model``），答完再换。
 2. ``direct``：把真的模型地址和密钥直接给容器。那张网必须出得去才连得到模型，用户的代码也就够得着同一个网段里别的东西。
    只在转发有问题、临时排查时用。
 
@@ -60,6 +61,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 from starlette.background import BackgroundTask
 from starlette.responses import JSONResponse, Response, StreamingResponse
 
+from app.goose.model import NOT_CONFIGURED, ModelConfig, env_model, read_model
 from app.goose.runner import GooseInstance, GooseRunner, GooseUnavailable
 from app.goose.settings import goose_settings
 
@@ -225,21 +227,16 @@ class DockerRunner(GooseRunner):
                 "「每人一个容器」时要写成容器那张网上后端的名字，如 http://server:8080/mcp。")
         return f"{u.scheme}://{u.netloc}"
 
-    def model_env(self, model_token: str) -> dict[str, str]:
-        s = goose_settings
+    def model_env(self, model_token: str, model: ModelConfig | None = None) -> dict[str, str]:
+        s, model = goose_settings, model or env_model()
         env = {
-            "GOOSE_PROVIDER": s.goose_provider,
+            **model.name_env(),
             "GOOSE_MODE": s.goose_mode,
             "GOOSE_CONTEXT_LIMIT": str(s.goose_context_limit),
             "GOOSE_DISABLE_KEYRING": "1",
         }
-        if s.goose_model:
-            env["GOOSE_MODEL"] = s.goose_model
         if self.conf.goose_docker_model.strip().lower() == "direct":
-            if s.openai_host:
-                env["OPENAI_HOST"] = s.openai_host
-            if s.openai_api_key:
-                env["OPENAI_API_KEY"] = s.openai_api_key
+            env.update(model.endpoint_env())
         else:
             # 经后端转：真的模型地址和密钥不进容器
             env["OPENAI_HOST"] = self.backend_origin()
@@ -247,15 +244,16 @@ class DockerRunner(GooseRunner):
             env["OPENAI_API_KEY"] = model_token
         return env
 
-    def build_env(self, secret: str, model_token: str) -> dict[str, str]:
+    def build_env(self, secret: str, model_token: str, model: ModelConfig | None = None) -> dict[str, str]:
         """交给容器的环境变量：只有 goose 要的这几样。后端自己的（数据库地址、登录密钥……）一个都不带。"""
-        env = self.model_env(model_token)
+        env = self.model_env(model_token, model)
         env["GOOSE_PATH_ROOT"] = str(WORK / ".goose")
         env["GOOSE_SERVER__SECRET_KEY"] = secret
         env["HOME"] = "/home/goose"
         return env
 
-    def run_options(self, key: str, secret: str, model_token: str) -> dict[str, Any]:
+    def run_options(self, key: str, secret: str, model_token: str,
+                    model: ModelConfig | None = None) -> dict[str, Any]:
         """``containers.run`` 的参数。单独拿出来是为了测试能一项项核对。"""
         c = self.conf
         direct = c.goose_docker_model.strip().lower() == "direct"
@@ -264,7 +262,7 @@ class DockerRunner(GooseRunner):
             "name": container_name(key),
             "detach": True,
             "network": self.network_name(key),          # 不是 host，也不开端口（没有 ports）；默认每人一张
-            "environment": self.build_env(secret, model_token),
+            "environment": self.build_env(secret, model_token, model),
             "volumes": {container_name(key): {"bind": str(WORK), "mode": "rw"}},
             "working_dir": str(WORK),
             "read_only": True,
@@ -571,16 +569,32 @@ class DockerRunner(GooseRunner):
                 log.warning("没能认回还跑着的 goose 容器：%s", e)
         lock = self._locks.setdefault(key, asyncio.Lock())
         async with lock:
+            model = await read_model()
             inst = self._instances.get(key)
-            if inst is not None and await self._running(inst):
+            if inst is not None and inst.model is None and model is not None and self._same_model(inst, model):
+                inst.model = model                     # 认回来的容器：和现在的设置对得上，记下来
+            if inst is not None and await self._running(inst) and not self._outdated(inst, model):
                 inst.touch()
                 return inst
             if inst is not None:
                 await self._remove(key)
-            inst = await self._start(key)
+            inst = await self._start(key, model or env_model())
             self._register(inst)
             self._ensure_reaper()
             return inst
+
+    def _same_model(self, inst: ContainerInstance, model: ModelConfig) -> bool:
+        """认回来的容器只有环境变量可看：和模型有关的几项跟现在该给的一不一样。
+        经后端转的，地址和密钥本来就不在容器里，不用比：转发时用的就是当下的。"""
+        have, want = _env_of(inst.container), self.model_env(inst.model_token, model)
+        # GOOSE_MAX_TOKENS 现在不给了；带着它的是旧的容器，对不上就换掉
+        names = ("GOOSE_PROVIDER", "GOOSE_MODEL", "GOOSE_MAX_TOKENS", "OPENAI_HOST", "OPENAI_BASE_PATH", "OPENAI_API_KEY")
+        return all(have.get(n) == want.get(n) for n in names)
+
+    def _outdated(self, inst: ContainerInstance, model: ModelConfig | None) -> bool:
+        if inst.model is None:                         # 认回来的、对不上现在的设置
+            return model is not None and inst.active <= 0
+        return inst.outdated(model)
 
     async def _running(self, inst: ContainerInstance) -> bool:
         if inst.dead or inst.container is None:
@@ -591,16 +605,15 @@ class DockerRunner(GooseRunner):
             return False
         return inst.container.status == "running"
 
-    async def _start(self, key: str) -> ContainerInstance:
-        s = goose_settings
+    async def _start(self, key: str, model: ModelConfig) -> ContainerInstance:
         direct = self.conf.goose_docker_model.strip().lower() == "direct"
-        if s.goose_provider == "openai" and not s.openai_host:
-            raise GooseUnavailable("还没有配置公司模型的地址（OPENAI_HOST）。")
+        if not model.ready:
+            raise GooseUnavailable(NOT_CONFIGURED)
         if not direct:
             self.backend_origin()                  # 地址写错了在这里就说清楚
         secret, model_token = secrets.token_urlsafe(24), "rtqen-" + secrets.token_urlsafe(32)
         try:
-            container = await self._io(self._create_sync, key, secret, model_token)
+            container = await self._io(self._create_sync, key, secret, model_token, model)
         except GooseUnavailable:
             await self._io(self._remove_network, key)
             raise
@@ -616,6 +629,7 @@ class DockerRunner(GooseRunner):
             await self._io(_remove_container, container)
             await self._io(self._remove_network, key)
             raise GooseUnavailable(f"goose 容器起来了，但没接上 {self.network_name(key)} 这张网。")
+        inst.model = model
         if await self._wait_healthy(inst):
             log.info("goose 容器起来了：%s", container_name(key))
             return inst
@@ -624,7 +638,7 @@ class DockerRunner(GooseRunner):
         await self._io(self._remove_network, key)
         raise GooseUnavailable(f"goose 容器没能起来（等了 {self.start_timeout:g} 秒没反应）。容器最后的输出：{tail or '（没有）'}")
 
-    def _create_sync(self, key: str, secret: str, model_token: str) -> Any:
+    def _create_sync(self, key: str, secret: str, model_token: str, model: ModelConfig) -> Any:
         c = self.client()
         # 上次留下的同名容器（没正常关的）：先删掉
         try:
@@ -634,7 +648,7 @@ class DockerRunner(GooseRunner):
                 raise
         self._ensure_network(key)
         self._ensure_volume(key)
-        container = c.containers.run(**self.run_options(key, secret, model_token))
+        container = c.containers.run(**self.run_options(key, secret, model_token, model))
         container.reload()
         return container
 
@@ -803,19 +817,21 @@ async def model_proxy(path: str, request: Request):  # noqa: ANN201
         return _problem(401, "MODEL_TOKEN_INVALID", "这个入口只给 goose 容器用")
     if not path.startswith("v1/") or ".." in path:
         return _problem(404, "NOT_FOUND", "没有这个地址")
-    base = (goose_settings.openai_host or "").rstrip("/")
-    if not base:
-        return _problem(503, "MODEL_NOT_CONFIGURED", "还没有配置公司模型的地址（OPENAI_HOST）")
     inst = runner.get(user)
     if inst is not None:
         inst.touch()
+    # 用这个容器起来时的那个模型：设置里刚换过、这一问还没答完的，容器里报的还是老的模型名，不能半路转到新模型去
+    model = (inst.model if inst is not None else None) or await read_model() or env_model()
+    base = model.base_url
+    if not base:
+        return _problem(503, "MODEL_NOT_CONFIGURED", NOT_CONFIGURED.rstrip("。"))
     headers = {k: v for k, v in request.headers.items() if k.lower() not in _HOP}
-    if goose_settings.openai_api_key:
-        headers["Authorization"] = f"Bearer {goose_settings.openai_api_key}"
+    if model.api_key:
+        headers["Authorization"] = f"Bearer {model.api_key}"
     client = _model_client()
     try:
         upstream = await client.send(
-            client.build_request(request.method, f"{base}/{path}", params=request.query_params,
+            client.build_request(request.method, f"{base}/{path[len('v1/'):]}", params=request.query_params,
                                  headers=headers, content=await request.body()),
             stream=True)
     except httpx.HTTPError as e:

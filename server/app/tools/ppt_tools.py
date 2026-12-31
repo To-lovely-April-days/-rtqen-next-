@@ -51,7 +51,7 @@ _DESCRIPTION = (
         "pages": {"type": "array", "items": _PAGE, "maxItems": ppt.MAX_PAGES},
         "redo": string("换配色重做时：上一份 PPT 的文件名"),
     }),
-    config_key="make_ppt", slow=True,
+    config_key="make_ppt", slow=True, private=("pages",),
 )
 def make_ppt(ctx: ToolContext, args: dict) -> ToolOutcome:
     all_templates = ppt.templates(ctx.db)

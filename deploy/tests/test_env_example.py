@@ -348,12 +348,18 @@ def test_工具容器的网和数据库那张网分开():
     doc = compose()
     nets, services = doc["networks"], doc["services"]
     assert services["browser"]["networks"] == ["browser"] and services["sandbox"]["networks"] == ["sandbox"]
-    assert {"default", "sandbox", "browser"} == set(services["server"]["networks"])
+    # 其余的工具共用一张：和数据库、界面不在一起（后端信界面那张网上传来的来访地址，它们在上面就能冒充别人）
+    others = ("office", "searxng", "dwsim", "imagegen")
+    assert all(services[n]["networks"] == ["tools"] for n in others)
+    assert {"default", "sandbox", "browser", "tools"} == set(services["server"]["networks"])
     for name, svc in services.items():
-        if name not in ("server", "browser", "sandbox"):
-            assert not {"browser", "sandbox"} & set(svc.get("networks", [])), name
-    subnets = [nets[n]["ipam"]["config"][0]["subnet"] for n in ("default", "sandbox", "browser")]
-    assert services["server"]["environment"]["BLOCKED_CLIENT_NETS"] == f"{subnets[1]},{subnets[2]}"
+        if name not in ("server", "browser", "sandbox", *others):
+            assert not {"browser", "sandbox", "tools"} & set(svc.get("networks", [])), name
+    # 留在界面那张网上的只有这几个
+    on_default = {n for n, s in services.items() if "networks" not in s and s.get("network_mode") != "none"}
+    assert on_default == {"pg", "web", "portal"}
+    subnets = [nets[n]["ipam"]["config"][0]["subnet"] for n in ("default", "sandbox", "browser", "tools")]
+    assert services["server"]["environment"]["BLOCKED_CLIENT_NETS"] == ",".join(subnets[1:])
     real = [ipaddress.ip_network(re.search(r":-([^}]+)}", s).group(1)) for s in subnets]
     from app.goose.docker_runner import DockerGooseSettings
 
@@ -363,3 +369,64 @@ def test_工具容器的网和数据库那张网分开():
     assert nets["sandbox"]["driver_opts"]["com.docker.network.bridge.gateway_mode_ipv4"] == "${SANDBOX_GATEWAY_MODE:-isolated}"
     readme = (DEPLOY / "README.md").read_text(encoding="utf-8")
     assert "Docker 版本" in readme and "GOOSE_DOCKER_GATEWAY" in readme and "SANDBOX_GATEWAY_MODE" in readme
+
+
+@pytest.mark.parametrize("name,var,old", [
+    ("searxng", "SEARXNG_SECRET", "rtqen-searxng-change-me"), ("dwsim", "DWSIM_TOKEN", "rtqen-dwsim-change-me"),
+])
+def test_工具容器的口令没有公开的默认值(name: str, var: str, old: str):
+    """没填口令：平时那三个照样起（compose 里不能写 ${X:?}），开了这个工具的开关才拦下来。"""
+    import os
+    import subprocess
+
+    text = (DEPLOY / "docker-compose.yml").read_text(encoding="utf-8")
+    assert set(re.findall(r"\$\{%s[^}]*\}" % var, text)) == {"${%s:-}" % var}
+    assert env_example_keys()[var] == (True, "")
+    services = compose()["services"]
+    svc, check = services[name], services[f"{name}-check"]
+    assert svc["depends_on"] == {f"{name}-check": {"condition": "service_completed_successfully"}}
+    assert check["profiles"] == svc["profiles"] and check["image"] == "rtqen-server" and "build" not in check
+    assert check["restart"] == "no" and check["environment"] == {var: "${%s:-}" % var}
+    # 真的跑一下那段检查
+    assert check["command"][:2] == ["python", "-c"]
+    for value, code in (("", 1), ("  ", 1), (old, 1), ("5f2c9a", 0)):
+        r = subprocess.run([sys.executable, "-c", check["command"][2]], env={**os.environ, var: value},
+                           capture_output=True, text=True, encoding="utf-8")
+        assert r.returncode == code, value
+        assert (var in r.stderr) is (code == 1)
+
+
+def test_README_生成口令的那两条命令(tmp_path):
+    """照着跑一遍：第 4 步把四项都填上；第 9 步给以前建的 .env 补上。"""
+    import platform
+    import shutil
+    import subprocess
+
+    if shutil.which("openssl") is None:
+        pytest.skip("本机没有 openssl")
+    text = (DEPLOY / "README.md").read_text(encoding="utf-8")
+    cmds = [b.strip() for b in re.findall(r"```bash\n(.*?)```", text, flags=re.S) if "openssl rand" in b]
+    assert len(cmds) == 2
+    old = "POSTGRES_PASSWORD=a\nDWSIM_TOKEN=rtqen-dwsim-change-me\n# SEARXNG_SECRET=rtqen-searxng-change-me\nX=1"
+    fresh = (DEPLOY / ".env.example").read_text(encoding="utf-8")
+    for cmd, before, names in ((cmds[0], fresh, ("POSTGRES_PASSWORD", "JWT_SIGNING_KEY", "SEARXNG_SECRET", "DWSIM_TOKEN")),
+                               (cmds[1], old, ("SEARXNG_SECRET", "DWSIM_TOKEN", "X"))):
+        (tmp_path / ".env").write_text(before, encoding="utf-8")
+        if platform.system() == "Darwin":                       # mac 的 sed 要多写一个空的后缀，服务器上是 GNU 的
+            cmd = cmd.replace("sed -i ", "sed -i '' ")
+        subprocess.run(["bash", "-c", cmd], cwd=tmp_path, check=True)
+        lines = (tmp_path / ".env").read_text(encoding="utf-8").splitlines()
+        for n in names:
+            (hit,) = [ln for ln in lines if ln.startswith(n + "=")]
+            assert len(hit) > len(n) + 1 and "change-me" not in hit, hit
+
+
+def test_门户端口能改_PPT模板挂进后端():
+    doc = compose()
+    assert doc["services"]["portal"]["ports"] == ["${PORTAL_PORT:-8380}:80"]
+    assert env_example_keys()["PORTAL_PORT"] == (True, "8380")
+    from app.tools.ppt import DEFAULT_TEMPLATE_DIR
+
+    assert f"./ppt-templates:{DEFAULT_TEMPLATE_DIR}:ro" in doc["services"]["server"]["volumes"]
+    readme = (DEPLOY / "README.md").read_text(encoding="utf-8")
+    assert "scp -r deploy/ppt-templates/*.pptx deploy/ppt-templates/previews" in readme and "vision.enabled" in readme

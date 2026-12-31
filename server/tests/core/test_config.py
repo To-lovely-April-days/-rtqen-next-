@@ -168,3 +168,29 @@ def test_blocked_nets_are_checked_at_start():
     make(blocked_client_nets="172.31.92.0/24, 172.31.93.0/24").check()
     with pytest.raises(RuntimeError, match="BLOCKED_CLIENT_NETS"):
         make(blocked_client_nets="172.31.92").check()
+
+
+@pytest.mark.parametrize("runner,tools,dev,ok", [
+    ("local", "shell,write", False, False), ("local", "shell", True, True), ("docker", "shell", False, True),
+    (" Docker ", "shell", False, True), ("local", "", False, True),
+])
+def test_shell_tools_need_a_container_per_user(runner, tools, dev, ok):
+    s = GooseSettings(_env_file=None, goose_runner=runner, goose_developer_tools=tools)
+    if ok:
+        s.check(dev=dev)
+    else:
+        with pytest.raises(RuntimeError, match="GOOSE_DEVELOPER_TOOLS"):
+            s.check(dev=dev)
+
+
+def test_the_app_refuses_to_start_with_unisolated_shell_tools(monkeypatch):
+    from app import main
+    from app.core.config import settings
+    from app.goose.settings import goose_settings
+
+    monkeypatch.setattr(settings, "jwt_allow_insecure_dev_key", False)
+    monkeypatch.setattr(settings, "seed_admin_password", "Own-first-pass-9")
+    monkeypatch.setattr(goose_settings, "goose_runner", "local")
+    monkeypatch.setattr(goose_settings, "goose_developer_tools", ["shell"])
+    with pytest.raises(RuntimeError, match="GOOSE_RUNNER=docker"):
+        main.create_app()

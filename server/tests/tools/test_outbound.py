@@ -315,3 +315,85 @@ def test_startup_says_which_name_sources_are_missing():
     assert len(gaps) == 1 and "项目台账" in gaps[0] and "register_sensitive_terms" in gaps[0]
     outbound.register_sensitive_terms(lambda db, user: ([], []))
     assert outbound.sensitive_gaps() == []
+
+
+# ── 网址里包着内网地址、外人写的坏网页 ──
+
+@pytest.mark.parametrize("ip, ok", [
+    ("64:ff9b::7f00:1", False), ("64:ff9b::a9fe:a9fe", False), ("64:ff9b::808:808", True),         # NAT64
+    ("2002:7f00:1::", False), ("2002:c0a8:101::", False), ("2002:808:808::", True),                 # 6to4
+    ("2001:0:808:808::f5ff:fffe", False), ("2001:0:a00:1::f7f7:f7f7", False),                       # Teredo：对方、中转服务器是内网
+    ("::7f00:1", False), ("::a00:1", False), ("::", False),                                         # IPv4 兼容
+    ("::ffff:0:a00:1", False), ("64:ff9b:1::a00:1", False), ("fec0::1", False), ("ff02::1", False), ("2001:db8::1", False),
+    ("192.0.0.192", False), ("192.0.2.1", False), ("203.0.113.5", False), ("240.0.0.1", False), ("239.1.1.1", False),
+    ("2606:4700::1111", True),
+])
+def test_addresses_that_wrap_or_are_not_global_are_refused(ip, ok):
+    assert outbound.is_public_ip(ip) is ok
+
+
+@pytest.mark.parametrize("piece", ["<script>", "<script", "<form>x</nav>", "<!--", "<title>", "<title", "<p", "<td", "<", "<a ",
+                                   "<a href", "<a href='"])
+def test_pages_full_of_unclosed_tags_are_read_quickly(piece):
+    """十万个没有收尾的标签：老写法要算几分钟以上，这段时间整个后端都停着。"""
+    import time
+
+    page = "<p>正文在这里</p>" + piece * 100_000
+    started = time.perf_counter()
+    _, text = outbound.extract_text(page)
+    outbound.page_links(page, "https://a.example/")
+    outbound.is_block_page((piece * 20_000)[:20_000])
+    assert time.perf_counter() - started < 5
+    assert text.startswith("正文在这里")
+
+
+def test_text_and_links_come_out_as_before():
+    title, text = outbound.extract_text(
+        "<TITLE lang=zh>标<b>题</b></TITLE><!-- 注释 <p>不要</p> --><header>头</header><script a=1>x<y</script ><form>没收尾 <nav>菜单</nav>"
+        "<table><tr><th>温度</th><td class='a'>80</td></tr></table>甲<br/>乙 &lt;丙&gt; 3 < 5")
+    assert title == "标题"
+    assert text == "标 题 没收尾\n温度 | 80\n乙 <丙> 3 < 5"
+    assert outbound.page_links("<a class=x href='/a'>1</a><a>2</a><abbr href='/no'><A data-href=/q HREF = \"b?x=1&amp;y=2\">3<a href=//c.example/z>",
+                               "https://a.example/d/") == [
+        "https://a.example/a", "https://a.example/q", "https://c.example/z"]
+
+
+# ── 自己开 httpx.Client 的地方用的传输层 ──
+
+def _guarded(handler, hosts: dict[str, list[str]]) -> httpx.Client:
+    outbound.set_fetcher(_fetcher(handler, hosts))
+    return httpx.Client(transport=outbound.PublicTransport(), follow_redirects=True, trust_env=False)
+
+
+def test_public_transport_pins_the_checked_address_and_keeps_the_request():
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if request.url.path == "/old":
+            return httpx.Response(302, headers={"location": "/new?q=1"})
+        return httpx.Response(200, text="好")
+
+    with _guarded(handler, {"a.example": ["93.184.216.34"]}) as c:
+        r = c.get("https://a.example/old")
+        assert r.text == "好" and str(r.url) == "https://a.example/new?q=1"
+        c.post("https://a.example/token", data={"k": "v"}, headers={"Authorization": "Basic x"})
+    assert [str(x.url) for x in seen] == ["https://93.184.216.34/old", "https://93.184.216.34/new?q=1", "https://93.184.216.34/token"]
+    assert all(x.headers["host"] == "a.example" and x.extensions["sni_hostname"] == "a.example" for x in seen)
+    assert seen[2].read() == b"k=v" and seen[2].headers["authorization"] == "Basic x" and seen[2].method == "POST"
+
+
+@pytest.mark.parametrize("target", ["http://db.internal/", "http://127.0.0.1/", "http://[64:ff9b::a9fe:a9fe]/", "http://a.example:6379/"])
+def test_public_transport_checks_every_redirect(target):
+    sent: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(str(request.url))
+        return httpx.Response(302, headers={"location": target})
+
+    with _guarded(handler, {"a.example": ["93.184.216.34"], "db.internal": ["192.168.1.9"]}) as c:
+        with pytest.raises(httpx.ConnectError):
+            c.get("http://a.example/")
+        with pytest.raises(httpx.ConnectError):
+            c.get("http://db.internal/")
+    assert sent == ["http://93.184.216.34/"]

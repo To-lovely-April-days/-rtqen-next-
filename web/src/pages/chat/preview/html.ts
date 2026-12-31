@@ -1,8 +1,24 @@
 // 网页预览的准备：CDN 引用的常用库换成本系统 /vendor/ 下的副本、补外壳、找外网资源；新窗口里同样放进沙箱。
+// 沙箱框打开的是 /preview-frame.html（一张空页），要显示的网页由 sendToFrame 递进去，不用 srcdoc：
+// srcdoc 会跟着套用本系统页面的内容安全策略（nginx 发的 Content-Security-Policy），里面写的脚本就全不跑了；
+// 单独一个地址才能有它自己的那条规定（见 nginx.conf.template）。
 // 库的代码直接写进页面（不是给个地址让沙箱自己去取）：沙箱的来源是「空」，浏览器会拦它访问内网地址，
 // 连本系统的服务器也取不到；写进去就跟网络无关了。
 
 export const SANDBOX = 'allow-scripts allow-forms allow-modals allow-popups';
+export const FRAME_URL = '/preview-frame.html';
+
+/** 沙箱框每次说「好了」，就把网页递进去（刷新了会再说一次）。返回取消监听的函数。 */
+export function sendToFrame(frame: () => HTMLIFrameElement | null | undefined, html: string, win: Window = window): () => void {
+  const onMessage = (e: MessageEvent) => {
+    const target = frame()?.contentWindow;
+    if (!target || e.source !== target || (e.data as { rtqenPreview?: unknown } | null)?.rtqenPreview !== 'ready') return;
+    // 沙箱里的来源是「空」，没有地址可写，只能是 *；递过去的就是要在它里面显示的那段网页，没有别的
+    target.postMessage({ rtqenPreview: 'show', html }, '*');
+  };
+  win.addEventListener('message', onMessage);
+  return () => win.removeEventListener('message', onMessage);
+}
 
 const CDN = /https?:\/\/(?:unpkg\.com|cdn\.jsdelivr\.net\/(?:npm|gh)|cdnjs\.cloudflare\.com\/ajax\/libs|cdn\.bootcdn\.net\/ajax\/libs|cdn\.bootcss\.com|lib\.baomitu\.com|cdn\.staticfile\.(?:org|net)|registry\.npmmirror\.com|npm\.elemecdn\.com|cdn\.tailwindcss\.com)[^"'\s>)]*/gi;
 
@@ -78,7 +94,11 @@ export function openInWindow(html: string, title: string) {
     + `<style>html,body{margin:0;height:100%}iframe{border:0;width:100%;height:100%;display:block}</style></head><body><iframe sandbox="${SANDBOX}"></iframe></body></html>`);
   w.document.close();
   const f = w.document.querySelector('iframe');
-  if (f) f.srcdoc = html;
+  if (f) {
+    // 沙箱框是跟它外面那一层（新窗口）说「好了」的，所以在新窗口上听
+    sendToFrame(() => f, html, w);
+    f.src = new URL(FRAME_URL, location.href).href;
+  }
   w.opener = null;
 }
 

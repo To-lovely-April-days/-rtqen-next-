@@ -160,6 +160,8 @@ class ToolSpec:
     read_only: bool = False
     # 干活要一会儿的（界面上显示进度）
     slow: bool = False
+    # 这几个参数里是用户的话、写给别人看的内容（记忆、要问的问题、代码……）：操作记录里只记多长，不记内容
+    private: tuple[str, ...] = ()
 
 
 TOOLS: dict[str, ToolSpec] = {}

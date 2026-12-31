@@ -7,21 +7,10 @@
 // 老格式（Word 97–2003 的 .doc、.ppt、WPS、RTF）浏览器里还原不了，交给服务器上的 LibreOffice 转成 PDF 再看；老的 .xls 浏览器里直接读。
 import { useEffect, useRef, useState } from 'react';
 import { download, fetchBlob, uploadForBlob, ApiError } from '../lib/api';
+import { renderDocxInto } from '../lib/docxRender';
+import { sheetHtml } from '../lib/sheetHtml';
 import { ErrorBox, Spinner } from './Common';
 import { Icon } from './Icons';
-
-/** 把 docx 渲染进指定容器。新的一版画好再整体替换，切换时不白一下。 */
-export async function renderDocxInto(blob: Blob, el: HTMLElement) {
-  const { renderAsync } = await import('docx-preview');
-  const stage = document.createElement('div');
-  await renderAsync(blob, stage, undefined, {
-    className: 'docx', inWrapper: true, breakPages: true,
-    renderHeaders: true, renderFooters: true,
-    // 修订（删除线、下划线）也画出来：助手改客户文件时，预览里要看得到改了哪里（批注另外列在上面，见 docxComments）
-    renderChanges: true,
-  });
-  el.replaceChildren(...Array.from(stage.childNodes));
-}
 
 async function sniff(blob: Blob): Promise<'pdf' | 'zip' | 'ole' | 'rtf' | 'other'> {
   const head = new Uint8Array(await blob.slice(0, 8).arrayBuffer());
@@ -149,7 +138,7 @@ export function FileView({ docId, src, fileName, page, find }: { docId?: string;
           const XLSX = await import('xlsx');
           const wb = XLSX.read(await blob.arrayBuffer(), { type: 'array' });
           if (!alive) return;
-          setSheets(wb.SheetNames.map((name) => ({ name, html: XLSX.utils.sheet_to_html(wb.Sheets[name], { id: `sh-${name}` }) })));
+          setSheets(wb.SheetNames.map((name) => ({ name, html: sheetHtml(wb.Sheets[name], XLSX.utils) })));
           setSheetAt(0);
           setState('xlsx');
           return;
@@ -177,7 +166,10 @@ export function FileView({ docId, src, fileName, page, find }: { docId?: string;
           if (!alive) return;
           if (office === 'docx') {
             try {
-              if (box.current) await renderDocxInto(blob, box.current);
+              if (box.current) {
+                // 修订（删除线、下划线）也画出来：助手改客户文件时，预览里要看得到改了哪里（批注另外列在上面，见 docxComments）
+                await renderDocxInto(blob, box.current, { renderChanges: true });
+              }
               const cs = await docxComments(blob).catch(() => []);
               if (alive) { setComments(cs); setState('docx'); }
               if (alive && find && box.current) requestAnimationFrame(() => box.current && markInDocx(box.current, find));
@@ -189,7 +181,7 @@ export function FileView({ docId, src, fileName, page, find }: { docId?: string;
             const wb = XLSX.read(await blob.arrayBuffer(), { type: 'array' });
             if (!alive) return;
             setSheets(wb.SheetNames.map((name) => ({
-              name, html: XLSX.utils.sheet_to_html(wb.Sheets[name], { id: `sh-${name}` }),
+              name, html: sheetHtml(wb.Sheets[name], XLSX.utils),
             })));
             setSheetAt(0);
             setState('xlsx');
@@ -235,7 +227,7 @@ export function FileView({ docId, src, fileName, page, find }: { docId?: string;
               ))}
             </div>
           )}
-          {/* sheet_to_html 的产出是本地解析出来的表格标记，不含脚本 */}
+          {/* 表格是 sheetHtml 自己拼的：文件里的字都转义过，链接只留 http、https、mailto */}
           <div className="fv-sheet sc" dangerouslySetInnerHTML={{ __html: sheets[sheetAt].html }} />
         </div>
       )}

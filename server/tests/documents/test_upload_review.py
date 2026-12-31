@@ -380,5 +380,69 @@ def test_delete_removes_row_original_and_kb_copy(admin_client, kbs, kb, files_ro
     assert gone.status_code == 422 and gone.json() == {"code": "DOC_NOT_FOUND", "message": "文档不存在"}
 
 
-def test_metadata_batch_is_not_ported(admin_client):
-    assert admin_client.post("/api/documents/metadata/batch", json={}).status_code == 501
+# ── 批量修正元数据 ──
+
+@pytest.fixture()
+def metas(admin_client, kbs, db):
+    """私有库两份、共享库一份，都带着信息表；词表里有这几个词，台账里有一个项目。返回 {名字: 文件编号}。"""
+    from app.modules.documents.models import DocMetadata, Document, KnowledgeBase
+    from app.modules.projects.models import Project
+    from app.modules.vocab.models import VocabTerm
+
+    for key, value, on in (("device_type", "测试釜", True), ("doc_category", "测试协议", True), ("doc_category", "停用类", False)):
+        db.add(VocabTerm(vocab_key=key, value=value, is_active=on))
+    ids = {n: uuid.UUID(upload_admin(admin_client, kbs["Private"], name=f"{n}.txt", text=n)["docId"]) for n in ("甲", "乙", "丙")}
+    db.get(Document, ids["丙"]).kb_id = kbs["Shared"]
+    for n, customer, year in (("甲", "滨化", 2024), ("乙", "万华", 2024), ("丙", "滨化", 2024)):
+        db.add(DocMetadata(document_id=ids[n], customer_name=customer, year=year, device_type="旧类型", doc_category="旧类别"))
+    db.add(Project(project_no="P-2024-001", company_id=db.get(KnowledgeBase, kbs["Private"]).company_id or uuid.uuid4(),
+                   customer_name="滨化", year=2024, device_type="测试釜"))
+    db.commit()
+    return ids
+
+
+def _batch(client, where: dict, to: dict):
+    r = client.post("/api/documents/metadata/batch", json={"filter": where, "set": to})
+    return r.status_code, r.json()
+
+
+def test_metadata_batch_changes_only_what_matches(admin_client, metas, kbs, db, audit_rows):
+    from app.modules.documents.models import DocMetadata
+
+    # 和页面发的一样：没填的是 null
+    status, body = _batch(admin_client, {"customerName": "滨化", "docCategory": None, "year": 2024},
+                          {"deviceType": None, "docCategory": "测试协议", "projectNo": "P-2024-001"})
+    assert (status, body) == (200, {"affected": 1})
+    rows = {n: db.get(DocMetadata, i) for n, i in metas.items()}
+    assert (rows["甲"].doc_category, rows["甲"].project_no, rows["甲"].device_type) == ("测试协议", "P-2024-001", "旧类型")
+    assert rows["乙"].doc_category == "旧类别"
+    assert rows["丙"].doc_category == "旧类别"                    # 共享库由总部下发，不是总部的不碰
+    (log,) = audit_rows("meta.batch_update")
+    assert log.detail["affected"] == 1 and log.detail["filter"]["customerName"] == "滨化"
+    assert log.detail["set"]["docCategory"] == "测试协议"
+    assert _batch(admin_client, {"kbId": str(kbs["Private"])}, {"year": 2020, "customerName": "新名"})[1] == {"affected": 2}
+    db.expire_all()
+    assert {db.get(DocMetadata, metas[n]).year for n in ("甲", "乙")} == {2020}
+    assert _batch(admin_client, {"customerName": "没有这家"}, {"year": 2020})[1] == {"affected": 0}
+
+
+def test_headquarters_may_batch_change_the_shared_library(admin_client, metas, monkeypatch):
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "node_is_headquarters", True)
+    assert _batch(admin_client, {"customerName": "滨化"}, {"docCategory": "测试协议"})[1] == {"affected": 2}
+
+
+def test_metadata_batch_refusals(admin_client, auth_client, metas, audit_rows):
+    for where, to, code, message in (
+        ({"customerName": " ", "year": None}, {"docCategory": "测试协议"}, "BATCH_FILTER_EMPTY", "批量修正必须至少给一个筛选条件，不允许全库改写"),
+        ({"year": 2024}, {"docCategory": "", "projectNo": None}, "BATCH_SET_EMPTY", "没有要写入的值"),
+        ({"year": 2024}, {"deviceType": "飞船"}, "META_DEVICE_TYPE", "设备类型「飞船」不在受控词表中"),
+        ({"year": 2024}, {"docCategory": "停用类"}, "META_DOC_CATEGORY", "文档类别「停用类」不在受控词表中"),
+        ({"year": 2024}, {"projectNo": "P-9"}, "META_PROJECT_NOT_FOUND", "项目编号 P-9 不在台账中"),
+    ):
+        assert _batch(admin_client, where, to) == (422, {"code": code, "message": message})
+    # 两项权限都要有，和老系统一样
+    for perms, status in ((["corpus.manage"], 403), (["meta.manage"], 403), (["corpus.manage", "meta.manage"], 200)):
+        assert _batch(auth_client(permissions=perms), {"customerName": "没有"}, {"year": 2020})[0] == status
+    assert len(audit_rows("meta.batch_update")) == 1

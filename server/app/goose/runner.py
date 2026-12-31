@@ -33,6 +33,7 @@ from typing import Any
 import httpx
 
 from app.goose.acp import AcpClient
+from app.goose.model import NOT_CONFIGURED, ModelConfig, env_model, read_model
 from app.goose.settings import goose_settings, resolve_goose_bin
 
 log = logging.getLogger("rtqen.goose.runner")
@@ -56,6 +57,9 @@ class GooseInstance:
     active: int = 0                # 正在答的有几轮
     # 这一份 goose 里已经开过的会话：goose 会话编号 → 给它的身份令牌什么时候到期（秒）
     opened: dict[str, float] = field(default_factory=dict)
+    # 这些会话的令牌是哪一次登录发的：换了登录就要重开会话、换新令牌（旧的已经作废）
+    logins: dict[str, uuid.UUID | None] = field(default_factory=dict)
+    model: ModelConfig | None = None       # 起来时用的模型；None = 不知道（认回来的容器、测试里的假 goose）
     process: Any = None
     _acp: AcpClient | None = None
     _acp_lock: asyncio.Lock | None = None
@@ -72,6 +76,10 @@ class GooseInstance:
         finally:
             self.active -= 1
             self.touch()
+
+    def outdated(self, wanted: ModelConfig | None) -> bool:
+        """设置里换了模型、又没有正在答的：该关掉重起了。"""
+        return self.active <= 0 and wanted is not None and self.model is not None and self.model != wanted
 
     @property
     def alive(self) -> bool:
@@ -154,26 +162,19 @@ class LocalProcessRunner(GooseRunner):
 
     # 环境 ---------------------------------------------------------------
 
-    def model_env(self) -> dict[str, str]:
-        """公司模型怎么接（从配置来）。"""
-        s = goose_settings
-        env = {
-            "GOOSE_PROVIDER": s.goose_provider,
+    def model_env(self, model: ModelConfig | None = None) -> dict[str, str]:
+        """公司模型怎么接。不给就用部署配置里的那一组。"""
+        s, model = goose_settings, model or env_model()
+        return {
             "GOOSE_MODE": s.goose_mode,
             "GOOSE_CONTEXT_LIMIT": str(s.goose_context_limit),
             "GOOSE_DISABLE_KEYRING": "1",
+            **model.name_env(), **model.endpoint_env(),
         }
-        if s.openai_host:
-            env["OPENAI_HOST"] = s.openai_host
-        if s.openai_api_key:
-            env["OPENAI_API_KEY"] = s.openai_api_key
-        if s.goose_model:
-            env["GOOSE_MODEL"] = s.goose_model
-        return env
 
-    def build_env(self, root_dir: Path, secret: str) -> dict[str, str]:
+    def build_env(self, root_dir: Path, secret: str, model: ModelConfig | None = None) -> dict[str, str]:
         env = {k: os.environ[k] for k in _PASS_ENV if k in os.environ}
-        env.update(self.model_env())
+        env.update(self.model_env(model))
         env.update(self.extra_env)
         env["GOOSE_PATH_ROOT"] = str(root_dir)
         env["GOOSE_SERVER__SECRET_KEY"] = secret
@@ -189,25 +190,25 @@ class LocalProcessRunner(GooseRunner):
         key = str(user_id)
         lock = self._locks.setdefault(key, asyncio.Lock())
         async with lock:
+            model = await read_model()
             inst = self._instances.get(key)
-            if inst is not None and inst.alive:
+            if inst is not None and inst.alive and not inst.outdated(model):
                 inst.touch()
                 return inst
-            if inst is not None:                       # 自己退了（崩了、被人关了）：收拾掉重新起
-                await self._kill(inst)
+            if inst is not None:                       # 自己退了（崩了、被人关了）、设置里换了模型：收拾掉重新起
                 self._instances.pop(key, None)
-            inst = await self._start(key)
+                await self._kill(inst)
+            inst = await self._start(key, model or env_model())
             self._instances[key] = inst
             self._ensure_reaper()
             return inst
 
-    async def _start(self, key: str) -> GooseInstance:
+    async def _start(self, key: str, model: ModelConfig) -> GooseInstance:
         goose = resolve_goose_bin(self._goose_bin)
         if goose is None:
             raise GooseUnavailable("这台服务器上没有装 goose（配置 GOOSE_BIN 指到 goose 程序）。")
-        s = goose_settings
-        if s.goose_provider == "openai" and not (self.extra_env.get("OPENAI_HOST") or s.openai_host):
-            raise GooseUnavailable("还没有配置公司模型的地址（OPENAI_HOST）。")
+        if not (self.extra_env.get("OPENAI_HOST") or model.ready):
+            raise GooseUnavailable(NOT_CONFIGURED)
         base = self.root / key
         root_dir, work_dir = base / "root", base / "work"
         root_dir.mkdir(parents=True, exist_ok=True)
@@ -219,7 +220,7 @@ class LocalProcessRunner(GooseRunner):
             try:
                 proc = await asyncio.create_subprocess_exec(
                     goose, "serve", "--host", "127.0.0.1", "--port", str(port),
-                    env=self.build_env(root_dir, secret), cwd=str(work_dir),
+                    env=self.build_env(root_dir, secret, model), cwd=str(work_dir),
                     stdin=asyncio.subprocess.DEVNULL, stdout=log_file, stderr=asyncio.subprocess.STDOUT)
             except OSError as e:
                 log_file.close()
@@ -229,7 +230,7 @@ class LocalProcessRunner(GooseRunner):
                     log_file.close()                    # 子进程已经拿到这个文件了
             inst = GooseInstance(user_key=key, ws_url=f"ws://127.0.0.1:{port}/acp?token={secret}",
                                  http_url=f"http://127.0.0.1:{port}", root_dir=root_dir, work_dir=work_dir,
-                                 process=proc)
+                                 process=proc, model=model)
             if await self._wait_healthy(inst):
                 log.info("goose 起来了：%s 端口 %s", key, port)
                 return inst

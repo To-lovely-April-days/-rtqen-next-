@@ -170,3 +170,20 @@ def test_tool_files_are_imported_before_the_mcp_entry_is_mounted(monkeypatch):
         assert order == ["block tools", "mount"]
     finally:
         core_db.dispose_engine()
+
+
+def test_api_description_pages_only_with_the_dev_switch(monkeypatch):
+    from app.core.config import settings
+
+    pages = ("/docs", "/redoc", "/openapi.json")
+    monkeypatch.setattr(settings, "seed_admin_password", "Own-first-pass-9")
+    for dev, status in ((True, 200), (False, 404)):
+        monkeypatch.setattr(settings, "jwt_allow_insecure_dev_key", dev)
+        dbs.init_fresh()
+        try:
+            c = TestClient(main.create_app())
+            assert [c.get(p).status_code for p in pages] == [status] * 3
+            assert c.get("/healthz").status_code == 200
+        finally:
+            core_db.dispose_engine()
+            dbs.drop_used()

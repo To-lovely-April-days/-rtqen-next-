@@ -50,7 +50,7 @@ class CurrentUser:
     customer_no: str | None = None
     department_id: uuid.UUID | None = None
     department: str | None = None
-    session_id: uuid.UUID | None = None    # 网页登录的会话号；从工具令牌来的没有
+    session_id: uuid.UUID | None = None    # 登录的会话号；后台自己发起的没有
     ip: str | None = None
     terminal_id: str | None = None
     drive_only: bool = False
@@ -96,7 +96,7 @@ def build_current_user(
 ) -> CurrentUser:
     """查库核对这个人现在的状态，过了就给 CurrentUser；不过抛 ApiError（401 / 403）。
 
-    ``check_session=False`` 给工具令牌用：不比网页会话号，其余（停用、没角色、先改口令）照查。
+    ``check_session=False`` 给后台自己发起的工具令牌用：不比网页会话号，其余（停用、没角色、先改口令）照查。
     ``path`` 传了才查「必须先改口令」的放行名单；不传（工具）一律拦。
     """
     from app.modules.accounts.models import AppUser

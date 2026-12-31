@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 
 from app.modules.accounts.models import AppUser
 from app.modules.org import avatars, env
+from app.tools import outbound
 
 log = logging.getLogger("rtqen.org.avatars")
 
@@ -85,9 +86,10 @@ def delete(token: str) -> None:
 
 
 def _download(url: str) -> bytes | None:
-    """把图片下载下来（最多 avatars.MAX_BYTES）。连不上、不是 200、太大，都返回 None。不跟着跳转走（免得被带到别的站）。"""
+    """把图片下载下来（最多 avatars.MAX_BYTES）。连不上、不是 200、太大，都返回 None。只连公网，不跟着跳转走（免得被带到别的站）。"""
     try:
-        with httpx.Client(transport=_transport, timeout=15, follow_redirects=False) as client:
+        with httpx.Client(transport=_transport or outbound.PublicTransport(), timeout=15, follow_redirects=False,
+                          trust_env=False) as client:
             with client.stream("GET", url) as resp:
                 if resp.status_code < 200 or resp.status_code >= 300:
                     return None

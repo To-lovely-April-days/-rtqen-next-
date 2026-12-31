@@ -195,3 +195,16 @@ def test_catalogue_in_the_database_is_used_and_follows_admin_edits(run_tool, mak
     registry_user = make_user()
     again = rtqen(run_tool(registry_user, "hazard_lookup", {"process": "催化加氢"}))["cards"][0]
     assert again["processes"][0]["edited"] is True and "SIL2" in again["processes"][0]["requirements"]
+
+
+def test_chemical_info_hides_internal_information(run_tool, make_user, public_http):
+    sent: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(request.url.path)
+        return httpx.Response(404, json={})
+
+    public_http(handler)
+    r = run_tool(make_user(), "chemical_info", {"name": "P-2025-001 120万元 methanol"})
+    assert "没查到「某项目 某金额 methanol」" in text_of(r)
+    assert sent and not any("2025" in p or "120" in p for p in sent)

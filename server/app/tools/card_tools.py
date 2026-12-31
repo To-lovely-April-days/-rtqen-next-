@@ -77,7 +77,7 @@ def _dump(v: Any) -> str:
         "data": {"type": "object", "description": "按 kind 对应的格式"},
         "note": string("组件下方一句说明，如数据来源（可省略）"),
     }, "kind", "data"),
-    config_key="show_block", for_customers=True,
+    config_key="show_block", for_customers=True, private=("title", "data", "note"),
 )
 def show_block(ctx: ToolContext, args: dict) -> ToolOutcome:
     kind = arg_str(args, "kind") or ""
@@ -187,7 +187,7 @@ def show_block(ctx: ToolContext, args: dict) -> ToolOutcome:
         "highlight": integer("compare：推荐方案所在的列号（从 0 起）"),
         "note": string("表格下方的一句说明，如数据来源"),
     }, "kind", "title", "columns", "rows"),
-    config_key="show_table", for_customers=True,
+    config_key="show_table", for_customers=True, private=("title", "columns", "rows", "note"),
 )
 def show_table(ctx: ToolContext, args: dict) -> ToolOutcome:
     title = clip(arg_str(args, "title") or "", 60)

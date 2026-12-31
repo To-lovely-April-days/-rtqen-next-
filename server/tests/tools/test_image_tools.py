@@ -24,6 +24,7 @@ def _vision(seen: list[dict], answer: str = "R-101 出口接的是 E-101 冷却�
 
 def test_view_image_asks_the_vision_model_and_shows_the_picture(run_tool, make_user, attachments, services_http, set_config):
     set_config("model.chat.url", "http://model.internal/v1")
+    set_config("vision.enabled", "true")
     seen: list[dict] = []
     services_http(_vision(seen))
     attachments.add("PID-加氢.png", PNG, mime="application/octet-stream")          # 浏览器给的类型不对：按扩展名定
@@ -41,6 +42,7 @@ def test_view_image_asks_the_vision_model_and_shows_the_picture(run_tool, make_u
 
 def test_ocr_reads_text_and_non_images_give_parsed_text(run_tool, make_user, attachments, services_http, set_config):
     set_config("model.chat.url", "http://model.internal/v1")
+    set_config("vision.enabled", "true")
     seen: list[dict] = []
     services_http(_vision(seen, "型号 HT-50\n设计压力 10 MPa\n[看不清]"))
     attachments.add("铭牌.jpg", b"\xff\xd8jpeg", mime="image/jpeg")
@@ -59,6 +61,7 @@ def test_ocr_reads_text_and_non_images_give_parsed_text(run_tool, make_user, att
 
 def test_model_that_takes_no_pictures_is_reported(run_tool, make_user, attachments, services_http, set_config):
     set_config("model.chat.url", "http://model.internal/v1")
+    set_config("vision.enabled", "true")
     services_http(_vision([], status=400))
     attachments.add("图.png", PNG, mime="image/png")
     r = run_tool(make_user(), "view_image", {"file": "图.png", "question": "有什么"})

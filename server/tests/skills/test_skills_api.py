@@ -334,3 +334,18 @@ def test_wire_registers_hooks_once():
         assert chat._answer_listeners.count(service.on_answer) == 1
     finally:
         chat._workdir_preps[:], chat._prompt_context[:], chat._answer_listeners[:] = before
+
+
+def test_rules_name_the_model_really_in_use(app, db, make_user, set_config, monkeypatch):
+    """系统设置里没填过模型名：规矩里写环境变量里的那个；填过的写填的。"""
+    from app.core.deps import build_current_user
+    from app.goose.settings import goose_settings
+    from app.modules.skills.service import rules_text
+
+    monkeypatch.setattr(goose_settings, "goose_model", "company-model-32b")
+    me = build_current_user(db, make_user().id, check_session=False)
+    assert "（company-model-32b）" in rules_text(db, me)
+    set_config("model.chat.name", "other-model")
+    db.expire_all()
+    text = rules_text(db, me)
+    assert "（other-model）" in text and "company-model-32b" not in text

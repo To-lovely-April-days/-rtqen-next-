@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """把老系统（htagentpt）PostgreSQL 里的数据搬进新系统的库。一次性用的脚本。
 
-**没有对着真的数据库跑过**：本机没有 PostgreSQL，只用两个 SQLite 库测过搬的逻辑（deploy/tests/test_migrate.py）。
+在真的 PostgreSQL 16 上跑通过（server/tests/core/test_pg.py：老库是按老系统的建表语句现造的，只有几行样例数据），
+另用两个 SQLite 库测搬的逻辑（deploy/tests/test_migrate.py）。**没有对着公司真的老库跑过**。
 第一次用请先不带 ``--apply`` 试跑，把打出来的报告看一遍。
 
 搬哪些表（老库和新库同名同列的）::
