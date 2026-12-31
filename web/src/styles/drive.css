@@ -268,9 +268,7 @@ i.dv-red { margin-left: auto; min-width: 18px; height: 18px; padding: 0 5px; bor
 .ps-headchk span { display: flex; flex-direction: column; gap: 2px; }
 .ps-headchk b { font-size: 13px; font-weight: 600; }
 .ps-headchk em { font-style: normal; font-size: 11.5px; color: var(--ink-3); line-height: 1.55; }
-.os { flex-shrink: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 12px; padding: 18px 40px 0; }
-.os .ErrorBox { grid-column: 1 / -1; }
-@media (max-width: 900px) { .ps { flex-direction: column; overflow-y: auto; } .ps-main { padding: 18px 16px; } .ps-side { width: auto; border-left: 0; border-top: 1px solid var(--line); } .os { padding: 16px 16px 0; } }
+@media (max-width: 900px) { .ps { flex-direction: column; overflow-y: auto; } .ps-main { padding: 18px 16px; } .ps-side { width: auto; border-left: 0; border-top: 1px solid var(--line); } }
 
 /* 资料夹里审注册 */
 .dv-su { display: flex; align-items: center; gap: 12px; padding: 4px 0; }

@@ -84,7 +84,7 @@ export default function ToolsTab() {
     const h = health.data;
     if (!h) return ['检查中…', 'off'];
     if (t.key === 'memory') return [`${h.memory.users} 人记了 ${h.memory.total} 条（这里只显示条数）`, 'ok'];
-    if (t.key === 'view_image') return h.vision ? ['看图模型已开启', 'ok'] : ['看图没开（在「系统设置」的「图片理解」里打开）', 'warn'];
+    if (t.key === 'view_image') return h.vision ? ['看图模型已开启', 'ok'] : ['看图没开（在「系统设置」的「看图和画图」里打开）', 'warn'];
     if (t.key === 'export_pdf') return h.office ? ['转换服务正常', 'ok'] : ['PDF 转换服务连不上（office 容器没起来？）· PPT 不受影响', 'warn'];
     if (t.key === 'search_literature') return h.epo ? ['论文 · 专利都可查', 'ok'] : ['只能查论文 · 专利还没填密钥', 'warn'];
     if (t.file) return !h.sandbox ? ['代码解释器连不上（sandbox 容器没起来？）', 'warn']

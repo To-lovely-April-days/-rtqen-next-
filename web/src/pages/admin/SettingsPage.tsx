@@ -1,10 +1,11 @@
 // E15 模型与运行参数 + E16 备份与远程接入。
 // 界面必须自己扛的需求：和知识库对不上的文件有几份常驻页底、把「没备份什么」写在界面上（灰卡）。
 // 向量、重排、切分、解析归知识库（RAGFlow）管，在它自己的后台里设，这里没有这些项。
-import React, { useState } from 'react';
+import { Fragment, useState } from 'react';
 import OpenSwitches from './OpenSwitches';
 import ToolsTab from './ToolsTab';
 import { LevelsCard } from './LevelsCard';
+import { SetCard, SetRow, SetSwitch } from './SetKit';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { get, post, put, ApiError } from '../../lib/api';
 import { ErrorBox, InfoBox, Spinner } from '../../components/Common';
@@ -25,52 +26,52 @@ const KIND_LABEL: Record<string, string> = {
   LocalIncremental: '本地增量', LocalFull: '本地全量', RemoteFull: '异地全量',
 };
 
-/** 可编辑的运行参数分组（键名即 sys_config 键，改后即时生效——10.4 无硬编码）。 */
-const GROUPS: { title: string; keys: [string, string][] }[] = [
+/** 一项运行参数。key 就是后台的配置键；unit 写在输入框后面；wide 给网址这类长的。 */
+interface Param { key: string; name: string; desc?: string; unit?: string; wide?: boolean; placeholder?: string; num?: boolean; }
+interface Group { id: string; title: string; items: Param[]; }
+
+/** 开头一块、每块几行。改后几秒内生效。 */
+const GROUPS: Group[] = [
   {
-    // 助手在对话里搜资料不看这两项（那边的条数和提醒是知识库工具自己的），所以名字里写明用在哪
-    title: '检索与问答',
-    keys: [
-      ['retrieval.rerank_top_n', '「为你推荐」每个方向找几段'],
-      ['retrieval.score_threshold', '「没找到」的分数线（0 到 1）'],
+    // 助手在对话里搜资料不看这两项（那边的条数和提醒是知识库工具自己的），所以说明里写清用在哪
+    id: 'st-search', title: '检索与问答',
+    items: [
+      { key: 'retrieval.rerank_top_n', name: '「为你推荐」每个方向找几段', unit: '段', num: true },
+      { key: 'retrieval.score_threshold', name: '「没找到」的分数线', num: true,
+        desc: '0 到 1。用来判断同事反馈的回答是不是因为资料没搜到，不影响助手怎么回答' },
     ],
   },
   {
-    // 管的是助手的看图、识别文字、内置浏览器的看画面。知识库解析文档时看不看图由 RAGFlow 定，不归这里。
-    // 要求对话模型能看图：vLLM 启动时去掉 --language-model-only
-    title: '图片理解',
-    keys: [
-      ['vision.enabled', '助手能看图（true/false，默认 false）'],
-      ['vision.url', '看图接口地址（留空=同对话模型）'],
-      ['vision.name', '看图模型名（留空=同对话模型）'],
-    ],
-  },
-  {
-    // 助手的「画图、改图」工具：形象、海报这类要好看的图交给服务器上的图像服务（deploy/imagegen）。
-    // 留空 = 没装：助手不给这个工具，遇到这类要求如实说做不了
-    title: '画图、改图',
-    keys: [
-      ['assistant.image_gen_url', '图像服务地址（如 http://host.docker.internal:8003；留空=没装）'],
-    ],
-  },
-  {
-    title: '上传与会话',
-    keys: [
-      ['upload.max_file_mb', '单文件上限 MB'], ['auth.jwt_lifetime_minutes', '登录有效期（分钟）'],
-      ['translate.batch_chars', '翻译单批字数'],
+    id: 'st-upload', title: '上传、登录和翻译',
+    items: [
+      { key: 'upload.max_file_mb', name: '一个文件最大', unit: 'MB', num: true },
+      { key: 'auth.jwt_lifetime_minutes', name: '登录一次管多久', desc: '过了要重新登录', unit: '分钟', num: true },
+      { key: 'translate.batch_chars', name: '翻译时一批送多少字', unit: '字', num: true },
     ],
   },
   {
     // 同事都在内网，按 IP 查不出在哪；填公司所在城市，服务器每 30 分钟去高德取一次（lbs.amap.com 注册，Key 选「Web 服务」）
-    title: '首页天气',
-    keys: [['home.weather_city', '公司所在城市（如 上海；留空不显示天气）'], ['home.weather_api_key', '高德 Key（Web 服务类型）']],
+    id: 'st-weather', title: '首页天气',
+    items: [
+      { key: 'home.weather_city', name: '公司所在城市', desc: '空着就不显示天气', placeholder: '如 上海' },
+      { key: 'home.weather_api_key', name: '高德地图的密钥', desc: '在高德开放平台申请，类型选「Web 服务」', wide: true },
+    ],
   },
 ];
+// 管的是助手的看图、识别文字、内置浏览器的看画面。知识库解析文档时看不看图由 RAGFlow 定，不归这里。
+// 要求对话模型能看图：vLLM 启动时去掉 --language-model-only
+const VISION: Param[] = [
+  { key: 'vision.url', name: '看图用的模型地址', desc: '空着就用对话模型', wide: true },
+  { key: 'vision.name', name: '看图用的模型名', desc: '空着就用对话模型', wide: true },
+];
+// 助手的「画图、改图」工具：形象、海报这类要好看的图交给服务器上的图像服务（deploy/imagegen）。
+// 留空 = 没装：助手不给这个工具，遇到这类要求如实说做不了
+const DRAW: Param = { key: 'assistant.image_gen_url', name: '画图服务的地址', desc: '空着就是没装，要画图时助手会直接说做不了', wide: true, placeholder: 'http://host.docker.internal:8003' };
 
 /** 系统设置左边的分区目录（设计稿 AdminSettings2）：前几项在同一页上，点了跳过去；助手工具、备份单独一页。 */
 const SECTIONS: [string, string][] = [
-  ['st-open', '开放给员工'], ['st-model', '模型与思考档位'],
-  ['st-检索与问答', '检索与问答'], ['tools', '助手工具'], ['backup', '备份与远程接入'],
+  ['st-open', '开放给员工'], ['st-model', '模型与思考档位'], ['st-search', '检索与问答'], ['st-vision', '看图和画图'],
+  ['st-upload', '上传、登录和翻译'], ['st-weather', '首页天气'], ['tools', '助手工具'], ['backup', '备份与远程接入'],
 ];
 
 export default function SettingsPage() {
@@ -89,7 +90,7 @@ export default function SettingsPage() {
         {SECTIONS.map(([id, label]) => (
           <button key={id} type="button" className={'st-nv' + (cur === id ? ' on' : '')} onClick={() => go(id)}>{label}</button>
         ))}
-        <p>改完立刻生效；会影响所有人的，改之前想清楚为什么。</p>
+        <p>开关点了就生效，别的改完要保存。会影响所有人，改之前想清楚。</p>
       </nav>
       <div className="st-body">
         {tab === 'params' ? <ParamsTab /> : tab === 'tools' ? <ToolsTab /> : <BackupTab />}
@@ -109,29 +110,29 @@ interface ModelOption {
 const MODEL_OPTIONS: ModelOption[] = [
   {
     // 后端存的还是 stub（老系统叫「内置演示应答」，现在没有这种回答）：选它等于没在这里选过
-    id: 'stub', title: '按部署设置', badge: '不在这里选',
-    iconUrl: null, iconFallback: '默', fallbackBg: '#eef1f5', fallbackFg: '#5a6673',
-    desc: '用服务器部署文件里写的那个模型和地址，这里不另外指定。',
+    id: 'stub', title: '按部署设置', badge: '',
+    iconUrl: null, iconFallback: '默', fallbackBg: '#dfe4ec', fallbackFg: '#5a6673',
+    desc: '用装服务器时定的那个模型，这里不另外选',
     url: null, modelName: null, needsKey: false, urlEditable: false,
   },
   {
     id: 'deepseek', title: 'DeepSeek', badge: '在线服务',
     // 官方站点图标外链；离线或内网白名单环境加载不到时降级为品牌色块
     iconUrl: 'https://www.deepseek.com/favicon.ico', iconFallback: 'D', fallbackBg: '#4D6BFE', fallbackFg: '#ffffff',
-    desc: '官方在线接口，需要接口密钥。对话数据会发往外部服务——机密内容是否允许出网，请先按公司规定确认。',
+    desc: '对话内容会发到公司外面，要先确认公司允许',
     url: 'https://api.deepseek.com/v1', modelName: 'deepseek-chat', needsKey: true, urlEditable: false,
   },
   {
     id: 'qwen-local', title: 'Qwen/Qwen3.8-27B', badge: '本地部署',
     iconUrl: 'https://qwenlm.github.io/favicon.ico', iconFallback: 'Q', fallbackBg: '#6A48F6', fallbackFg: '#ffffff',
-    desc: '本机或内网推理服务上的本地模型，数据不出内网。服务地址可按实际部署修改。',
+    desc: '数据不出公司',
     url: 'http://127.0.0.1:8000/v1', modelName: 'Qwen/Qwen3.8-27B', needsKey: false, urlEditable: true,
   },
   {
     // 2026-12-30 用户定换成它。模型服务要先在服务器上切过去（deploy/model-switch/glimmer.sh），再在这里选
     id: 'glimmer-local', title: 'Muse Glimmer 1.5 30B', badge: '本地部署',
     iconUrl: null, iconFallback: 'M', fallbackBg: '#0866FF', fallbackFg: '#ffffff',
-    desc: 'Meta 的本地模型，面向连续干活和调工具，自带看图。数据不出内网。要先在服务器上把模型服务切到它，再在这里选。',
+    desc: '数据不出公司，自带看图。要先在服务器上切到它，再在这里选',
     url: 'http://127.0.0.1:8000/v1', modelName: 'meta-models/Muse-Glimmer-1.5-30B-NVFP4', needsKey: false, urlEditable: true,
   },
 ];
@@ -159,8 +160,8 @@ function ChatModelPicker({ cfg }: { cfg: Record<string, string> }) {
   const currentEditable = !!options.find((o) => o.id === current)?.urlEditable;
   const [selected, setSelected] = useState(current);
   const [apiKey, setApiKey] = useState('');
-  const [localUrl, setLocalUrl] = useState(
-    cfg[KEYS.url] && currentEditable ? cfg[KEYS.url] : (editableOpt?.url ?? ''));
+  const savedUrl = cfg[KEYS.url] && currentEditable ? cfg[KEYS.url] : (editableOpt?.url ?? '');
+  const [localUrl, setLocalUrl] = useState(savedUrl);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [applied, setApplied] = useState(false);
@@ -184,6 +185,7 @@ function ChatModelPicker({ cfg }: { cfg: Record<string, string> }) {
       setApiKey('');
       setApplied(true);
       void qc.invalidateQueries({ queryKey: ['config'] });
+      void qc.invalidateQueries({ queryKey: ['chat-levels'] });   // 换了模型，下面的思考档位跟着变
     } catch (err) {
       setError(err instanceof ApiError ? err.message : '保存失败');
     } finally {
@@ -192,61 +194,43 @@ function ChatModelPicker({ cfg }: { cfg: Record<string, string> }) {
   };
 
   return (
-    <div className="card" style={{ padding: '14px 16px', marginBottom: 16 }}>
-      <div style={{ fontSize: 12.5, fontWeight: 600, marginBottom: 4 }}>对话模型</div>
-      <div className="hint" style={{ marginBottom: 12, lineHeight: 1.65 }}>助手、翻译都用它，改后即时生效、不用重启。</div>
-      <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginBottom: 12 }}>
+    <SetCard id="st-model" title="对话模型" note="助手和翻译都用它">
+      <div role="radiogroup" aria-label="对话模型">
         {options.map((o) => {
           const on = selected === o.id;
-          const isCurrent = current === o.id;
           return (
-            <div key={o.id} onClick={() => setSelected(o.id)}
-              style={{
-                width: 226, padding: '12px 13px', borderRadius: 7, cursor: 'pointer',
-                border: `1.5px solid ${on ? 'var(--accent)' : 'var(--line)'}`,
-                background: on ? 'var(--accent-bg)' : 'var(--panel)',
-              }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 9, marginBottom: 7 }}>
-                <ModelIcon opt={o} />
-                <div style={{ minWidth: 0 }}>
-                  <div style={{ fontSize: 12.5, fontWeight: 600, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{o.title}</div>
-                  <div style={{ display: 'flex', gap: 5, marginTop: 2 }}>
-                    <span className="pill pill-neutral">{o.badge}</span>
-                    {isCurrent && <span className="pill" style={{ background: '#e6f2ec', color: '#1c6b45', border: '1px solid #c2ded1' }}>当前生效</span>}
-                  </div>
-                </div>
-              </div>
-              <div style={{ fontSize: 11, lineHeight: 1.6, color: 'var(--ink-2)' }}>{o.desc}</div>
-            </div>
+            <button key={o.id} type="button" role="radio" aria-checked={on} className={'tl-row set-model' + (on ? ' on' : '')} onClick={() => { setSelected(o.id); setApplied(false); }}>
+              <span className="set-radio" aria-hidden="true" />
+              <ModelIcon opt={o} />
+              <span className="tl-main">
+                <span><b>{o.title}</b>{o.badge && <em className={'tl-tag ' + (o.needsKey ? 'try' : 'free')}>{o.badge}</em>}</span>
+                <span className="tl-desc">{o.desc}</span>
+              </span>
+              {current === o.id && <span className="set-now">正在用</span>}
+            </button>
           );
         })}
       </div>
-
       {opt.needsKey && (
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 10 }}>
-          <span style={{ fontSize: 11.5, color: 'var(--ink-2)', width: 64 }}>接口密钥</span>
-          <input className="m" type="password" value={apiKey} onChange={(e) => setApiKey(e.target.value)}
-            placeholder={keyMasked ? `已配置（${keyMasked}），要更换才输入` : '必填'}
-            style={{ height: 28, width: 300, padding: '0 9px', border: '1px solid var(--line-strong)', borderRadius: 4, fontSize: 12.5 }} />
-          <span className="hint">读取端只回显掩码，明文不回传浏览器</span>
-        </div>
+        <SetRow name="接口密钥" desc={keyMasked ? '已经填过，要换才重新填' : '没填之前用不了这个模型'}>
+          <input className="inp set-in wide" type="password" value={apiKey} onChange={(e) => setApiKey(e.target.value)} placeholder={keyMasked || '必填'} aria-label="接口密钥" />
+        </SetRow>
       )}
       {opt.urlEditable && (
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 10 }}>
-          <span style={{ fontSize: 11.5, color: 'var(--ink-2)', width: 64 }}>服务地址</span>
-          <input className="m" value={localUrl} onChange={(e) => setLocalUrl(e.target.value)}
-            style={{ height: 28, width: 300, padding: '0 9px', border: '1px solid var(--line-strong)', borderRadius: 4, fontSize: 12.5 }} />
-          <span className="hint">本地服务的兼容端点</span>
+        <SetRow name="模型服务地址">
+          <input className="inp set-in wide" value={localUrl} onChange={(e) => setLocalUrl(e.target.value)} aria-label="模型服务地址" />
+        </SetRow>
+      )}
+      {error && <div className="set-msg"><ErrorBox message={error} /></div>}
+      {applied && !dirty && <div className="set-msg set-ok">已经换好，几秒后新的提问就用它。</div>}
+      {dirty && (
+        <div className="set-foot">
+          <span className="dash-muted">还没换</span>
+          <button type="button" className="gbtn" disabled={busy} onClick={() => { setSelected(current); setApiKey(''); setLocalUrl(savedUrl); setError(null); }}>不换了</button>
+          <button type="button" className="pbtn" disabled={busy || !keyReady} onClick={() => void apply()}>换成这个模型</button>
         </div>
       )}
-      {opt.needsKey && !keyReady && <div className="hint" style={{ color: 'var(--cls-int-fg)', marginBottom: 10 }}>未配置接口密钥前无法应用该选项。</div>}
-
-      {error && <div style={{ marginBottom: 10 }}><ErrorBox message={error} /></div>}
-      {applied && <div style={{ marginBottom: 10 }}><InfoBox>已应用，约 5 秒内对新请求生效。模型异常时问答会如实报错，不会退回旧应答。</InfoBox></div>}
-      <button className="pbtn" style={{ height: 28, padding: '0 14px' }} disabled={busy || !dirty || !keyReady} onClick={() => void apply()}>
-        应用模型选择
-      </button>
-    </div>
+    </SetCard>
   );
 }
 
@@ -280,78 +264,85 @@ function ParamsTab() {
   const values = { ...(cfg.data ?? {}), ...draft };
   const dirty = Object.keys(draft).filter((k) => draft[k] !== (cfg.data ?? {})[k]);
 
-  const save = async () => {
+  const put1 = async (changes: Record<string, string>) => {
     setBusy(true);
     setError(null);
     setSaved(false);
     try {
-      const changes = Object.fromEntries(dirty.map((k) => [k, draft[k]]));
       await put('/api/config', { values: changes });
-      setDraft({});
-      setSaved(true);
-      void qc.invalidateQueries({ queryKey: ['config'] });
+      await qc.invalidateQueries({ queryKey: ['config'] });
+      return true;
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : '保存失败');
+      setError(err instanceof ApiError ? err.message : '没有存上，请稍后再试');
+      return false;
     } finally {
       setBusy(false);
     }
   };
+  const save = async () => {
+    if (await put1(Object.fromEntries(dirty.map((k) => [k, draft[k]])))) { setDraft({}); setSaved(true); }
+  };
+  const flip = (key: string, value: string) => void put1({ [key]: value });
+  const edit = (key: string, value: string) => { setSaved(false); setDraft((d) => ({ ...d, [key]: value })); };
 
   if (cfg.isLoading) return <div style={{ padding: 30 }}><Spinner text="载入配置…" /></div>;
-  const fi: React.CSSProperties = { height: 28, width: 130, padding: '0 9px', border: '1px solid var(--line-strong)', borderRadius: 4, fontSize: 12.5, fontFamily: 'var(--font)' };
+  const row = (p: Param) => (
+    <SetRow key={p.key} name={p.name} desc={p.desc}>
+      <span className={'set-box' + (p.unit ? ' u' : '')}>
+        <input className={'inp set-in' + (p.wide ? ' wide' : p.num ? ' num' : '')} inputMode={p.num ? 'decimal' : undefined} placeholder={p.placeholder}
+          value={values[p.key] ?? ''} onChange={(e) => edit(p.key, e.target.value)} aria-label={p.name} />
+        {p.unit && <i>{p.unit}</i>}
+      </span>
+    </SetRow>
+  );
+  const vision = (values['vision.enabled'] ?? '').trim().toLowerCase() === 'true';
+  const off = sentinel.data?.inconsistent ?? 0;
 
   return (
-    <div className="sc" style={{ flexGrow: 1, minHeight: 0, padding: '24px 40px 40px' }}>
-      <div className="admin-wrap">
-        <section id="st-open" className="st-sec"><h2>开放给员工</h2><OpenSwitches /></section>
-
-        <section id="st-model" className="st-sec"><h2>模型与思考档位</h2>
+    <div className="sc set-page">
+      <div className="set-wrap">
+        <OpenSwitches cfg={cfg.data ?? {}} busy={busy} onFlip={flip} />
         <ChatModelPicker cfg={cfg.data ?? {}} />
-
-        <LevelsCard values={values} onChange={(k, val) => setDraft((d) => ({ ...d, [k]: val }))} />
-        </section>
+        <LevelsCard values={values} busy={busy} onChange={edit} onFlip={flip} />
 
         {GROUPS.map((g) => (
-          <div key={g.title} id={`st-${g.title}`} className="card st-sec" style={{ padding: '14px 16px', marginBottom: 12 }}>
-            <div style={{ fontSize: 12.5, fontWeight: 600, marginBottom: 10 }}>{g.title}</div>
-            {g.keys.map(([key, label]) => (
-              <div key={key} style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '6px 0', borderBottom: '1px solid var(--line-soft)' }}>
-                <span style={{ overflowWrap: 'anywhere', fontSize: 12.5, width: 170 }}>{label}</span>
-                <span className="m hint" style={{ width: 220 }}>{key}</span>
-                <input className="m" style={{ ...fi, width: key.endsWith('url') ? 280 : 130 }} value={values[key] ?? ''}
-                  onChange={(e) => setDraft((d) => ({ ...d, [key]: e.target.value }))} />
-              </div>
-            ))}
-          </div>
+          <Fragment key={g.id}>
+            {g.id === 'st-upload' && (
+              <SetCard id="st-vision" title="看图和画图">
+                <SetRow name="助手能看图" desc="打开后助手能看懂图片、认出图里的字。要对话模型本身会看图才行">
+                  <SetSwitch label="助手能看图" on={vision} disabled={busy} onFlip={(on) => flip('vision.enabled', on ? 'true' : 'false')} />
+                </SetRow>
+                {vision && VISION.map(row)}
+                {row(DRAW)}
+              </SetCard>
+            )}
+            <SetCard id={g.id} title={g.title}>{g.items.map(row)}</SetCard>
+          </Fragment>
         ))}
 
-        {/* 分数线管什么、不管什么 */}
-        <div style={{ padding: '12px 14px', borderRadius: 6, background: 'var(--bg-soft)', border: '1px solid var(--line-soft)', marginBottom: 12 }}>
-          <div style={{ fontSize: 12, lineHeight: 1.7, color: 'var(--ink-2)' }}>
-            「没找到」的分数线用在「回答质量」和「自我改进」里：判断同事反馈的那条回答是不是资料没搜到。助手在对话里搜资料不按它挡内容，改它不会改变回答。
-          </div>
-        </div>
-
-        {error && <div style={{ marginBottom: 10 }}><ErrorBox message={error} /></div>}
-        {saved && <div style={{ marginBottom: 10 }}><InfoBox>已保存，改后即时生效（约 5 秒内）。变更已入操作留痕。</InfoBox></div>}
-        <button className="pbtn" style={{ height: 30, padding: '0 16px' }} disabled={busy || dirty.length === 0} onClick={() => void save()}>
-          保存 {dirty.length > 0 ? `${dirty.length} 项变更` : ''}
-        </button>
-
         {/* 对账行：常驻页底，不能只写日志；重新送的按钮就近放在数字旁边 */}
-        <div className="m" style={{ marginTop: 20, paddingTop: 12, borderTop: '1px solid var(--line)', display: 'flex', alignItems: 'center', gap: 12, fontSize: 12, color: (sentinel.data?.inconsistent ?? 0) > 0 ? 'var(--cls-conf-fg)' : 'var(--ink-3)' }}>
+        <div className={'set-check' + (off > 0 ? ' bad' : '')}>
           <span>
-            和{sentinel.data?.currentModel || '知识库'}对不上的文件：{sentinel.data ? `${sentinel.data.inconsistent} / ${sentinel.data.totalChunks} 份` : '…'}
-            {(sentinel.data?.inconsistent ?? 0) > 0 && '　——这几份可能搜不到，或者搜到的是旧内容'}
+            和{sentinel.data?.currentModel || '知识库'}对不上的文件：{sentinel.data ? `${off} / ${sentinel.data.totalChunks} 份` : '…'}
+            {off > 0 && '。这几份可能搜不到，或者搜到的是旧内容'}
           </span>
-          {(sentinel.data?.inconsistent ?? 0) > 0 && (
-            <button className="pbtn" style={{ height: 26, padding: '0 12px', flexShrink: 0 }} disabled={rebuilding}
-              onClick={() => void rebuild()}>
+          {off > 0 && (
+            <button type="button" className="gbtn" disabled={rebuilding} onClick={() => void rebuild()}>
               {rebuilding ? '正在送…' : '重新送进知识库'}
             </button>
           )}
         </div>
-        {rebuildMsg && <div className="hint" style={{ marginTop: 6 }}>{rebuildMsg}</div>}
+        {rebuildMsg && <div className="hint">{rebuildMsg}</div>}
+
+        {(dirty.length > 0 || error || saved) && (
+          <div className="set-bar" role="status">
+            {error ? <span className="set-err">{error}</span> : dirty.length > 0 ? <span>改了 {dirty.length} 项，还没保存</span> : <span className="set-ok">已保存，几秒后生效</span>}
+            {dirty.length > 0 && <>
+              <button type="button" className="gbtn" disabled={busy} onClick={() => { setDraft({}); setError(null); }}>不改了</button>
+              <button type="button" className="pbtn" disabled={busy} onClick={() => void save()}>保存</button>
+            </>}
+          </div>
+        )}
       </div>
     </div>
   );
