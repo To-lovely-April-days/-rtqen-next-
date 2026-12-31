@@ -1,7 +1,7 @@
 """上传审核（照老系统 CorpusReviewService 和 ApprovalsController 里文件那部分）。
 
 规则：
-- 员工上传后是「待审核」，通过前不送去读，谁也查不到；
+- 员工上传、要分享给别人的是「待审核」，通过前别人查不到；没分享的（仅自己）不用审，也不会出现在这里；
 - 谁来审：资料管理员（corpus.manage）全部；部门主管只管本部门及下级部门的人交的；
 - 通过 → 自动送去读，新版本通过时旧版下架；驳回 → 必须写原因，上传人看得到；
 - 不归自己审的那几份悄悄跳过，返回实际处理了几份，不报错；
@@ -45,7 +45,7 @@ def pending_for(db: Session, me: CurrentUser, scope: acc.ApprovalScope | None = 
     scope = scope if scope is not None else acc.approval_scope(db, me)
     if not scope.is_approver:
         return []
-    rows = service.list_documents(db, review=ReviewStatus.PENDING)
+    rows = service.list_documents(db, me, review=ReviewStatus.PENDING)
     return [r for r in rows if scope.covers(r["uploadedById"])]
 
 
@@ -63,10 +63,15 @@ def _pending_in_scope(db: Session, me: CurrentUser, doc_ids: Sequence[uuid.UUID]
     if not scope.is_approver:
         write_audit("authz.denied", "Denied", user=me, detail={"permission": "approval", "path": "review"})
         raise ApiError.forbidden("FORBIDDEN_APPROVAL", "你没有审批权限。本次请求已被记录。")
-    docs = db.scalars(select(Document).where(
-        Document.id.in_(list(doc_ids)), Document.review == ReviewStatus.PENDING,
-        Document.deleted_at.is_(None), Document.superseded_at.is_(None))).all()   # 被更新的版本顶掉的不用再审
-    return [d for d in docs if scope.covers(d.uploaded_by_id)]
+    want = (Document.review == ReviewStatus.PENDING, acc.not_private_to_others(me.id),
+            Document.deleted_at.is_(None), Document.superseded_at.is_(None))      # 被更新的版本顶掉的不用再审
+    ids = [i for i, by in db.execute(select(Document.id, Document.uploaded_by_id).where(
+        Document.id.in_(list(doc_ids)), *want)).all() if scope.covers(by)]
+    if not ids:
+        return []
+    # 只锁归我审的，锁住再看一次：上传人这时正好收回去的，不能又被改成「已驳回」「已通过」
+    return list(db.scalars(select(Document).where(Document.id.in_(ids), *want).order_by(Document.id)
+                           .with_for_update(of=Document).execution_options(populate_existing=True)).all())
 
 
 def approve(db: Session, me: CurrentUser, kb: KbGateway, storage: FileStorage,
@@ -88,6 +93,8 @@ def approve(db: Session, me: CurrentUser, kb: KbGateway, storage: FileStorage,
     for d in pending:
         if d.kb_doc_id and d.parse_status == ParseStatus.PARSED:
             kbsync.apply_enabled(kb, d)
+        elif d.kb_doc_id and d.parse_status in ParseStatus.BUSY:
+            kbsync.refresh(db, kb, d)             # 自己先用着的，正在读：别再送一遍，读完会自己放开
         else:
             service._push_safely(db, kb, storage, d, me.id)
     for o in replaced:
@@ -124,7 +131,7 @@ def withdraw_mine(db: Session, me: CurrentUser, kb: KbGateway, storage: FileStor
         raise ApiError.rule("DOC_NOT_FOUND", "文件不存在")
     if doc.review == ReviewStatus.APPROVED:
         raise ApiError.rule("DOC_ALREADY_APPROVED", "已审核通过的文件不能自己撤回，需要删除请联系管理员")
-    title, review_was = doc.title, doc.review
+    title, review_was = service.audit_name(doc), doc.review
     service.delete_document(db, me, kb, storage, doc_id)
     write_audit("doc.withdraw", user=me, target_type="document", target_id=doc_id,
                 detail={"title": title, "review": review_was})
@@ -133,7 +140,8 @@ def withdraw_mine(db: Session, me: CurrentUser, kb: KbGateway, storage: FileStor
 def history(db: Session, me: CurrentUser) -> list[dict[str, Any]]:
     """我审过的文件，最近 50 份（「我处理过的」里文件那部分）。"""
     docs = db.scalars(select(Document).where(
-        Document.reviewed_by_id == me.id, Document.reviewed_at.is_not(None))
+        Document.reviewed_by_id == me.id, Document.reviewed_at.is_not(None),
+        acc.not_private_to_others(me.id))
         .order_by(Document.reviewed_at.desc()).limit(50)).all()
     who = list({d.uploaded_by_id for d in docs})
     names = dict(db.execute(select(AppUser.id, AppUser.display_name).where(AppUser.id.in_(who))).all()) if who else {}

@@ -2,7 +2,8 @@
 
 规矩：
 - 审核通过才送；送之前先看格式读不读得了、开头对不对（加过密的在这里就拦下，给人看得懂的原因）；
-- 知识库那边「开着」= 审过 + 读完 + 没下架；别的情况一律关着；
+- 知识库那边「开着」= 审过 + 读完 + 没下架；别的情况一律关着。资料夹里的例外：读过的，等审的时候也开着，
+  上传人自己要用（别人查不查得到由 access.py 按审核状态挡）；
 - 知识库连不上：状态记「等待」，不算失败，后台过一会儿自己再试；
 - 关不掉、删不掉也不会漏：查资料时范围和逐条复核都按我们自己库里的状态算。
 """
@@ -25,7 +26,7 @@ from app.modules.documents.storage import FileStorage, get_storage
 
 log = logging.getLogger("rtqen.documents.kb")
 
-MSG_NO_REASON = "知识库没能读出这份文件的内容（那边没给具体原因），可以重新解析试一次"
+MSG_NO_REASON = "知识库没能读出这份文件的内容（那边没给具体原因），可以换个格式重新上传试一次"
 MSG_FILE_MISSING = "原件找不到了，请重新上传"
 
 
@@ -42,7 +43,7 @@ def ensure_dataset(kb: KbGateway, kb_row: KnowledgeBase) -> str:
 
 
 def should_be_enabled(doc: Document) -> bool:
-    return (doc.review == ReviewStatus.APPROVED and not doc.is_withdrawn
+    return ((doc.review == ReviewStatus.APPROVED or bool(doc.in_drive)) and not doc.is_withdrawn
             and doc.parse_status == ParseStatus.PARSED)
 
 
@@ -236,10 +237,14 @@ def retry_due(job: ParseJob | None, now: datetime) -> bool:
     return now >= job.started_at + retry_wait(job.attempts)
 
 
+# 资料夹里的，自己先用着、后来才分享的，等审的时候也要读完；没审过就没送过的不会是「等待」
+_may_read = or_(Document.review == ReviewStatus.APPROVED, Document.in_drive.is_(True))
+
+
 def _retry_waiting(db: Session, kb: KbGateway, storage: FileStorage, limit: int, force: bool) -> tuple[int, bool]:
     """重试「等待」的：一份一份来，锁住那一行、送、马上提交。返回（送成几份，知识库是不是还连不上）。"""
     rows = db.execute(select(Document.id).where(
-        Document.parse_status == ParseStatus.WAITING, Document.review == ReviewStatus.APPROVED).limit(limit)).all()
+        Document.parse_status == ParseStatus.WAITING, _may_read).limit(limit)).all()
     ids = [r[0] for r in rows]
     db.commit()   # 放掉上面的读，后面每份自己一个事务
     # 最久没试过的排前面：一份总送不进去的文件不会一直挡在别人前头
@@ -254,7 +259,7 @@ def _retry_waiting(db: Session, kb: KbGateway, storage: FileStorage, limit: int,
         # 锁住这一行再看一眼：别的进程（另一轮后台、别人手动催）正在送的就跳过，已经送过的也跳过
         doc = db.scalar(select(Document).where(
             Document.id == doc_id, Document.parse_status == ParseStatus.WAITING,
-            Document.review == ReviewStatus.APPROVED)
+            _may_read)
             .with_for_update(skip_locked=True, of=Document)      # 只锁资料：连带查出来的资料库是外连接，PostgreSQL 不让锁
             .execution_options(populate_existing=True))
         if doc is None:
@@ -306,7 +311,7 @@ def _sync_pending(db: Session, kb: KbGateway, storage: FileStorage, limit: int, 
         return changed
 
     # 开关没对上的（上次关的时候知识库没连上）
-    should = (Document.review == ReviewStatus.APPROVED) & Document.is_withdrawn.is_(False) & (
+    should = or_(Document.review == ReviewStatus.APPROVED, Document.in_drive.is_(True)) & Document.is_withdrawn.is_(False) & (
         Document.parse_status == ParseStatus.PARSED)
     mismatched = db.scalars(select(Document).where(
         Document.kb_doc_id.is_not(None),

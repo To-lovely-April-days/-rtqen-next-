@@ -172,7 +172,7 @@ export function SyncView({ data, reload, preset, onOpenWeb }: {
     <div className="dv-sy-card">
       <h3>同步是怎么回事</h3>
       <ul className="dv-sy-rules">
-        <li>电脑上放进去、改了的文件，自动传上去{s.autoApprove ? '' : `（和现在一样，要${s.approver || '主管'}审核通过才入库）`}</li>
+        <li>电脑上放进去、改了的文件，自动传上去；没分享的只有你自己能看{s.autoApprove ? '' : `，分享给别人的改了以后要${s.approver || '主管'}审核`}</li>
         <li>网页上传的、改的，电脑上跟着变</li>
         <li>电脑上删了，服务器上那份进「最近删除」（30 天内能找回）</li>
         <li>网页上删了，电脑上那份进{data.trashName}</li>

@@ -41,7 +41,7 @@ from app.modules.lit_tasks import oneshot
 from app.modules.lit_tasks.bg import BackgroundLoop
 from app.modules.lit_tasks.plan import clip
 from app.modules.memory import guard
-from app.modules.quality import evalrun, service as quality
+from app.modules.quality import evalrun, service as quality, visible
 from app.modules.quality.logic import issue_facts
 from app.modules.quality.models import AnswerIssue, EvalQuestion, EvalRun, EvalRunStatus, IssueStatus
 from app.modules.skills.models import AssistantSkill
@@ -145,7 +145,14 @@ def _cases(company_id: uuid.UUID) -> tuple[list[_Case], dict[str, uuid.UUID]]:
                           .where(AnswerIssue.company_id == company_id, AnswerIssue.status == IssueStatus.OPEN,
                                  AnswerIssue.created_at >= utcnow() - timedelta(days=ISSUE_DAYS))
                           .order_by(AnswerIssue.category.is_not(None), AnswerIssue.created_at.desc())).all()
-        rows = [r for r in rows if str(r[0].id) not in used][:ISSUES_PER_RUN]
+        # 用到了没分享的文件、自己带的附件的不拿来找改法：写出来的判断是给管理员看的
+        picked = []
+        for r in rows:
+            if len(picked) >= ISSUES_PER_RUN:
+                break
+            if str(r[0].id) not in used and not visible.uses_private(db, [r[1].payload, *quality.earlier_payloads(db, r[1])]):
+                picked.append(r)
+        rows = picked
         skills: dict[str, uuid.UUID] = {}
         for name, sid in db.execute(select(AssistantSkill.name, AssistantSkill.id).where(
                 AssistantSkill.company_id == company_id, AssistantSkill.status == "Enabled")
@@ -288,7 +295,8 @@ async def _run_test(job: _Job) -> plan.TestReport:
         a = await _ask(me, q, job.trial)
         report.rows.append(plan.TestRow(
             q["code"], clip(q["question"], 200), source, plan.passed(q, b), plan.passed(q, a), b["retrieval_ok"],
-            a["retrieval_ok"], b["answer_ok"], a["answer_ok"], clip(a["answer"] or "", 400), a["error"] or b["error"]))
+            a["retrieval_ok"], b["answer_ok"], a["answer_ok"], clip(a["answer"] or "", 400), a["error"] or b["error"],
+            sorted({*(a.get("doc_ids") or []), *(b.get("doc_ids") or [])})))
     report.seconds = time.monotonic() - started
     if report.rows and report.errors == len(report.rows):
         raise ApiError.rule("EVO_TEST", f"每一题都没问成（{report.rows[0].error}）")

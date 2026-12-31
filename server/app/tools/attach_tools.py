@@ -126,7 +126,7 @@ def _load_for_compare(ctx: ToolContext, reference: str,
         "b": string("对照文件（如我们的方案）：附件文件名或文档代号"),
         "offset": integer("从第几条开始（默认 0，每批 30 条）"),
     }, "a", "b"),
-    config_key="compare_documents", slow=True,
+    config_key="compare_documents", slow=True, private=("a", "b"),
 )
 def compare_documents(ctx: ToolContext, args: dict) -> ToolOutcome:
     a_ref, b_ref = arg_str(args, "a") or "", arg_str(args, "b") or ""
@@ -177,7 +177,7 @@ PERM_TRANSLATE = "translate"        # 和 app/modules/accounts/permissions.py �
         "direction": {"type": "string", "enum": ["en2zh", "zh2en"], "description": "en2zh 英译中，zh2en 中译英"},
     }, "file", "direction"),
     # 老系统：没有「翻译」权限的人，清单里就没有这个工具
-    allowed=lambda me, db: me.has(PERM_TRANSLATE), config_key="translate_file", slow=True,
+    allowed=lambda me, db: me.has(PERM_TRANSLATE), config_key="translate_file", slow=True, private=("file",),
 )
 def translate_file(ctx: ToolContext, args: dict) -> ToolOutcome:
     if not ctx.me.has(PERM_TRANSLATE):
@@ -222,7 +222,7 @@ def translate_file(ctx: ToolContext, args: dict) -> ToolOutcome:
                            detail=att.name, failed=True)
     ctx.db.commit()
     write_audit("translate.file", user=ctx.me, target_type="made_file", target_id=saved.id,
-                detail={"fileName": att.name, "direction": direction, "paragraphs": r.paragraphs, "translated": r.translated,
+                detail={"direction": direction, "paragraphs": r.paragraphs, "translated": r.translated,
                         "unfillable": len(r.unfillable), "terms": len(hits)})
     detail = (f"保留原版式 · {r.paragraphs} 段，译出 {r.translated} 段"
               + (f" · {len(r.unfillable)} 处没法回填" if r.unfillable else ""))

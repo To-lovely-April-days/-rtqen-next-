@@ -51,7 +51,7 @@ def _memo(ctx: ToolContext) -> dict[str, Any]:
         "inputs": {"type": "array", "maxItems": 3, "items": {"type": "string"},
                    "description": "要放进 in/ 的附件文件名（做文件、改客户文件时用；不用就不填）"},
     }, "code"),
-    config_key="run_python", slow=True, private=("code",),
+    config_key="run_python", slow=True, private=("code", "inputs"),
 )
 def run_python(ctx: ToolContext, args: dict) -> ToolOutcome:
     code = arg_str(args, "code") or ""
@@ -166,6 +166,9 @@ def run_python(ctx: ToolContext, args: dict) -> ToolOutcome:
     if not body:
         body = "运行完了，但没有输出。要用 print 把结果打印出来。"
 
+    if names:                               # 拿附件算的、做的：后台看别人的回答时按这个记号不给看
+        for c in cards:
+            c["fromFiles"] = True
     if done or failed:
         both = done + failed
         result = (f"{len(done)} 个文件 · 检查通过" if not failed else "检查没过" if not done

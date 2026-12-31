@@ -250,7 +250,7 @@ export interface RoleRow {
   permissions: string[]; isSystem: boolean;
 }
 export interface PublishRow {
-  recordId: string; sourceDocId: string; sourceTitle: string; publicDocId: string;
+  recordId: string; sourceDocId: string | null; sourceTitle: string; publicDocId: string;
   publicDocStatus: string | null; status: string; operatorName: string;
   createdAt: string; confirmedAt: string | null; withdrawnAt: string | null; withdrawReason: string | null;
 }
@@ -488,7 +488,7 @@ export interface MemoryState { globalOn: boolean; enabled: boolean; max: number;
 export interface PptTemplateRow { id: string; name: string; tags: string[]; slides: number; types: string[]; previews: number; license: string }
 
 // ── 资料夹 ──────────────────────────────────────────
-/** 谁能在助手里查到：Company 按原来的规则；Department 上传人部门 + 主管；Owner 只有本人和主管。 */
+/** 谁能在助手里查到：Company 按原来的规则；Department 上传人部门 + 主管；Owner 没分享，只有本人（主管、资料管理员都看不到）。 */
 export type DocVisibility = 'Company' | 'Department' | 'Departments' | 'Owner';
 export interface ShareDept { id: string; name: string }
 export interface DriveDept { id: string; name: string; parentId: string | null; members: number }

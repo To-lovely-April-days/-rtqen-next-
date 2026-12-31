@@ -205,10 +205,11 @@ def company_docs(db: Session, me: CurrentUser, kb: KbGateway, topics: list[Topic
     每个方向取最接近的几份（不卡问答的相关度门槛，推荐不是答题，要保证有公司资料露出来），越相关越靠前。
     不要自己传的、自动维护的条目（故障案例这些）。按人缓存一小时。"""
     from app.modules.documents import retrieval
+    from app.modules.documents.access import scope_mark
     from app.modules.documents.enums import VIRTUAL_PREFIX
     from app.modules.documents.models import DocMetadata, Document
 
-    key = f"discover-docs:{me.id}:" + "|".join(sorted(t.name for t in topics))
+    key = f"discover-docs:{me.id}:{scope_mark(db)}:" + "|".join(sorted(t.name for t in topics))
     hit = cache.get(key)
     if hit is not None:
         return hit

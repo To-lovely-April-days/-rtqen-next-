@@ -44,7 +44,7 @@
       await t.choose(t.q('input[type=file][multiple]'), NEW);
       await t.until(() => t.q('.dv-dlg'), '上传的弹窗');
       const opt = (text) => t.has('.dv-dlg .dv-radio', text);
-      const dlgMarks = () => ({ 'opt-owner': opt('本人和主管'), 'opt-dept': opt('本部门'), 'opt-depts': opt('指定部门'), 'opt-all': opt('全公司'),
+      const dlgMarks = () => ({ 'opt-owner': opt('仅自己'), 'opt-dept': opt('本部门'), 'opt-depts': opt('指定部门'), 'opt-all': opt('全公司'),
         who: t.q('.dv-dlg .up-who'), 'do-upload': t.q('.dv-dlg-a .pbtn'), dlg: t.q('.dv-dlg') });
       await t.shot('up0', dlgMarks());
       await t.click(opt('本部门'));

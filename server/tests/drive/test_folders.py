@@ -48,8 +48,8 @@ def test_folder_counts_files_and_pending(org, admin_client):
     a = org["a"]
     me = a.user.id
     f = mkdir(a, "方案")
-    one = put(a, "一.txt", folderId=f)
-    put(a, "二.txt", folderId=f)
+    one = put(a, "一.txt", folderId=f, visibility="Department")
+    put(a, "二.txt", folderId=f, visibility="Department")
     put(a, "外面.txt")
     row = next(x for x in a.get(f"/api/drive/{me}/folders").json() if x["id"] == f)
     assert (row["files"], row["pending"]) == (2, 2)
@@ -130,8 +130,13 @@ def test_delete_folder_trashes_everything_inside(org, admin_client, kb, audit_ro
 def test_others_drive_is_read_only_and_scoped(org, admin_client, audit_rows, other_company, auth_client):
     a, b, c, boss = org["a"], org["b"], org["c"], org["boss"]
     f = mkdir(a, "我的")
-    put(a, "内部.txt", folderId=f)
-    # 主管看得到本部门的人的；同事、别的部门的看不到
+    put(a, "内部.txt", folderId=f, visibility="Department")
+    put(a, "没分享.txt", folderId=f)
+    mkdir(a, "私事")
+    # 没分享的、里面没有分享文件的文件夹，主管都看不到
+    assert [x["name"] for x in boss.get(f"/api/drive/{a.user.id}/folders").json()] == ["我的"]
+    assert items(boss, a.user.id, q="没分享")["files"] == [] and items(boss, a.user.id, q="私事")["folders"] == []
+    # 主管看得到本部门的人分享的；同事、别的部门的看不到
     assert boss.get(f"/api/drive/{a.user.id}/folders").status_code == 200
     listing = items(boss, a.user.id, f)
     assert listing["mine"] is False and names(listing) == ["内部.txt"] and listing["ownerName"] == a.user.display_name

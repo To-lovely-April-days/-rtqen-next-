@@ -29,13 +29,18 @@ def frow(id, name, size, at, review='Approved', parse='Parsed', vis='Owner', ver
     return row
 
 
+def review_of(vis):
+    """没分享的（仅自己）不用审。"""
+    return ('Approved', 'Parsing') if vis == 'Owner' else ('Pending', 'Waiting')
+
+
 def build(scene):
     files = [
         frow('x-wanhua', '万华 500 mL 高压釜技术协议 v3.docx', 3.4 * MB, '2026-12-09T14:20:00', vis='Department', ver=3),
-        frow('x-binhua', '滨化 250 mL 反应釜技术协议.pdf', 1.2 * MB, '2026-12-09T11:05:00', review='Pending', parse='Waiting'),
+        frow('x-binhua', '滨化 250 mL 反应釜技术协议.pdf', 1.2 * MB, '2026-12-09T11:05:00', review='Pending', parse='Waiting', vis='Department'),
         frow('x-zkkl', '中科科乐 LDPE 连续聚合装置 技术协议.docx', 5.8 * MB, '2026-12-08T17:40:00', parse='Parsing', vis='Departments', ver=2,
              shareDepts=[{'id': 'd-gongyi', 'name': '工艺部'}, {'id': 'd-sheji', 'name': '设计部'}, {'id': 'd-shouhou', 'name': '售后部'}]),
-        frow('x-baojia', '2L 反应釜报价明细.xlsx', 86 * 1024, '2026-12-08T09:30:00', review='Pending', parse='Waiting', ver=2, olderLive=True, cat='报价'),
+        frow('x-baojia', '2L 反应釜报价明细.xlsx', 86 * 1024, '2026-12-08T09:30:00', review='Pending', parse='Waiting', ver=2, olderLive=True, cat='报价', vis='Department'),
         frow('x-nilong', '尼龙 66 合成装置技术协议（扫描件）.pdf', 22.4 * MB, '2026-12-07T16:12:00', parse='Failed',
              parseError='扫描件，字没读出来。换一份能选中文字的 PDF 或 Word 再传'),
         frow('x-ppt', '高压釜产品介绍 2025.pptx', 14.1 * MB, '2026-12-05T10:02:00', vis='Company', cat='产品资料'),
@@ -67,8 +72,8 @@ def build(scene):
         zw, lq, zl = (ME, '张伟'), ('u-liuqiang', '刘强'), ('u-zhouli', '周丽')
         queue = [
             q('x-falan', '釜盖法兰计算书.docx', 420 * 1024, '2026-12-09T11:20:00', zw, 'Department', '计算书'),
-            q('x-binhua', '滨化 250 mL 反应釜技术协议.pdf', 1.2 * MB, '2026-12-09T11:05:00', zw, 'Owner', '技术协议'),
-            q('x-baojia', '2L 反应釜报价明细.xlsx', 86 * 1024, '2026-12-08T09:30:00', zw, 'Owner', '报价'),
+            q('x-binhua', '滨化 250 mL 反应釜技术协议.pdf', 1.2 * MB, '2026-12-09T11:05:00', zw, 'Department', '技术协议'),
+            q('x-baojia', '2L 反应釜报价明细.xlsx', 86 * 1024, '2026-12-08T09:30:00', zw, 'Department', '报价'),
             q('x-pid', '加氢装置 PID 说明.pdf', 2.6 * MB, '2026-12-08T16:22:00', lq, 'Departments', '图纸', ['工艺部', '设计部']),
             q('x-caozuo', '100L 高压釜操作规程.docx', 1.8 * MB, '2026-12-08T14:10:00', zl, 'Company', '操作手册'),
         ]
@@ -142,11 +147,14 @@ def upload(db, raw, headers):
     db['n'] += 1
     if replace:
         old = next(f for f in db['files'] if f['id'] == replace)
-        old.update({'review': 'Pending', 'parseStatus': 'Waiting', 'version': old['version'] + 1, 'olderLive': True, 'uploadedAt': '2026-12-10T09:1%d:00' % db['n'],
+        review, parse = review_of(old['visibility'])
+        old.update({'review': review, 'parseStatus': parse, 'version': old['version'] + 1, 'olderLive': review == 'Pending', 'uploadedAt': '2026-12-10T09:1%d:00' % db['n'],
                     'fileName': name, 'reviewedAt': None, 'reviewerName': None})
         return 200, old
     cat = '标准规范' if name.startswith('GB') else '计算书' if '计算书' in name else '技术协议'
-    row = frow('x-new%d' % db['n'], name, size, '2026-12-10T09:1%d:00' % db['n'], review='Pending', parse='Waiting', vis=field('visibility') or 'Owner',
+    vis = field('visibility') or 'Owner'
+    review, parse = review_of(vis)
+    row = frow('x-new%d' % db['n'], name, size, '2026-12-10T09:1%d:00' % db['n'], review=review, parse=parse, vis=vis,
                folder=field('folderId'), cat=cat)
     db['files'].insert(0, row)
     return 200, row

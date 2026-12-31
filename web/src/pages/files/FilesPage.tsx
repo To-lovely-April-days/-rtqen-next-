@@ -1,7 +1,8 @@
 // 资料夹：员工自己管资料的地方（像网盘）。左边是文件夹树（我的资料夹、能看的同事、待我审核、最近删除），
 // 中间是文件和状态，右边是选中文件的进度和操作；部门主管选中待审核的文件，右边直接审。
-// 拖进来就上传（文件、整个文件夹都行），交部门主管审核，通过后自动解析入库；默认只有本人和主管能在助手里查到。
-// 改了文件当新版本重新审（通过前旧版照常能查）；删了进「最近删除」，库里同时下架，30 天内能找回（找回要重新审）。
+// 拖进来就上传（文件、整个文件夹都行），马上解析入库；默认只有自己能看、能在助手里查到，不用审。
+// 分享给部门或全公司的，要部门主管审核通过，别人才看得到。
+// 分享着的文件换新版本要重新审（通过前旧版照常能查）；删了进「最近删除」，库里同时下架，30 天内能找回（分享着的找回要重新审）。
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { del, download, get, patch, post } from '../../lib/api';
@@ -135,11 +136,14 @@ function MoveDialog({ folders, current, exclude, onOk, onClose }: {
 }
 
 // ── 上传进度 ─────────────────────────────────────────
-interface UpItem { key: string; name: string; pct: number; state: 'wait' | 'up' | 'done' | 'err'; msg?: string }
+interface UpItem { key: string; name: string; pct: number; state: 'wait' | 'up' | 'done' | 'err'; msg?: string; vis: DocVisibility; who: string }
 
-function UploadToast({ items, approver, auto, scope, onClose }: { items: UpItem[]; approver: string | null; auto: boolean; scope: string; onClose: () => void }) {
+function UploadToast({ items, approver, auto, onClose }: { items: UpItem[]; approver: string | null; auto: boolean; onClose: () => void }) {
   const done = items.filter((i) => i.state === 'done').length;
   const busy = items.some((i) => i.state === 'wait' || i.state === 'up');
+  const mine = items.filter((i) => i.vis === 'Owner').length;
+  const whos = [...new Set(items.map((i) => i.who))];
+  const scope = whos.length === 1 ? whos[0] : '各自分享范围里的同事';
   return (
     <div className="dv-toast" role="status">
       <div className="dv-toast-h">
@@ -164,8 +168,10 @@ function UploadToast({ items, approver, auto, scope, onClose }: { items: UpItem[
         ))}
       </div>
       <div className="dv-toast-f">
-        {auto ? <>你是部门主管，传完直接通过、自动解析入库；<b>{scope}</b>能在助手里查到。</>
-          : <>传完交给 <b>{approver ?? '系统管理员'}</b> 审核；通过后，<b>{scope}</b>能在助手里查到。</>}
+        {mine === items.length ? <>没分享，不用审：<b>只有你自己</b>能看、能在助手里查到。</>
+          : mine > 0 ? <>没分享的只有你自己能看；分享着的{auto ? '同事也能查到。' : <>交给 <b>{approver ?? '系统管理员'}</b> 审核。</>}</>
+            : auto ? <>你是部门主管，传完直接通过、自动解析入库；<b>{scope}</b>能在助手里查到。</>
+              : <>传完交给 <b>{approver ?? '系统管理员'}</b> 审核；通过后，<b>{scope}</b>能在助手里查到。</>}
       </div>
     </div>
   );
@@ -181,8 +187,8 @@ function Step({ label, sub, state }: { label: string; sub: string; state: 'done'
   );
 }
 
-function FileDetail({ f, mine, approver, categories, folders, depts, myDeptId, myDeptName, onPreview, onChanged, onClose, onDeleted, onNewVersion }: {
-  f: DriveFileRow; mine: boolean; approver: string | null; categories: string[]; folders: DriveFolderRow[];
+function FileDetail({ f, mine, approver, auto, categories, folders, depts, myDeptId, myDeptName, onPreview, onChanged, onClose, onDeleted, onNewVersion }: {
+  f: DriveFileRow; mine: boolean; approver: string | null; auto: boolean; categories: string[]; folders: DriveFolderRow[];
   depts: DriveDept[]; myDeptId: string | null; myDeptName: string | null;
   onPreview: () => void; onChanged: () => void; onClose: () => void; onDeleted: () => void; onNewVersion: (file: File) => void;
 }) {
@@ -197,15 +203,20 @@ function FileDetail({ f, mine, approver, categories, folders, depts, myDeptId, m
     setErr(null);
     try { await patch(`/api/drive/files/${f.id}`, body); onChanged(); } catch (e) { setErr(errText(e, '没改成')); throw e; }
   };
-  const reviewStep = st === 'pending'
+  // 没分享的（仅自己）不用审，没有审核这一步
+  const own = f.visibility === 'Owner';
+  const read = f.parseStatus === 'Parsed';
+  const reviewStep = own ? null : st === 'pending'
     ? <Step label="部门主管审核" sub={`${approver ?? '系统管理员'} · 已通知，等他看`} state="now" />
     : st === 'rejected'
       ? <Step label="部门主管驳回了" sub={f.reviewNote ?? '没写原因'} state="bad" />
       : <Step label="部门主管审核" sub={f.reviewerName ? `${f.reviewerName} 通过${f.reviewedAt ? ' · ' + when(f.reviewedAt) : ''}` : '已通过'} state="done" />;
-  const parseStep = st === 'done' ? <Step label="解析入库" sub="已入库" state="done" />
-    : st === 'stored' ? <Step label="只存档" sub="这种格式读不了内容，原件存着，可以下载" state="done" />
-    : st === 'failed' ? <Step label={isEncrypted(f) ? '文件加密了' : '解析没成功'} sub={f.parseError ?? '管理员会处理'} state="bad" />
-      : st === 'parsing' ? <Step label="解析入库" sub={f.parseStatus === 'Waiting' ? '解析服务暂时不可用，恢复后自动继续' : '正在解析'} state="now" />
+  const waiting = st === 'pending' || st === 'rejected';
+  const ps = f.parseStatus;
+  const parseStep = read ? <Step label="解析入库" sub="已入库" state="done" />
+    : ps === 'StoredOnly' ? <Step label="只存档" sub="这种格式读不了内容，原件存着，可以下载" state="done" />
+    : ps === 'Failed' ? <Step label={isEncrypted(f) ? '文件加密了' : '解析没成功'} sub={f.parseError ?? (own ? '重新上传试一次' : '管理员会处理')} state="bad" />
+      : ps !== 'NotParsed' || !waiting ? <Step label="解析入库" sub={ps === 'Waiting' ? '解析服务暂时不可用，恢复后自动继续' : '正在解析'} state="now" />
         : <Step label="解析入库" sub="通过后自动开始" state="todo" />;
   return (
     <aside className="dv-side">
@@ -219,7 +230,8 @@ function FileDetail({ f, mine, approver, categories, folders, depts, myDeptId, m
         <Step label="上传" sub={when(f.uploadedAt)} state="done" />
         {reviewStep}
         {parseStep}
-        <Step label="在助手里能查到" sub={st === 'stored' ? '读不了这种格式，助手答不了里面的内容' : scopeText(f.visibility, shareNames)} state={st === 'done' ? 'done' : 'todo'} />
+        <Step label="在助手里能查到" sub={st === 'stored' ? '读不了这种格式，助手答不了里面的内容'
+          : waiting && read && mine ? (st === 'pending' ? `现在只有你自己；通过后：${scopeText(f.visibility, shareNames)}` : '现在只有你自己') : scopeText(f.visibility, shareNames)} state={st === 'done' ? 'done' : 'todo'} />
       </div>
       {f.olderLive && <div className="dv-note">这是新版本，审核通过前旧版照常能查。</div>}
       <div className="dv-kv">
@@ -247,7 +259,7 @@ function FileDetail({ f, mine, approver, categories, folders, depts, myDeptId, m
             : <b className="dv-vis"><Icon name={SCOPE_ICON[f.visibility]} size={13} />{scopeText(f.visibility)}</b>}
           {mine && <button type="button" className="dv-link u" onClick={() => setDlg('scope')}>改</button>}
         </span>
-        <em>{f.visibility === 'Owner' ? '只有你和你的部门主管。' : '加上你和你的部门主管。'}入库后按这个范围能查到；改了立刻生效。</em>
+        <em>{own ? '没分享，只有你自己能看，主管也看不到。' : `加上${mine ? '你和你的' : '他和他的'}部门主管。${mine ? '不想分享了，改回「仅自己」立刻生效。' : ''}`}</em>
       </div>
       {f.folderPath && <div className="dv-kv"><span>位置</span><b>{f.folderPath}</b></div>}
       {err && <div className="dv-err">{err}</div>}
@@ -263,7 +275,7 @@ function FileDetail({ f, mine, approver, categories, folders, depts, myDeptId, m
       </div>
       {mine && <span className="dv-foot">删除后库里也会下架；30 天内能在「最近删除」找回。</span>}
       <input ref={verRef} type="file" hidden onChange={(e) => { const x = e.target.files?.[0]; e.target.value = ''; if (x) onNewVersion(x); }} />
-      {dlg === 'scope' && <ScopeDialog title="谁能查到" value={{ v: f.visibility, ids: (f.shareDepts ?? []).map((d) => d.id), names: shareNames }}
+      {dlg === 'scope' && <ScopeDialog title="谁能查到" review={f.review} olderLive={f.olderLive} auto={auto} approver={approver} value={{ v: f.visibility, ids: (f.shareDepts ?? []).map((d) => d.id), names: shareNames }}
         depts={depts} myDeptId={myDeptId} myDeptName={myDeptName} onClose={() => setDlg(null)}
         onOk={(s) => save({ visibility: s.v, shareDeptIds: s.ids })} />}
       {dlg === 'rename' && <NameDialog title="重命名" initial={f.fileName} ok="改名" onOk={(v) => save({ name: v })} onClose={() => setDlg(null)} />}
@@ -276,17 +288,17 @@ function FileDetail({ f, mine, approver, categories, folders, depts, myDeptId, m
             <Icon name="trash" size={15} />删除
           </button>
         </>}>
-          删除后<b>库里也会下架</b>，你和主管在助手里都查不到了。<br />30 天内能在「最近删除」找回，找回后重新交主管审核。
+          删除后<b>库里也会下架</b>，助手里就查不到了。<br />30 天内能在「最近删除」找回{own || auto || f.review === 'Rejected' ? '' : '，找回后重新交主管审核'}。
         </Dialog>
       )}
     </aside>
   );
 }
 
-// ── 分享范围（上传人自己定，不用审，改了立刻生效；弹窗在 ScopeDialog.tsx） ─────────
+// ── 分享范围（上传人自己定；没分享的不用审，分享出去要主管审过别人才看得到；弹窗在 ScopeDialog.tsx） ─────────
 /** 一句话说谁能查到（上传进度里用）。 */
 function scopeSentence(v: DocVisibility, names: string[], myDept: string | null) {
-  if (v === 'Owner') return '只有你和你的部门主管';
+  if (v === 'Owner') return '只有你自己';
   if (v === 'Department') return `${myDept ?? '本部门'}的人和你们部门主管`;
   if (v === 'Departments') return `${names.join('、') || '选的部门'}的人和你们部门主管`;
   return '全公司';
@@ -294,7 +306,7 @@ function scopeSentence(v: DocVisibility, names: string[], myDept: string | null)
 /** 上传时除了文件还要定的两样：放进哪个资料库、密级。空着就是用默认的。 */
 interface UpTarget { kbId?: string; classification?: string }
 
-/** 上传前的弹窗（设计稿 DriveUpload2）：每个文件一行；选放进哪个资料库、密级（都有默认值）和传上去后谁能查到；底下写交给谁审。
+/** 上传前的弹窗（设计稿 DriveUpload2）：每个文件一行；选放进哪个资料库、密级（都有默认值）和传上去后谁能查到；底下写要不要审、交给谁审。
  * 资料类型、客户这些不用在上传时填。 */
 function UploadDialog({ picked, dest, value, depts, myDeptId, myDeptName, approver, auto, onOk, onClose }: {
   picked: Picked[]; dest: string; value: Share; depts: DriveDept[]; myDeptId: string | null; myDeptName: string | null;
@@ -312,7 +324,7 @@ function UploadDialog({ picked, dest, value, depts, myDeptId, myDeptName, approv
   const [picking, setPicking] = useState(false);
   const names = ids.map((id) => depts.find((d) => d.id === id)?.name ?? '').filter((n) => n);
   const opts: [DocVisibility, string, string][] = [
-    ['Owner', '本人和主管', approver ? `只有你和${approver}能查到` : '只有你和你的部门主管'],
+    ['Owner', '仅自己', '不分享，主管也看不到，不用审'],
     ['Department', '本部门', `${myDeptName ?? '你所在部门'}（含下级部门）的同事`],
     ['Departments', '指定部门', '勾几个部门；勾上级就是它下面所有部门'],
     ['Company', '全公司', '公司所有人都能查到'],
@@ -326,8 +338,8 @@ function UploadDialog({ picked, dest, value, depts, myDeptId, myDeptName, approv
     <>
       <Dialog title={`上传 ${n} 个文件`} width={620} onClose={onClose} actions={<>
         <span className="up-who">
-          {auto
-            ? <>你是部门主管，传完直接入库</>
+          {v === 'Owner' ? <>没分享，不用审，传完直接入库</>
+            : auto ? <>你是部门主管，传完直接入库</>
             : <><span className="dv-ava">{(approver ?? '管').slice(0, 1)}</span>传完交给<b>{approver ?? '系统管理员'}</b>{approver ? '（部门主管）' : ''}审核</>}
         </span>
         <button type="button" className="gbtn dv-b" onClick={onClose}>取消</button>
@@ -371,7 +383,7 @@ function UploadDialog({ picked, dest, value, depts, myDeptId, myDeptName, approv
             <button type="button" className="dv-link u" onClick={() => setPicking(true)}>{ids.length > 0 ? '+ 改选部门' : '+ 选部门'}</button>
           </div>
         )}
-        <div className="dv-hintline">分享不用审；以后在文件详情里随时能改，改了立刻生效。下次上传默认还是这个范围。</div>
+        <div className="dv-hintline">以后在文件详情里随时能改。下次上传默认还是这个范围。</div>
       </Dialog>
       {picking && <DeptPicker depts={depts} value={ids} myDeptId={myDeptId} onClose={() => setPicking(false)}
         onOk={(x) => { setIds(x); setV('Departments'); setPicking(false); }} />}
@@ -468,9 +480,9 @@ function ReviewPanel({ item, pos, total, categories, onNext, onDone, onPreview, 
         <label><span>客户</span><input className="inp dv-sel" value={customer} maxLength={100} onChange={(e) => setCustomer(e.target.value)} /></label>
       </div>
       <div className="dv-scopebox">
-        <span>分享范围（{who}自己定，不用你审）</span>
+        <span>{who}想分享给</span>
         <b><Icon name={SCOPE_ICON[item.visibility ?? 'Owner']} size={15} />{scopeText(item.visibility ?? 'Owner', item.shareDeptNames ?? [])}</b>
-        <em>{(item.visibility ?? 'Owner') === 'Owner' ? `通过入库后，只有${who}和主管能查到。` : '通过入库后，按这个范围能在助手里查到。'}你只看文件内容对不对、该不该入库。</em>
+        <em>你通过以后，他们才看得到、能在助手里查到；没通过之前只有{who}自己能用。</em>
       </div>
       <label className="dv-reason"><span>驳回时写原因（会显示给{who}）</span>
         <textarea className="inp" rows={2} value={reason} maxLength={500} placeholder="比如：客户名写错了，应为……" onChange={(e) => setReason(e.target.value)} />
@@ -708,10 +720,16 @@ export default function FilesPage() {
   const ask = (name: string, existing: DriveFileRow) => new Promise<'version' | 'copy' | 'skip'>((resolve) => setConflict({ name, existing, resolve }));
   /** 传文件。scope 不给就用上次选的范围；where 是上传窗口里选的资料库和密级（不给就用默认的）。 */
   const startUpload = async (picked: Picked[], replaceId?: string, scope: Share = share, where: UpTarget = {}) => {
+    // 新版本沿用旧版的范围
+    const scopeOf = (id?: string) => {
+      const old = id ? files.find((f) => f.id === id) : undefined;
+      const [v, names] = old ? [old.visibility, (old.shareDepts ?? []).map((d) => d.name)] : [scope.v, scope.names];
+      return { vis: v, who: scopeSentence(v, names, people.data?.myDept ?? null) };
+    };
     if (picked.length === 0 || !meId) return;
     setError(null);
     const base = viewingMine ? folderId : null;
-    const list: UpItem[] = picked.map((p, i) => ({ key: `${Date.now()}-${i}`, name: [...p.dirs, p.file.name].join(' / '), pct: 0, state: 'wait' }));
+    const list: UpItem[] = picked.map((p, i) => ({ key: `${Date.now()}-${i}`, name: [...p.dirs, p.file.name].join(' / '), pct: 0, state: 'wait', ...scopeOf(replaceId) }));
     setUps(list);
     const set = (i: number, p: Partial<UpItem>) => setUps((u) => (u ? u.map((x, j) => (j === i ? { ...x, ...p } : x)) : u));
     // 拖进来的文件夹：在当前位置建同名文件夹（已有就用已有的）
@@ -744,7 +762,7 @@ export default function FilesPage() {
           opts = c === 'version' ? { folderId: target, replaceId: same.id } : { folderId: target, asCopy: true };
         } else if (!replaceId && p.dirs.length > 0) opts = { ...opts, asCopy: true };
         const withScope = opts.replaceId ? opts : { ...opts, visibility: scope.v, shareDeptIds: scope.v === 'Departments' ? scope.ids : undefined, ...where };
-        set(i, { state: 'up' });
+        set(i, { state: 'up', ...scopeOf(opts.replaceId) });
         await uploadOne(p.file, withScope, (pct) => set(i, { pct }));
         set(i, { state: 'done', pct: 100 });
       } catch (e) {
@@ -864,8 +882,8 @@ export default function FilesPage() {
       <div className="dv-hint">
         <b><Icon name="lock" size={13} />谁能查到</b>
         {p?.autoApprove
-          ? '你是部门主管，自己交的直接通过、自动入库；默认只有你和你的上级主管能在助手里查到。'
-          : <>放进来的资料由<b>{p?.approverName ?? '系统管理员'}</b>{p?.approverName ? '（部门主管）' : ''}审核，通过后只有你和主管能在助手里查到。</>}
+          ? '放进来的资料默认只有你自己能看。你是部门主管，分享出去不用审，同事马上能查到。'
+          : <>放进来的资料默认只有你自己能看，不用审。要分享给同事，由<b>{p?.approverName ?? '系统管理员'}</b>{p?.approverName ? '（部门主管）' : ''}审核，通过后他们才看得到。</>}
       </div>
     </nav>
   );
@@ -887,13 +905,13 @@ export default function FilesPage() {
     </span>
   );
   const info: { title: React.ReactNode; count: string; desc: string } =
-    view.kind === 'trash' ? { title: '最近删除', count: `${trash.data?.length ?? 0}个文件`, desc: '删除 30 天后自动彻底删掉；找回的文件要重新交主管审核' }
+    view.kind === 'trash' ? { title: '最近删除', count: `${trash.data?.length ?? 0}个文件`, desc: '删除 30 天后自动彻底删掉；分享着的文件找回后要重新交主管审核' }
       : view.kind === 'sync' ? { title: '本地同步', count: sync.data?.sync.enabled ? `${sync.data.sync.tracked}个文件` : '还没开启', desc: '把「我的资料夹」放一份到这台电脑上，两边互相跟着变；只在 RTQEN 客户端里有' }
       : view.kind === 'signups' ? { title: '注册申请', count: `${signupRows.length}个申请`, desc: '选了本部门（含下级部门）非管理岗职位的人；通过后就能登录' }
         : view.kind === 'queue' ? { title: '待我审核', count: `${queueRows.length}个文件`, desc: '本部门（含下级部门）同事交上来的资料；选中一份，右边审' }
           : view.kind === 'shared' ? { title: dq ? `找「${dq}」` : sharedTitle, count: `${shared.data?.length ?? 0}个文件`, desc: '同事分享给全公司、给你们部门的资料；只能看和下载' }
             : { title: dq ? `找「${dq}」` : crumbsNode, count: `${files.length}个文件`,
-              desc: viewingMine ? '自己的资料放这里：拖进来就上传，部门主管审核通过后入库' : `${listing?.ownerName ?? ''} 的资料夹 · 只能看，不能改` };
+              desc: viewingMine ? '自己的资料放这里：拖进来就上传；没分享的只有自己能看' : `${listing?.ownerName ?? ''} 分享出来的 · 只能看，不能改` };
   const head = (
     <div className="dv-head">
       <img className="dvx-ic" src="/front/kb-doc.png" alt="" width={48} height={48} />
@@ -984,8 +1002,8 @@ export default function FilesPage() {
     const st = stageOf(f);
     const sub = note ?? (st === 'rejected' ? <span className="dv-bad">驳回：{f.reviewNote}</span>
       : st === 'pending' ? (viewingMine ? `等${p?.approverName ?? '管理员'}审核` : `${listing?.ownerName ?? ''} 交的`)
-        : st === 'failed' ? <span className="dv-bad" title={f.parseError ?? undefined}>{f.parseError ?? '解析没成功，管理员会处理'}</span>
-          : st === 'parsing' ? '审核通过，正在解析' : st === 'stored' ? '只存档，助手读不了里面的内容' : [f.docCategory, f.folderPath].filter(Boolean).join(' · '));
+        : st === 'failed' ? <span className="dv-bad" title={f.parseError ?? undefined}>{f.parseError ?? (f.visibility === 'Owner' ? '解析没成功，重新上传试一次' : '解析没成功，管理员会处理')}</span>
+          : st === 'parsing' ? (f.visibility === 'Owner' ? '正在解析' : '审核通过，正在解析') : st === 'stored' ? '只存档，助手读不了里面的内容' : [f.docCategory, f.folderPath].filter(Boolean).join(' · '));
     return (
       <div key={f.id} className={'dv-row dvx-r' + (sel === f.id ? ' on' : '')} onClick={() => setSel(f.id)} onDoubleClick={() => setPreview({ id: f.id, name: f.fileName })}>
         <span className="dvx-ck" onClick={(e) => e.stopPropagation()}><input type="checkbox" aria-label={`勾上${f.fileName}`} checked={checked.has(f.id)} onChange={() => toggleCheck(f.id)} /></span>
@@ -1221,7 +1239,7 @@ export default function FilesPage() {
     side = reviewable
       ? <ReviewPanel item={{ ...selFile, uploaderName: listing?.ownerName ?? null, shareDeptNames: (selFile.shareDepts ?? []).map((d) => d.name) }} pos={0} total={0} categories={categories}
         onDone={() => { setSel(null); refresh(); }} onPreview={() => setPreview({ id: selFile.id, name: selFile.fileName })} onClose={() => setSel(null)} />
-      : <FileDetail f={selFile} mine={viewingMine} approver={p?.approverName ?? null} categories={categories} folders={myFolders.data ?? []}
+      : <FileDetail f={selFile} mine={viewingMine} approver={p?.approverName ?? null} auto={!!p?.autoApprove} categories={categories} folders={myFolders.data ?? []}
         depts={depts.data ?? []} myDeptId={p?.myDeptId ?? null} myDeptName={p?.myDept ?? null}
         onPreview={() => setPreview({ id: selFile.id, name: selFile.fileName })} onChanged={refresh} onClose={() => setSel(null)}
         onDeleted={() => { setSel(null); refresh(); }}
@@ -1246,7 +1264,7 @@ export default function FilesPage() {
         const list = Array.from(e.target.files ?? []); e.target.value = '';
         if (list.length > 0) setToUpload(list.map((file) => ({ file, dirs: [] })));
       }} />
-      {ups && <UploadToast items={ups} approver={p?.approverName ?? null} auto={!!p?.autoApprove} scope={scopeSentence(share.v, share.names, p?.myDept ?? null)} onClose={() => setUps(null)} />}
+      {ups && <UploadToast items={ups} approver={p?.approverName ?? null} auto={!!p?.autoApprove} onClose={() => setUps(null)} />}
       {toUpload && (
         <UploadDialog picked={toUpload} dest={crumbs.map((c) => c.name).join(' / ')} value={share}
           depts={depts.data ?? []} myDeptId={p?.myDeptId ?? null} myDeptName={p?.myDept ?? null}
@@ -1254,7 +1272,7 @@ export default function FilesPage() {
           onClose={() => setToUpload(null)}
           onOk={(sc, target) => { const list = toUpload; setToUpload(null); saveShare(sc); void startUpload(list, undefined, sc, target); }} />
       )}
-      {scopeDlg && <ScopeDialog title="传上去后谁能查到" value={share} depts={depts.data ?? []} myDeptId={p?.myDeptId ?? null} myDeptName={p?.myDept ?? null}
+      {scopeDlg && <ScopeDialog title="传上去后谁能查到" forUpload auto={!!p?.autoApprove} approver={p?.approverName ?? null} value={share} depts={depts.data ?? []} myDeptId={p?.myDeptId ?? null} myDeptName={p?.myDept ?? null}
         onOk={(s) => saveShare(s)} onClose={() => setScopeDlg(false)} />}
       {preview && <DocPreviewModal src={`/api/files/${preview.id}`} fileName={preview.name} onClose={() => setPreview(null)} />}
       {conflict && (
@@ -1265,7 +1283,7 @@ export default function FilesPage() {
         </>}>
           「{conflict.name}」在这个文件夹里已经有了（{STAGE[stageOf(conflict.existing)][0]}）。
           <ul className="dv-ul">
-            <li><b>作为新版本</b>：重新交主管审；通过前旧版照常能查。</li>
+            <li><b>作为新版本</b>：{conflict.existing.visibility === 'Owner' || p?.autoApprove ? '换掉现在这份。' : conflict.existing.review === 'Approved' || conflict.existing.olderLive ? '重新交主管审；通过前旧版照常能查。' : '换掉现在这份，重新交主管审。'}</li>
             <li><b>另存一份</b>：名字后面加 (2)，两份都留着。</li>
           </ul>
         </Dialog>
@@ -1288,7 +1306,7 @@ export default function FilesPage() {
               })();
             }}><Icon name="trash" size={15} />删除</button>
           </>}>
-            删除后<b>库里也会下架</b>，你和主管在助手里都查不到了。<br />30 天内能在「最近删除」找回，找回后重新交主管审核。
+            删除后<b>库里也会下架</b>，助手里就查不到了。<br />30 天内能在「最近删除」找回{p?.autoApprove || list.every((f) => f.visibility === 'Owner' || f.review === 'Rejected') ? '' : '，分享着的找回后重新交主管审核'}。
           </Dialog>
         );
       })()}

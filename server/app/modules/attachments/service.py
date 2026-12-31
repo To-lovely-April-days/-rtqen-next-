@@ -100,8 +100,8 @@ def parse_into(a: ChatAttachment, data: bytes) -> None:
 
 
 def upload(db: Session, me: CurrentUser, file_name: str | None, content_type: str | None,
-           content: BinaryIO | bytes, *, project_id: uuid.UUID | None = None) -> ChatAttachment:
-    """上传一个文件并当场读出文字。提交后返回。"""
+           content: BinaryIO | bytes, *, project_id: uuid.UUID | None = None, audit_name: str | None = None) -> ChatAttachment:
+    """上传一个文件并当场读出文字。提交后返回。``audit_name``：操作记录里不写真名时写什么。"""
     name = clean_name(file_name)
     data = content if isinstance(content, (bytes, bytearray)) else content.read(MAX_BYTES + 1)
     check_upload(name, len(data))
@@ -122,7 +122,7 @@ def upload(db: Session, me: CurrentUser, file_name: str | None, content_type: st
     db.add(a)
     db.commit()
     write_audit("chat.attachment.upload", user=me, target_type="chat_attachment", target_id=a.id,
-                detail={"name": name, "size": size})
+                detail={"name": audit_name or name, "size": size})
     return a
 
 
@@ -138,15 +138,14 @@ def delete(db: Session, me: CurrentUser, attachment_id: uuid.UUID) -> None:
         raise ApiError.rule("ATTACH_NOT_FOUND", "附件不存在")
     if a.qa_session_id is not None:
         raise ApiError.rule("ATTACH_BOUND", "已经随对话发出的文件跟着对话保存，不能单独撤回")
-    key, name = a.file_key, a.file_name
+    key = a.file_key
     db.delete(a)
     db.commit()
     try:
         storage().delete(key)
     except OSError:
         pass                                   # 孤儿文件不挡撤回
-    write_audit("chat.attachment.delete", user=me, target_type="chat_attachment", target_id=attachment_id,
-                detail={"fileName": name})
+    write_audit("chat.attachment.delete", user=me, target_type="chat_attachment", target_id=attachment_id)
 
 
 def remove_row(db: Session, a: ChatAttachment) -> None:
@@ -282,7 +281,7 @@ def save_made(db: Session, me: CurrentUser, session_id: uuid.UUID, name: str, da
     db.add(row)
     db.commit()
     write_audit("qa.file.made", user=me, target_type="made_file", target_id=row.id,
-                detail={"kind": kind, "name": file_name, "size": size})
+                detail={"kind": kind, "size": size})          # 不记名字：可能是照没分享的文件起的
     return row
 
 

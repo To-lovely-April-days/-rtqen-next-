@@ -21,7 +21,8 @@ from app.modules.evolve.models import DECIDABLE, PENDING, Improvement, Improveme
 from app.modules.lit_tasks.plan import clip
 from app.modules.memory import guard
 from app.modules.quality.models import AnswerIssue, EvalQuestion, EvalResult, EvalRun, EvalRunStatus, IssueSource
-from app.modules.quality.service import CONFIG_EVAL_USER
+from app.modules.quality import visible
+from app.modules.quality.service import CONFIG_EVAL_USER, earlier_payloads
 
 KEY_AUTO = "evo.auto"             # suggest 只提建议（默认）；alias 别名这种小改动测试没变差就自动上线
 KEY_NIGHTLY = "evo.nightly"       # 每晚自动找改法、试改法、跑一遍测试题：on / off（默认 on）
@@ -142,28 +143,50 @@ def _current(db: Session, i: Improvement, change: plan.Change) -> dict[str, Any]
     return None
 
 
+def _test_view(db: Session, test: Any, private: bool) -> Any:
+    """试改法的结果。用到了没分享的（跑的时候分享着、后来收回也算）的那几题，回答不给。"""
+    if not isinstance(test, dict) or not isinstance(test.get("rows"), list):
+        return test
+    rows = [r for r in test["rows"] if isinstance(r, dict)]
+    gone = visible.private_docs(db, {x for r in rows for x in r.get("docIds") or []})
+    out = []
+    for r in rows:
+        r = dict(r)
+        ids = r.pop("docIds", None) or []
+        if private or any(x in gone for x in ids):
+            r["answer"] = visible.HIDDEN_VALUE
+        out.append(r)
+    return {**test, "rows": out}
+
+
 def item(db: Session, me: CurrentUser, item_id: uuid.UUID, doing: str | None) -> dict[str, Any]:
     i = db.scalar(select(Improvement).where(Improvement.id == item_id, Improvement.company_id == me.company_id))
     if i is None:
         raise ApiError.not_found("NOT_FOUND", "这条改法找不到了")
-    src = db.execute(select(AnswerIssue, QaMessage.question, QaMessage.answer, QaSession.user_id)
+    src = db.execute(select(AnswerIssue, QaMessage, QaSession.user_id)
                      .join(QaMessage, QaMessage.id == AnswerIssue.message_id)
                      .join(QaSession, QaSession.id == QaMessage.session_id)
                      .where(AnswerIssue.id.in_(i.issue_uuids()), AnswerIssue.company_id == me.company_id)
                      .order_by(AnswerIssue.created_at)).all()
-    names = _names(db, [x.reporter_id or asker for x, _, _, asker in src])
+    names = _names(db, [x.reporter_id or asker for x, _, asker in src])
+    # 别人的回答按看的人的权限裁过再给；有看不了的，由它写出来的判断和事实也不给
+    earlier = {m.id: earlier_payloads(db, m) for _, m, _ in src}
+    answers = {m.id: visible.for_viewer(db, me, m.payload, m.answer, earlier[m.id])[1] for _, m, _ in src}
+    private = visible.uses_private(db, [p for _, m, _ in src for p in (m.payload, *earlier[m.id])]) \
+        or any(a == visible.HIDDEN_ANSWER for a in answers.values())
     change = plan.full(i.change)
     code = db.scalar(select(EvalQuestion.code).where(EvalQuestion.id == i.eval_question_id)) if i.eval_question_id else None
     return {
-        "id": str(i.id), "code": i.code, "type": i.type, "title": i.title, "status": i.status, "diagnosis": i.diagnosis,
-        "category": i.category, "expectDoc": i.expect_doc, "expectPoint": i.expect_point, "error": i.error, "auto": i.auto,
+        "id": str(i.id), "code": i.code, "type": i.type, "title": i.title, "status": i.status, "diagnosis": visible.HIDDEN_VALUE if private else i.diagnosis,
+        "category": i.category, "expectDoc": None if private else i.expect_doc,
+        "expectPoint": None if private else i.expect_point, "error": i.error, "auto": i.auto,
         "createdAt": _iso(i.created_at), "testedAt": _iso(i.tested_at), "decidedAt": _iso(i.decided_at),
-        "revertedAt": _iso(i.reverted_at), "evalQuestion": code, "change": change, "evidence": i.evidence, "test": i.test,
+        "revertedAt": _iso(i.reverted_at), "evalQuestion": code, "change": change, "evidence": [] if private else i.evidence, "test": _test_view(db, i.test, private),
         "current": _current(db, i, change),
-        "sources": [{"id": str(x.id), "question": q, "answer": clip(a or "", 300), "comment": x.comment,
+        "sources": [{"id": str(x.id), "question": m.question, "answer": clip(answers[m.id] or "", 300), "comment": x.comment,
                      "createdAt": _iso(x.created_at), "reason": plan.reason_label(x.reason) if x.reason else None,
                      "who": names.get(x.reporter_id or asker, "同事") if x.source == IssueSource.FEEDBACK else "系统发现"}
-                    for x, q, a, asker in src],
+                    for x, m, asker in src],
         "doing": doing,
     }
 

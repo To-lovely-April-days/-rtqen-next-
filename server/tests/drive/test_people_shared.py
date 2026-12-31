@@ -9,11 +9,12 @@ def test_people_for_staff_head_and_admin(org, admin_client, auth_client, make_us
     a, b, c, boss, loner = org["a"], org["b"], org["c"], org["boss"], org["loner"]
     make_user("gone", role="presales", department_id=org["tech"], is_active=False)
     auth_client(role="customer", kind="Customer", username="kehu")
-    put(a, "一.txt")
-    put(a, "二.txt")
-    trashed = put(a, "三.txt")["id"]
+    put(a, "一.txt", visibility="Department")
+    put(a, "二.txt", visibility="Department")
+    put(a, "没分享.txt")                              # 不用审，不算待审
+    trashed = put(a, "三.txt", visibility="Department")["id"]
     a.delete(f"/api/drive/files/{trashed}")
-    put(b, "乙.txt")
+    put(b, "乙.txt", visibility="Company")
 
     # 普通员工：只有自己；交给部门主管审
     p = a.get("/api/drive/people").json()
@@ -59,14 +60,14 @@ def test_departments_tree_with_member_counts(org, make_user):
 
 def test_shared_with_me(org, admin_client):
     a, b, c, boss, loner = org["a"], org["b"], org["c"], org["boss"], org["loner"]
-    owner_only = put(a, "只给主管.txt")["id"]
+    owner_only = put(a, "没分享.txt")["id"]
     dept = put(a, "本部门.txt", visibility="Department")["id"]
     to_sales = put(a, "给销售.txt", visibility="Departments", shareDeptIds=[str(org["sales"])])["id"]
     to_tech = put(a, "给技术.txt", visibility="Departments", shareDeptIds=[str(org["tech"])])["id"]
     company = put(a, "全公司.txt", visibility="Company")["id"]
     pending = put(a, "没审的.txt", visibility="Company")["id"]
     trashed = put(a, "删了的.txt", visibility="Company")["id"]
-    assert approve(admin_client, owner_only, dept, to_sales, to_tech, company, trashed) == 6
+    assert approve(admin_client, dept, to_sales, to_tech, company, trashed) == 5
     a.delete(f"/api/drive/files/{trashed}")
 
     def ids(client, **params):
@@ -77,7 +78,8 @@ def test_shared_with_me(org, admin_client):
     assert ids(b, kind="all") == {dept, to_tech, company}                     # 同部门同事
     assert ids(c) == {to_sales, company}                                      # 华东组在销售中心下面
     assert ids(loner) == {company}
-    assert ids(boss) == {dept, to_sales, to_tech, company}                    # 主管看得到下面的人交的；「只给本人和主管」不算分享
+    assert ids(boss) == {dept, to_sales, to_tech, company}                    # 主管看得到下面的人分享的
+    assert owner_only not in ids(a)
     # 自己分享出去的也在里面；只分享给别的部门的不算「分享到我这儿」
     assert ids(a) == {dept, to_tech, company}
     assert pending not in ids(admin_client) and trashed not in ids(admin_client)

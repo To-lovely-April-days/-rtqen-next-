@@ -123,14 +123,14 @@ def upload_document(
 @doc_router.get("")
 def list_documents(kbId: uuid.UUID | None = Query(default=None), status: str | None = Query(default=None),
                    search: str | None = Query(default=None), review: str | None = Query(default=None),
-                   db: Session = Depends(get_db)):
-    return service.list_documents(db, kbId, status, search, review)
+                   me: CurrentUser = Depends(current_user), db: Session = Depends(get_db)):
+    return service.list_documents(db, me, kbId, status, search, review)
 
 
 @doc_router.get("/stats")
-def upload_stats(db: Session = Depends(get_db)):
+def upload_stats(me: CurrentUser = Depends(current_user), db: Session = Depends(get_db)):
     """上传统计：总共多少资料、每个人传了多少。"""
-    return service.stats(db)
+    return service.stats(db, me)
 
 
 @doc_router.get("/review/count")
@@ -171,8 +171,9 @@ def sync_parse(db: Session = Depends(get_db), kb: KbGateway = Depends(get_kb_gat
 
 
 @doc_router.get("/queue")
-def parse_queue(db: Session = Depends(get_db), kb: KbGateway = Depends(get_kb_gateway)):
-    return service.parse_queue(db, kb)
+def parse_queue(me: CurrentUser = Depends(current_user), db: Session = Depends(get_db),
+                kb: KbGateway = Depends(get_kb_gateway)):
+    return service.parse_queue(db, me, kb)
 
 
 @doc_router.post("/metadata/batch")
@@ -197,8 +198,9 @@ def share_document(doc_id: uuid.UUID, body: ShareBody, me: CurrentUser = Depends
 
 
 @doc_router.get("/{doc_id}")
-def document_detail(doc_id: uuid.UUID, db: Session = Depends(get_db), kb: KbGateway = Depends(get_kb_gateway)):
-    doc = service.get_document(db, doc_id)
+def document_detail(doc_id: uuid.UUID, me: CurrentUser = Depends(current_user), db: Session = Depends(get_db),
+                    kb: KbGateway = Depends(get_kb_gateway)):
+    doc = service.manageable(db, me, doc_id)
     if kbsync.refresh(db, kb, doc):
         db.commit()
     return service.document_detail(db, doc)
@@ -312,7 +314,7 @@ def my_upload(
 ):
     """员工上传：文件 + 放哪些库（不选就是最早建的那个内部库）+ 密级（不给就用默认值）。交部门主管审；主管自己传的直接通过。
 
-    另外可带：visibility + shareDeptIds（谁能查到，上传人自己定、不用审）、replaceId（当自己那份文件的新版本）。
+    另外可带：visibility + shareDeptIds（谁能查到，上传人自己定；选「仅自己」的不用审）、replaceId（当自己那份文件的新版本）。
     """
     incoming = _incoming([*file, *files])
     if replaceId is not None and len(incoming) > 1:
@@ -367,8 +369,9 @@ def publish_withdraw(record_id: uuid.UUID, body: PublishWithdrawBody | None = No
 
 
 @publish_router.get("")
-def publish_list(db: Session = Depends(get_db), kb: KbGateway = Depends(get_kb_gateway)):
-    return publish.list_records(db, kb)
+def publish_list(me: CurrentUser = Depends(current_user), db: Session = Depends(get_db),
+                 kb: KbGateway = Depends(get_kb_gateway)):
+    return publish.list_records(db, me, kb)
 
 
 # ═══ /api/retrieve（按权限查资料）═════════════════════════

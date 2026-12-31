@@ -196,6 +196,8 @@ def make_ppt(ctx: ToolContext, args: dict) -> ToolOutcome:
         "template": {"id": tpl.id, "name": tpl.name, "license": None if design is not None else tpl.license, "source": tpl.source},
         "checks": checks, "draft": saved.draft, "replaces": replaces,
     }
+    if images:
+        card["fromFiles"] = True          # 用了对话附件里的图：后台看别人的回答时不给看
     seen[saved.name.lower()] = {"count": version, "draft": saved.draft}
     text = (f"《{saved.name}》已做好并检查通过：{slides} 页，{how}，用户可以在文件卡上看每一页、下载。"
             "回答里一行一页说每页讲什么，说明哪些数字要员工核对；不要把整份内容再贴一遍。\n" + for_model)

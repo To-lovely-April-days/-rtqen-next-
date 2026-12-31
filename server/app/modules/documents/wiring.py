@@ -30,7 +30,7 @@ DENIED_DATASET = ""   # 不认识或不让看的文件：说它在一个谁都�
 # ── 给组织那块的审批 ──
 
 def _pending(db: Session, me: CurrentUser) -> list[dict[str, Any]]:
-    return service.list_documents(db, review=ReviewStatus.PENDING)
+    return service.list_documents(db, me, review=ReviewStatus.PENDING)
 
 
 def _approve(db: Session, me: CurrentUser, doc_ids: list[uuid.UUID]) -> int:

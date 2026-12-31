@@ -21,7 +21,7 @@ ME, STAFF, MATE, OTHER = (uuid.uuid4() for _ in range(4))
 
 def test_owner_only_is_hidden_from_dept_mates():
     head = DocViewer.of(ME, [STAFF], [STAFF, MATE])   # 我是主管，管着 STAFF；MATE 是同部门同事
-    assert head.can_see("Owner", STAFF)
+    assert not head.can_see("Owner", STAFF)   # 没分享的，主管也看不到
     assert head.can_see("Owner", ME)
     assert not head.can_see("Owner", MATE)
     assert head.can_see("Department", MATE)
@@ -29,7 +29,7 @@ def test_owner_only_is_hidden_from_dept_mates():
     assert head.can_see("Company", OTHER)
 
     staff = DocViewer.of(STAFF, [], [ME, MATE])
-    assert not staff.can_see("Owner", MATE)   # 同事交的「只有本人和主管」看不到
+    assert not staff.can_see("Owner", MATE)   # 同事没分享的看不到
     assert staff.can_see("Department", MATE)
 
 

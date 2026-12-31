@@ -35,8 +35,8 @@ def test_file_review_is_registered_with_org(org, db, me_of, wired, kb):
 def test_tools_search_scope_is_replaced(org, admin_client, db, me_of, wired, kb):
     tools_access = pytest.importorskip("app.tools.access")
     assert wired["tools"] is True
-    a, b = me_of(org["a"].user), me_of(org["b"].user)
-    r = upload_mine(org["a"], text="轴封 泄漏 处理", visibility="Owner", classification="Confidential")
+    a, b = me_of(org["a"].user), me_of(org["c"].user)      # 别的部门的人
+    r = upload_mine(org["a"], text="轴封 泄漏 处理", visibility="Department", classification="Confidential")
     # 知识库里有、我们库里没有记录的文件：谁也不给
     stray_ds = kb.ensure_dataset("别处建的库", "别处建的库")
     stray = kb.add_text(stray_ds, "来路不明.txt", "轴封 泄漏 来路不明")
@@ -55,7 +55,7 @@ def test_tools_search_scope_is_replaced(org, admin_client, db, me_of, wired, kb)
 
     assert tools_access.locate_document(db, a, kb, d.kb_doc_id) == d.kb_dataset_id
     assert tools_access.document_allowed(scope, d.kb_doc_id, tools_access.locate_document(db, a, kb, d.kb_doc_id))
-    # 同部门的 b 看不了「只给本人和主管」的；来路不明的谁都不给
+    # 只分享给本部门的，别的部门看不了；来路不明的谁都不给
     b_scope = tools_access.allowed_scope(db, b)
     assert b_scope[0] == [] and tools_access.check_chunks(hits, b_scope)[0] == []
     assert not tools_access.document_allowed(scope, stray, tools_access.locate_document(db, a, kb, stray))

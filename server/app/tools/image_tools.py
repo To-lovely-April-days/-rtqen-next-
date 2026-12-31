@@ -59,7 +59,7 @@ def _look(ctx: ToolContext, args: dict, ocr: bool) -> ToolOutcome:
     "view_image", label="看图",
     description="看本对话上传的图片（图纸、PID 图、照片、截图），带着问题看，回答图里的具体内容。",
     schema=obj({"file": string("附件文件名"), "question": string("要在图里看什么，如「R-101 出口接的是什么」")}, "file", "question"),
-    config_key="view_image", allowed=lambda me, db: services.vision_on(db), slow=True, private=("question",),
+    config_key="view_image", allowed=lambda me, db: services.vision_on(db), slow=True, private=("file", "question"),
 )
 def view_image(ctx: ToolContext, args: dict) -> ToolOutcome:
     return _look(ctx, args, ocr=False)
@@ -69,7 +69,7 @@ def view_image(ctx: ToolContext, args: dict) -> ToolOutcome:
     "ocr_image", label="识别文字",
     description="把本对话上传的图片或扫描件里的文字逐行读出来（手写询价单、拍照的铭牌、扫描页）。PDF/Word 附件直接返回已解析出的文字。",
     schema=obj({"file": string("附件文件名")}, "file"),
-    config_key="view_image", allowed=lambda me, db: services.vision_on(db), slow=True,
+    config_key="view_image", allowed=lambda me, db: services.vision_on(db), slow=True, private=("file",),
 )
 def ocr_image(ctx: ToolContext, args: dict) -> ToolOutcome:
     return _look(ctx, args, ocr=True)
@@ -100,7 +100,7 @@ def _stem(name: str) -> str:
                   "description": "画幅：square 方图、wide 横图（16:9）、tall 竖图（3:4）。不填：改图跟原图一样，从头画出方图"},
     }, "title", "prompt"),
     allowed=lambda me, db: bool(services.image_gen_url(db)),
-    config_key="make_image", slow=True, private=("prompt",),
+    config_key="make_image", slow=True, private=("prompt", "image"),
 )
 def make_image(ctx: ToolContext, args: dict) -> ToolOutcome:
     prompt = arg_str(args, "prompt") or ""
@@ -169,6 +169,8 @@ def make_image(ctx: ToolContext, args: dict) -> ToolOutcome:
                            summary="没存上", detail=title, failed=True)
 
     card = {"kind": "made_image", "title": title, "basedOn": base_name, "prompt": clip(prompt, 600), "images": pics, "seconds": r.seconds}
+    if base_image:
+        card["fromFiles"] = True          # 在附件上改的：后台看别人的回答时不给看
     files.audit_made(ctx, "qa.image.made", first_id, {"title": title, "count": len(names), "edit": base_name is not None})
     listed = "、".join(f"《{n}》" for n in names)
     based = f"（在《{base_name}》上改的）" if base_name else ""

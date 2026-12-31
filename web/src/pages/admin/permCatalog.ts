@@ -11,7 +11,7 @@ export const PERM_GROUPS: PermGroup[] = [
     { key: 'project.search', label: '查项目台账', desc: '在对话里按客户、设备查做过的项目；金额要「机密」密级才看得到' },
   ] },
   { title: '资料', items: [
-    { key: 'corpus.upload', label: '上传文件', desc: '经部门主管审核后入库' },
+    { key: 'corpus.upload', label: '上传文件', desc: '传到自己的资料夹；分享给别人的要部门主管审核' },
     { key: 'corpus.manage', label: '语料管理', desc: '上传、审核、解析全部资料', admin: true },
     { key: 'kb.manage', label: '知识库管理', desc: '建库、发布到公开库', admin: true },
     { key: 'meta.manage', label: '元数据与词表', desc: '客户名单、设备类型、台账', admin: true },

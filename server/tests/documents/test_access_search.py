@@ -93,27 +93,30 @@ def test_no_qa_permission_means_no_search(auth_client, admin_client, audit_rows)
 
 def test_department_visibility(org, admin_client, audit_rows):
     a, b, c, boss, loner = (org[k] for k in ("a", "b", "c", "boss", "loner"))
-    owner_only = _approved(a, admin_client, text="试验 记录 仅本人", visibility="Owner")
+    owner_only = upload_mine(a, text="试验 记录 仅本人", visibility="Owner")["docId"]      # 没分享的不用审
     dept = _approved(a, admin_client, text="试验 记录 本部门", visibility="Department")
     shared = _approved(a, admin_client, text="试验 记录 给销售", visibility="Departments",
                        shareDeptIds=[str(org["sales"])])
     everyone = _approved(a, admin_client, text="试验 记录 全公司")
 
     assert found_ids(a, "试验 记录") == {owner_only, dept, shared, everyone}
-    assert found_ids(boss, "试验 记录") == {owner_only, dept, shared, everyone}    # 主管看得到下面的人交的
+    assert found_ids(boss, "试验 记录") == {dept, shared, everyone}                # 主管看得到下面的人分享的，没分享的看不到
     assert found_ids(b, "试验 记录") == {dept, everyone}                           # 同部门同事
     assert found_ids(c, "试验 记录") == {shared, everyone}                         # 分享给销售中心，华东组在它下面
     assert found_ids(loner, "试验 记录") == {everyone}
-    # 资料管理员不是主管：查不到别人「只给本人和主管」的（老系统就是这样），但管资料要看，能直接打开
+    # 资料管理员不是主管：查不到只给部门的，但管资料要看，能直接打开；没分享的打不开、列表里也没有
     assert found_ids(admin_client, "试验 记录") == {everyone}
-    assert download_status(admin_client, owner_only) == (200, None)
+    assert download_status(admin_client, dept) == (200, None)
+    assert download_status(admin_client, owner_only) == (422, "DOC_NOT_FOUND")
+    assert owner_only not in {r["id"] for r in admin_client.get("/api/documents").json()}
 
-    assert download_status(b, owner_only) == (403, "FORBIDDEN_DOCUMENT")
+    assert download_status(b, owner_only) == (422, "DOC_NOT_FOUND")
     assert last_deny_reason(audit_rows) == "visibility"
     assert download_status(b, dept) == (200, None)
     assert download_status(b, shared) == (403, "FORBIDDEN_DOCUMENT")
     assert download_status(c, shared) == (200, None)
-    assert download_status(boss, owner_only) == (200, None)
+    assert download_status(boss, owner_only) == (422, "DOC_NOT_FOUND")
+    assert download_status(boss, dept) == (200, None)
     row = next(r for r in admin_client.get("/api/documents").json() if r["id"] == shared)
     assert (row["visibility"], row["shareDeptNames"]) == ("Departments", ["销售中心"])
 
@@ -124,7 +127,7 @@ def test_department_visibility(org, admin_client, audit_rows):
 # ── 审核、下架 ──
 
 def test_unreviewed_file_opens_only_for_uploader_approver_and_manager(org, admin_client, audit_rows):
-    doc = upload_mine(org["a"], visibility="Owner")["docId"]
+    doc = upload_mine(org["a"], visibility="Department")["docId"]
     assert download_status(org["a"], doc) == (200, None)           # 自己传的总能打开
     assert download_status(org["boss"], doc) == (200, None)        # 审批人要看原件才能审
     assert download_status(admin_client, doc) == (200, None)       # 资料管理员
@@ -202,7 +205,7 @@ def test_file_in_two_kbs_is_found_through_either(admin_client, auth_client, kbs)
 
 def test_allowed_scope_for_tools(org, admin_client, db, me_of, kb):
     a = org["a"]
-    owner_only = _approved(a, admin_client, text="密封 结构 仅本人", visibility="Owner")
+    owner_only = upload_mine(a, text="密封 结构 仅本人", visibility="Owner")["docId"]
     everyone = _approved(a, admin_client, text="密封 结构 全公司")
     d_owner, d_all = doc_row(owner_only), doc_row(everyone)
 

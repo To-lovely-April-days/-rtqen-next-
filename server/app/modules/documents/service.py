@@ -264,9 +264,17 @@ def _store(db: Session, me: CurrentUser, storage: FileStorage, inc: Incoming, kb
     return doc
 
 
+PRIVATE_NAME = "（没分享的文件）"
+
+
+def audit_name(doc: Document) -> str:
+    """操作记录里写的文件名：没分享的不写名字，看操作记录的人也不该知道。"""
+    return PRIVATE_NAME if acc.is_private(doc) else doc.title
+
+
 def _audit_upload(me: CurrentUser, doc: Document, kb_name: str) -> None:
     write_audit("doc.upload", user=me, target_type="document", target_id=doc.id,
-                detail={"fileName": doc.file_name, "kb": kb_name, "classification": doc.classification,
+                detail={"fileName": PRIVATE_NAME if acc.is_private(doc) else doc.file_name, "kb": kb_name, "classification": doc.classification,
                         "review": doc.review})
 
 
@@ -341,6 +349,51 @@ def set_share(db: Session, me: CurrentUser, doc: Document, visibility: str,
     doc.visibility = visibility
 
 
+def review_after_scope(db: Session, me: CurrentUser, doc: Document, before: str) -> list[Document]:
+    """改了分享范围以后审核跟着变。返回被这一版换下来的旧版。不提交。
+
+    - 收回成「仅自己」：不用审了，等审的、被驳回的都作废，自己接着用；
+    - 从「仅自己」分享出去：交主管审（自己就是主管的直接通过），审过了别人才看得到；
+    - 本来就分享着、只是换个范围：审过的不用再审。
+    """
+    if before == doc.visibility or DocVisibility.OWNER not in (before, doc.visibility):
+        return []
+    private = doc.visibility == DocVisibility.OWNER
+    if private:
+        # 资料管理员下架的是分享出去的那份：收回来自己照常用，但记着，再分享出去还是下架的
+        doc.withdrawn_before_trash = doc.withdrawn_before_trash or doc.is_withdrawn
+        doc.is_withdrawn = False
+        hide_versions(db, doc)
+    elif doc.withdrawn_before_trash:
+        doc.is_withdrawn, doc.withdrawn_before_trash = True, False
+    doc.review = ReviewStatus.APPROVED if private or acc.is_head(db, me.id) else ReviewStatus.PENDING
+    doc.review_note = None
+    doc.reviewed_by_id = None
+    doc.reviewed_at = None
+    return supersede(db, [doc], utcnow()) if doc.review == ReviewStatus.APPROVED else []
+
+
+def hide_versions(db: Session, doc: Document) -> None:
+    """这份没分享了：它的旧版（分享过的、没审过就被顶掉的）也一起收回，不然别处还看得到名字。不提交。"""
+    family, edge = {doc.id: doc}, [doc]
+    while edge:
+        up = [d.replaces_id for d in edge if d.replaces_id is not None]
+        rows = db.scalars(select(Document).where(
+            # 往后找只找已经被顶掉的、在「最近删除」里的：还在用、还在审的新版本有它自己的分享范围
+            or_(Document.id.in_(up), and_(Document.replaces_id.in_([d.id for d in edge]),
+                                          or_(Document.superseded_at.is_not(None), Document.deleted_at.is_not(None)))),
+            Document.uploaded_by_id == doc.uploaded_by_id)).all()
+        edge = [d for d in rows if d.id not in family]
+        family.update({d.id: d for d in edge})
+    for d in family.values():
+        if d.id != doc.id:
+            if d.deleted_at is not None and d.superseded_at is None and d.visibility != DocVisibility.OWNER:
+                # 找回来时和别的没分享的一样，不用审
+                d.review, d.review_note, d.reviewed_by_id, d.reviewed_at = ReviewStatus.APPROVED, None, None, None
+            d.visibility = DocVisibility.OWNER
+            db.query(DocShare).filter(DocShare.document_id == d.id).delete(synchronize_session=False)
+
+
 def supersede(db: Session, approved: Iterable[Document], now: datetime) -> list[Document]:
     """新版本通过了（或主管自己传、直接通过）：旧版下架、不再显示，留着做记录。返回被换下来的那些。不提交。
 
@@ -362,7 +415,7 @@ def supersede(db: Session, approved: Iterable[Document], now: datetime) -> list[
     return out
 
 
-def _live_ancestor(db: Session, doc: Document) -> Document | None:
+def live_ancestor(db: Session, doc: Document) -> Document | None:
     """往前找：这份是谁的新版本，一直找到还在用的那一版（已通过、没删、没被换下来）。没有就 None。"""
     seen = {doc.id}
     cur = doc
@@ -382,7 +435,8 @@ def upload_mine(db: Session, me: CurrentUser, kb: KbGateway, storage: FileStorag
                 share_dept_ids: Iterable[uuid.UUID] | None = None, replace_id: uuid.UUID | None = None,
                 in_drive: bool = False, folder_id: uuid.UUID | None = None,
                 file_name: str | None = None) -> Document:
-    """员工上传：只能放进本公司的内部库；交给部门主管审，主管自己传的直接通过并送去读。
+    """员工上传：只能放进本公司的内部库；分享出去的交给部门主管审，主管自己传的直接通过并送去读。
+    没分享的（「仅自己」，资料夹里新文件默认就是）不用审，马上送去读，只有自己能查。
 
     ``replace_id``：当这份（自己的）文件的新版本——沿用原来的名字、分享范围；新版本通过时旧版才下架。
     换掉的那版自己还没通过的（待审核、被驳回），当场作废，新版本接在更早那份还在用的后面。
@@ -402,6 +456,7 @@ def upload_mine(db: Session, me: CurrentUser, kb: KbGateway, storage: FileStorag
         raise ApiError.rule("KB_NOT_ALLOWED", "只能放进本公司的内部资料库")
 
     old: Document | None = None
+    usable = False
     name = file_name or clean_name(os.path.basename((inc.filename or "").replace("\\", "/")))
     if replace_id is not None:
         old = _my_live(db, me, replace_id)
@@ -415,8 +470,11 @@ def upload_mine(db: Session, me: CurrentUser, kb: KbGateway, storage: FileStorag
             raise ApiError.rule("CLASSIFICATION_NOT_ALLOWED", "只能选你自己能看的密级")
         cls = Classification.INTERNAL
 
-    # 部门主管自己上传的直接通过，不用再审
-    auto = acc.is_head(db, me.id)
+    # 谁能查到：这次选的；没选的话新版本沿用旧版，新文件资料夹里的只有自己、直接进资料库的全公司
+    vis = visibility or (old.visibility if old is not None else
+                         (DocVisibility.OWNER if in_drive else DocVisibility.COMPANY))
+    # 没分享的不用审；分享的，部门主管自己上传的直接通过
+    auto = vis == DocVisibility.OWNER or acc.is_head(db, me.id)
     kb_row = by_id[picked[0]]
     kb_name = kb_row.name
     doc = _store(db, me, storage, inc, kb_row, picked[1:], cls, title,
@@ -425,23 +483,28 @@ def upload_mine(db: Session, me: CurrentUser, kb: KbGateway, storage: FileStorag
     try:
         doc.in_drive = in_drive
         doc.folder_id = folder_id
-        # 谁能查到：这次选的；没选的话新版本沿用旧版，新文件按老规矩（资料夹里的只有本人和主管）
         shares = list(share_dept_ids or [])
         if visibility is None and old is not None and old.visibility == DocVisibility.DEPARTMENTS:
             shares = share_ids_of(db, old.id)
-        vis = visibility or (old.visibility if old is not None else
-                             (DocVisibility.OWNER if in_drive else DocVisibility.COMPANY))
         set_share(db, me, doc, vis, shares)
         doc.version = (old.version if old is not None else 0) + 1
         doc.replaces_id = old.id if old is not None else None
         if old is not None and old.review != ReviewStatus.APPROVED:
             # 换掉的那版自己还没通过（待审核或被驳回）：它到此为止，不用再审；
             # 新版本接在它前面还在用的那一版后面，通过时才能把那一版换下来。
-            base = _live_ancestor(db, old)
+            base = live_ancestor(db, old)
+            # 旧的那份自己已经能查了（先放着用、后来才分享的）：新的也马上送去读，自己不断档
+            usable = in_drive and old.parse_status != ParseStatus.NOT_PARSED
             old.superseded_at = utcnow()
             old.is_withdrawn = True
             if base is not None:
                 doc.replaces_id = base.id
+        if old is not None and vis == DocVisibility.OWNER:
+            db.flush()
+            hide_versions(db, old)
+            old.visibility = DocVisibility.OWNER
+            old.scope_changed_at = utcnow()
+            db.query(DocShare).filter(DocShare.document_id == old.id).delete(synchronize_session=False)
         replaced = supersede(db, [doc], utcnow()) if auto else []
         db.commit()
     except Exception:
@@ -449,7 +512,7 @@ def upload_mine(db: Session, me: CurrentUser, kb: KbGateway, storage: FileStorag
         storage.delete(file_key)
         raise
     _audit_upload(me, doc, kb_name)
-    if auto:
+    if auto or usable:
         _push_safely(db, kb, storage, doc, me.id)
         for o in replaced:
             kbsync.apply_enabled(kb, o)
@@ -512,11 +575,13 @@ def _review_hints(db: Session, docs: Sequence[Document]) -> dict[uuid.UUID, str]
     dup_shas: set[str] = set()
     dup_titles: set[str] = set()
     for part in _chunks(shas):
-        for doc_id, sha in db.execute(select(Document.id, Document.sha256).where(Document.sha256.in_(part))).all():
+        for doc_id, sha in db.execute(select(Document.id, Document.sha256).where(
+                Document.sha256.in_(part), Document.visibility != DocVisibility.OWNER)).all():
             if doc_id not in ids:
                 dup_shas.add(sha)
     for part in _chunks(titles):
-        for doc_id, title in db.execute(select(Document.id, Document.title).where(Document.title.in_(part))).all():
+        for doc_id, title in db.execute(select(Document.id, Document.title).where(
+                Document.title.in_(part), Document.visibility != DocVisibility.OWNER)).all():
             if doc_id not in ids:
                 dup_titles.add(title)
     out: dict[uuid.UUID, str] = {}
@@ -560,10 +625,12 @@ def doc_rows(db: Session, docs: Sequence[Document]) -> list[dict[str, Any]]:
     return rows
 
 
-def list_documents(db: Session, kb_id: uuid.UUID | None = None, status: str | None = None,
+def list_documents(db: Session, me: CurrentUser, kb_id: uuid.UUID | None = None, status: str | None = None,
                    search: str | None = None, review: str | None = None) -> list[dict[str, Any]]:
     # 删掉的、被新版本换下来的不列：和上传统计同一个口径
-    q = select(Document).where(Document.deleted_at.is_(None), Document.superseded_at.is_(None))
+    # 别人没分享的也不列
+    q = select(Document).where(Document.deleted_at.is_(None), Document.superseded_at.is_(None),
+                               acc.not_private_to_others(me.id))
     if kb_id is not None:
         attached = select(DocumentKb.document_id).where(DocumentKb.kb_id == kb_id)
         q = q.where(or_(Document.kb_id == kb_id, Document.id.in_(attached)))
@@ -587,6 +654,14 @@ def list_documents(db: Session, kb_id: uuid.UUID | None = None, status: str | No
 def get_document(db: Session, doc_id: uuid.UUID) -> Document:
     doc = db.get(Document, doc_id)
     if doc is None:
+        raise ApiError.rule("DOC_NOT_FOUND", "文档不存在")
+    return doc
+
+
+def manageable(db: Session, me: CurrentUser, doc_id: uuid.UUID) -> Document:
+    """资料管理员按编号管一份文件：别人没分享的按「不存在」处理，不透露有这份。"""
+    doc = get_document(db, doc_id)
+    if acc.private_to_others(doc, me.id):
         raise ApiError.rule("DOC_NOT_FOUND", "文档不存在")
     return doc
 
@@ -667,7 +742,8 @@ def queue_parse(db: Session, me: CurrentUser, kb: KbGateway, storage: FileStorag
     max_batch = runtime_config.get_int(db, ConfigKeys.UPLOAD_MAX_BATCH, 50)
     if len(doc_ids) > max_batch:
         raise ApiError.rule("BATCH_TOO_LARGE", f"一次最多提交 {max_batch} 份")
-    docs = list(db.scalars(select(Document).where(Document.id.in_(list(doc_ids)))).all())
+    docs = list(db.scalars(select(Document).where(Document.id.in_(list(doc_ids)),
+                                                      acc.not_private_to_others(me.id))).all())
     for d in docs:
         ensure_kb_writable(d.kb)
     for d in docs:
@@ -689,7 +765,7 @@ def queue_parse(db: Session, me: CurrentUser, kb: KbGateway, storage: FileStorag
 
 def reparse(db: Session, me: CurrentUser, kb: KbGateway, storage: FileStorage, doc_id: uuid.UUID,
             new_strategy: str | None) -> None:
-    doc = get_document(db, doc_id)
+    doc = manageable(db, me, doc_id)
     if doc.is_virtual:
         raise ApiError.rule("VIRTUAL_DOC_MANAGED", "该文档由业务模块自动维护（故障案例等），请在对应模块中修改内容")
     ensure_kb_writable(doc.kb)
@@ -742,7 +818,7 @@ def refresh_progress(db: Session, kb: KbGateway, docs: Sequence[Document]) -> No
         log.exception("对知识库进度时出错")
 
 
-def parse_queue(db: Session, kb: KbGateway) -> list[dict[str, Any]]:
+def parse_queue(db: Session, me: CurrentUser, kb: KbGateway) -> list[dict[str, Any]]:
     """最近 200 条送读记录：状态、试了几次、没成功是为什么。
 
     打开时只把正在读的那几份的进度问一下；重试「等待」的是后台的事（或点「同步」手动催）。
@@ -751,6 +827,7 @@ def parse_queue(db: Session, kb: KbGateway) -> list[dict[str, Any]]:
         Document.parse_status.in_(ParseStatus.BUSY), Document.kb_doc_id.is_not(None))
         .order_by(Document.uploaded_at.desc()).limit(50)).all())
     rows = db.execute(select(ParseJob, Document.title).join(Document, Document.id == ParseJob.doc_id)
+                      .where(acc.not_private_to_others(me.id))
                       .order_by(ParseJob.queued_at.desc()).limit(200)).all()
     return [{"id": j.id, "docId": j.doc_id, "docTitle": title, "kind": j.kind, "status": j.status,
              "attempts": j.attempts, "lastError": j.last_error, "queuedAt": j.queued_at,
@@ -762,7 +839,7 @@ def parse_queue(db: Session, kb: KbGateway) -> list[dict[str, Any]]:
 def delete_document(db: Session, me: CurrentUser, kb: KbGateway, storage: FileStorage, doc_id: uuid.UUID,
                     audit: bool = True) -> Document:
     """彻底删：记录、原件、知识库里那份一起删，不能恢复。"""
-    doc = get_document(db, doc_id)
+    doc = manageable(db, me, doc_id)
     kb_row = doc.kb
     if kb_row.tier == KbTier.SHARED and not is_headquarters():
         raise ApiError.rule("SHARED_KB_READONLY", "共享库内容由总部下发，本地不能直接删除——由总部撤回后随同步移除（FR-2.2）")
@@ -773,12 +850,14 @@ def delete_document(db: Session, me: CurrentUser, kb: KbGateway, storage: FileSt
         if doc.parse_status in (ParseStatus.PARSING, ParseStatus.REPARSING):
             db.commit()
             raise ApiError.rule("DOC_PARSING", "该文档正在解析中，等本轮结束或失败后再删除")
-    title, kb_name, file_key = doc.title, kb_row.name, doc.file_key
+    title, kb_name, file_key = audit_name(doc), kb_row.name, doc.file_key
     dataset_id, kb_doc_id = doc.kb_dataset_id, doc.kb_doc_id
     for model, col in ((DocMetadata, DocMetadata.document_id), (DocumentKb, DocumentKb.document_id),
                        (DocShare, DocShare.document_id), (ParseJob, ParseJob.doc_id)):
         db.execute(delete(model).where(col == doc_id))
     db.delete(doc)
+    if doc.scope_changed_at is not None:
+        acc.bump_scope_mark(db)
     db.commit()
     try:
         storage.delete(file_key)
@@ -793,7 +872,7 @@ def delete_document(db: Session, me: CurrentUser, kb: KbGateway, storage: FileSt
 
 def set_withdrawn(db: Session, me: CurrentUser, kb: KbGateway, doc_id: uuid.UUID, withdrawn: bool) -> None:
     """资料管理员把一份文件下架（不删）或重新上架。下架后谁也查不到、打不开。"""
-    doc = get_document(db, doc_id)
+    doc = manageable(db, me, doc_id)
     ensure_kb_writable(doc.kb)
     if doc.is_virtual:
         raise ApiError.rule("VIRTUAL_DOC_MANAGED", "该文档由业务模块自动维护（故障案例等），请在对应模块中处理")
@@ -810,7 +889,7 @@ def set_withdrawn(db: Session, me: CurrentUser, kb: KbGateway, doc_id: uuid.UUID
     kbsync.apply_enabled(kb, doc)
     db.commit()
     write_audit("doc.withdraw_admin" if withdrawn else "doc.unwithdraw_admin", user=me,
-                target_type="document", target_id=doc_id, detail={"title": doc.title})
+                target_type="document", target_id=doc_id, detail={"title": audit_name(doc)})
 
 
 def share_departments(db: Session, me: CurrentUser) -> list[dict[str, Any]]:
@@ -830,7 +909,7 @@ def set_library_share(db: Session, me: CurrentUser, doc_id: uuid.UUID, visibilit
 
     资料夹里的归上传的人自己定（app/modules/drive）；公开库的本来就对外，限不了部门。
     """
-    doc = get_document(db, doc_id)
+    doc = manageable(db, me, doc_id)
     if doc.deleted_at is not None or doc.superseded_at is not None:
         raise ApiError.rule("DOC_NOT_FOUND", "文件不存在，可能已经删了")
     ensure_kb_writable(doc.kb)
@@ -851,15 +930,15 @@ def set_library_share(db: Session, me: CurrentUser, doc_id: uuid.UUID, visibilit
 
 # ═══ 上传统计 ═════════════════════════════════════════════
 
-def stats(db: Session) -> dict[str, Any]:
-    """总共多少资料、每个人传了多少。删掉的、被新版本换下来的不算，和文档列表一致。"""
+def stats(db: Session, me: CurrentUser) -> dict[str, Any]:
+    """总共多少资料、每个人传了多少。删掉的、被新版本换下来的、别人没分享的不算，和文档列表一致。"""
     since = utcnow() - timedelta(days=30)
     raw = db.execute(
         select(Document.uploaded_by_id, Document.review, Document.parse_status,
                func.count(Document.id), func.coalesce(func.sum(Document.file_size), 0),
                func.sum(case((Document.uploaded_at >= since, 1), else_=0)),
                func.max(Document.uploaded_at, type_=UtcDateTime))
-        .where(Document.deleted_at.is_(None), Document.superseded_at.is_(None))
+        .where(Document.deleted_at.is_(None), Document.superseded_at.is_(None), acc.not_private_to_others(me.id))
         .group_by(Document.uploaded_by_id, Document.review, Document.parse_status)).all()
     groups = [upload_stats.UploadGroup(r[0], r[1], r[2], int(r[3]), int(r[4] or 0), int(r[5] or 0), r[6]) for r in raw]
     ids = list({g.user_id for g in groups})
@@ -898,7 +977,8 @@ def batch_update_metadata(db: Session, me: CurrentUser, where: MetaBatchFilter, 
     if "project_no" in new and db.get(Project, new["project_no"]) is None:
         raise ApiError.rule("META_PROJECT_NOT_FOUND", f"项目编号 {new['project_no']} 不在台账中")
 
-    q = select(DocMetadata).join(Document, Document.id == DocMetadata.document_id)
+    q = select(DocMetadata).join(Document, Document.id == DocMetadata.document_id).where(
+        acc.not_private_to_others(me.id))
     # 共享库的由总部下发，本地批改不碰
     if not is_headquarters():
         q = q.join(KnowledgeBase, KnowledgeBase.id == Document.kb_id).where(KnowledgeBase.tier != KbTier.SHARED)
@@ -926,6 +1006,8 @@ def ensure_doc_access(db: Session, me: CurrentUser, doc_id: uuid.UUID, action: s
     deny = acc.Access(db, me).read_deny_reason(doc)
     if deny is not None:
         write_audit(action, "Denied", user=me, target_type="document", target_id=doc_id, detail={"reason": deny})
+        if acc.private_to_others(doc, me.id):
+            raise ApiError.rule("DOC_NOT_FOUND", "文档不存在")      # 没分享的：有没有这份也不说
         raise ApiError.forbidden("FORBIDDEN_DOCUMENT", acc.MSG_FORBIDDEN_DOCUMENT)
     return doc
 

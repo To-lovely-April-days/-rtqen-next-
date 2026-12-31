@@ -232,10 +232,12 @@ def get_skill(skill_id: uuid.UUID, me: CurrentUser = Depends(_manage), db: Sessi
         except ValueError:
             continue
     if ref_ids:
+        from app.modules.documents.access import not_private_to_others
         from app.modules.documents.models import Document
 
         docs = [{"id": str(i), "title": t} for i, t in
-                db.execute(select(Document.id, Document.title).where(Document.id.in_(ref_ids))).all()]
+                db.execute(select(Document.id, Document.title).where(
+                    Document.id.in_(ref_ids), not_private_to_others(me.id))).all()]
     used = service.usage(db, me.company_id, only=skill_id)
     return {**_row(s, used), "body": s.body, "license": s.license,
             "reviewedAt": s.reviewed_at.isoformat() if s.reviewed_at else None,

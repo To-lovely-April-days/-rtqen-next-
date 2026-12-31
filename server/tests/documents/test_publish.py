@@ -130,7 +130,7 @@ def test_publisher_must_be_able_to_read_the_source(admin_client, auth_client, kb
     assert audit_rows("publish.draft")[-1].result == "Denied"
     # 只给本人看的，也一样
     _set(src, visibility="Owner", classification="Public")
-    assert publisher.post("/api/publish", json={"docId": src}).status_code == 403
+    assert publisher.post("/api/publish", json={"docId": src}).json()["code"] == "DOC_NOT_FOUND"
     assert admin_client.get("/api/publish").json() == []
     _set(src, visibility="Company")
     assert publisher.post("/api/publish", json={"docId": src}).status_code == 200
@@ -158,3 +158,23 @@ def test_only_approved_current_sources_can_be_published(admin_client, kbs):
     _set(src, classification="Confidential")
     assert code() == "CONFIDENTIAL_NEEDS_CONFIRM" and admin_client.get("/api/publish").json() == []
     assert code(confirmConfidential=True) is None and len(admin_client.get("/api/publish").json()) == 1
+
+
+def test_source_taken_back_after_the_draft(admin_client, auth_client, kbs):
+    """做了草稿以后源文件收回、下架、删了：不能再确认；列表里不露它现在的名字。"""
+    from app.core.db import utcnow
+
+    src = upload_admin(admin_client, kbs["Private"], name="手册.txt")["docId"]
+    admin_client.post("/api/documents/parse", json={"docIds": [src]})
+    rec = admin_client.post("/api/publish", json={"docId": src}).json()["recordId"]
+    other = auth_client(permissions=["kb.manage"])
+    for state, back in (({"visibility": "Owner"}, {"visibility": "Company"}), ({"is_withdrawn": True}, {"is_withdrawn": False}),
+                        ({"deleted_at": utcnow()}, {"deleted_at": None}), ({"review": "Pending"}, {"review": "Approved"})):
+        _set(src, **state)
+        assert admin_client.post(f"/api/publish/{rec}/confirm").json()["code"] == "SOURCE_NOT_ACTIVE", state
+        if "visibility" in state:
+            _set(src, title="改了的私密名字")
+            (row,) = other.get("/api/publish").json()
+            assert row["sourceDocId"] is None and row["sourceTitle"] == "（源文档已删除或不再分享）"
+        _set(src, **back)
+    assert admin_client.post(f"/api/publish/{rec}/confirm").status_code == 204

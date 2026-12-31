@@ -263,3 +263,62 @@ def test_only_some_tables(dbs):
     report = m.migrate(old, new, apply=True, only=["company", "role"])
     assert [t.name for t in report.tables] == ["company", "role"]
     assert count(new, "company") == 1 and count(new, "role") == 2 and count(new, "app_user") == 0
+
+
+def test_unshared_files_come_over_private(dbs):
+    """没分享的：直接算通过；还在用的旧版一起收回、下架；操作记录里的文件名抹掉，别的记录不动。"""
+    import json as js
+
+    old, new, *_ = dbs
+    eng = create_engine(old)
+    t = m._target_tables()
+    with eng.begin() as c:
+        c.execute(text("UPDATE document SET visibility = 'Owner', replaces_id = :o WHERE id = :i"),
+                  {"o": IDS["d_parsed"].hex, "i": IDS["d_pending"].hex})
+        for n, (target, detail) in enumerate((
+                (IDS["d_pending"], {"FileName": "以前叫这个.pdf", "CustomerName": "某客户", "Size": 3}),
+                (IDS["d_parsed"], {"Title": "d_parsed"}), (IDS["d_stored"], {"Title": "d_stored"}),
+                (None, {"count": 2, "titles": ["以前叫这个", "d_stored"]}))):
+            c.execute(t["audit_log"].insert(), [{"id": 500 + n, "at": NOW, "username": "zhang", "action": "doc.upload",
+                                                 "target_id": str(target) if target else None, "detail": detail, "result": "Success"}])
+    eng.dispose()
+    m.migrate(old, new, apply=True)
+    docs = {d["id"]: d for d in rows(new, "document")}
+    assert (docs[IDS["d_pending"]]["review"], docs[IDS["d_pending"]]["superseded_at"]) == ("Approved", None)
+    before = docs[IDS["d_parsed"]]
+    assert before["visibility"] == "Owner" and before["is_withdrawn"] and before["superseded_at"] is not None
+    assert rows(new, "doc_share") == [] and docs[IDS["d_stored"]]["visibility"] == "Company"
+    logs = {r["id"]: r["detail"] if isinstance(r["detail"], dict) else js.loads(r["detail"]) for r in rows(new, "audit_log")}
+    assert logs[500] == {"FileName": m.PRIVATE_NAME, "Size": 3} and logs[501] == {"Title": m.PRIVATE_NAME}
+    assert logs[502] == {"Title": "d_stored"} and logs[503]["titles"] == [m.PRIVATE_NAME, "d_stored"]
+
+
+def test_audit_log_copied_on_its_own_is_masked_too(dbs):
+    import json as js
+
+    old, new, *_ = dbs
+    eng = create_engine(old)
+    with eng.begin() as c:
+        c.execute(text("UPDATE document SET visibility = 'Owner' WHERE id = :i"), {"i": IDS["d_pending"].hex})
+        c.execute(m._target_tables()["audit_log"].insert(), [
+            {"id": 500, "at": NOW, "username": "zhang", "action": "doc.upload", "target_id": str(IDS["d_pending"]),
+             "detail": {"FileName": "d_pending.pdf"}, "result": "Success"},
+            {"id": 501, "at": NOW, "username": "zhang", "action": "publish.draft", "target_id": "x", "detail": {"source": "d_pending"}, "result": "Success"}])
+    eng.dispose()
+    m.migrate(old, new, apply=True, only=[t for t in m.TABLES if t != "audit_log"])
+    m.migrate(old, new, apply=True, merge=True, only=["audit_log"])
+    logs = {r["id"]: r["detail"] if isinstance(r["detail"], dict) else js.loads(r["detail"]) for r in rows(new, "audit_log")}
+    assert logs[500] == {"FileName": m.PRIVATE_NAME} and logs[501] == {"source": m.PRIVATE_NAME}
+
+
+def test_second_run_does_not_bring_back_removed_shares(dbs):
+    old, new, *_ = dbs
+    m.migrate(old, new, apply=True)
+    eng = create_engine(new)
+    with eng.begin() as c:
+        c.execute(text("DELETE FROM doc_share"))
+    eng.dispose()
+    m.migrate(old, new, apply=True, merge=True)
+    assert rows(new, "doc_share") == []
+    m.migrate(old, new, apply=True, merge=True, only=["doc_share"])      # 单独点名搬这张表的，照搬
+    assert len(rows(new, "doc_share")) == 1

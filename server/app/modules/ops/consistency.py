@@ -30,7 +30,7 @@ from sqlalchemy.orm import Session
 from app.core import db as core_db
 from app.core.kb_gateway import KbGateway
 from app.modules.documents import formats, kbsync
-from app.modules.documents.enums import JobKind, ParseStatus, ReviewStatus
+from app.modules.documents.enums import DocVisibility, JobKind, ParseStatus, ReviewStatus
 from app.modules.documents.models import Document
 from app.modules.documents.storage import FileStorage
 
@@ -57,6 +57,7 @@ class Mismatch:
     kb_name: str
     reason: str
     detail: str = ""
+    private: bool = False            # 没分享的：只算份数，不列出来，管理员也不该知道是谁的哪一份
 
     def view(self) -> dict[str, Any]:
         return {"id": self.doc_id, "title": self.title, "fileName": self.file_name, "kbName": self.kb_name,
@@ -131,7 +132,9 @@ def check(db: Session, kb: KbGateway | None, *, deep: bool, limit: int = DEEP_LI
         kb_name = doc.kb.name if doc.kb is not None else ""
 
         def add(reason: str, detail: str = "") -> None:
-            report.items.append(Mismatch(doc.id, doc.title, doc.file_name, kb_name, reason, detail))  # noqa: B023
+            private = doc.visibility == DocVisibility.OWNER  # noqa: B023 没分享的不露名字，管理员也一样
+            title, file_name = ("（没分享的文件）", "") if private else (doc.title, doc.file_name)  # noqa: B023
+            report.items.append(Mismatch(doc.id, title, file_name, kb_name, reason, detail, private))  # noqa: B023
 
         local = _local_problem(doc)
         if local is not None and (local[0] != "switch" or not deep):
@@ -194,7 +197,8 @@ def view(report: Report, kb_label: str) -> dict[str, Any]:
     return {
         "currentModel": kb_label, "totalChunks": report.checked, "inconsistent": len(report.items),
         "unit": "documents", "deep": report.deep, "reachable": report.reachable, "truncated": report.truncated,
-        "checkedAt": report.at, "items": [m.view() for m in report.items[:SHOWN]],
+        "checkedAt": report.at, "private": sum(m.private for m in report.items),
+        "items": [m.view() for m in report.items if not m.private][:SHOWN],
     }
 
 

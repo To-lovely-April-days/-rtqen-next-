@@ -183,7 +183,7 @@ export default function CorpusPage() {
   const mine = (r: DocRow) => r.uploadedById === profile?.id;
   const trashDocs = async (picked: DocRow[]) => {
     const name = picked.length === 1 ? `「${picked[0].fileName}」` : `这 ${picked.length} 份文件`;
-    if (!window.confirm(`删除${name}？\n删除后库里也会下架，助手里都查不到了。30 天内能在「资料夹」的「最近删除」找回，要审核的找回后重新交主管审。`)) return;
+    if (!window.confirm(`删除${name}？\n删除后库里也会下架，助手里都查不到了。30 天内能在「资料夹」的「最近删除」找回，分享给别人的找回后重新交主管审。`)) return;
     setActError(null);
     const errs: string[] = [];
     for (const r of picked) {

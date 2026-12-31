@@ -1318,7 +1318,7 @@ func (x *exec) upload(a Action) error {
 	if a.Kind == UploadVer {
 		what = fmt.Sprintf("上传了新版本（第 %d 版）", rf.Version)
 	}
-	if !x.e.me.AutoApprove {
+	if rf.Pending {
 		what += "，等主管审核"
 	}
 	x.log(rel, what)

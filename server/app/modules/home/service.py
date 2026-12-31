@@ -107,7 +107,7 @@ def _docs_visible_to_company(me: CurrentUser):
 
 def docs_today(db: Session, me: CurrentUser) -> int:
     """对话首页右上角「资料库今天新增 N 份」：今天（北京时间）入库的资料（审核通过的），缓存 10 分钟。"""
-    from app.modules.documents.enums import ReviewStatus
+    from app.modules.documents.enums import DocVisibility, ReviewStatus
     from app.modules.documents.models import Document, KnowledgeBase
 
     now = cn_now()
@@ -118,6 +118,7 @@ def docs_today(db: Session, me: CurrentUser) -> int:
     since = now.replace(hour=0, minute=0, second=0, microsecond=0).astimezone(timezone.utc)
     n = int(db.scalar(select(func.count()).select_from(Document).join(KnowledgeBase, KnowledgeBase.id == Document.kb_id)
                       .where(Document.uploaded_at >= since, Document.review == ReviewStatus.APPROVED,
+                             Document.visibility != DocVisibility.OWNER,     # 各人没分享的不算进公司资料库
                              _docs_visible_to_company(me))) or 0)
     cache.set(key, n, 600)
     return n
@@ -218,12 +219,14 @@ def today_inputs(me: CurrentUser, refresh: bool) -> dict[str, Any]:
     """打开首页时在库里要查的东西（一次查完；后台让模型写的时候没有请求里的数据库会话）。"""
     now = cn_now()
     day = now.strftime("%Y%m%d")
+    from app.modules.documents.access import scope_mark
+
     with session_scope() as db:
         row = db.execute(select(AppUser.display_name, AppUser.department, AppUser.memory_off, Role.name)
                          .outerjoin(Role, Role.id == AppUser.role_id).where(AppUser.id == me.id)).first()
         memory_off = (not _on(runtime_config.get_str(db, CONFIG_MEMORY, "on"))) or bool(row and row[2])
         # 记忆的开关变了，首页那份（按记忆推荐的）也换一份
-        key = f"home:{me.id}:{day}:{'m0' if memory_off else 'm1'}"
+        key = f"home:{me.id}:{day}:{'m0' if memory_off else 'm1'}:{scope_mark(db)}"
         rkey = f"home-refresh:{me.id}:{day}"
         used = cache.get(rkey) or 0
         if refresh and used < MAX_REFRESH:

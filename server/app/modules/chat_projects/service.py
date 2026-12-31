@@ -169,10 +169,10 @@ def archive(db: Session, me: CurrentUser, project_id: uuid.UUID) -> None:
 
 
 def add_file(db: Session, me: CurrentUser, project_id: uuid.UUID, file_name: str | None, content_type: str | None,
-             data: Any) -> ChatAttachment:
+             data: Any, audit_name: str | None = None) -> ChatAttachment:
     """传项目资料：和对话附件一样读出文字，只在这个项目里用（不进公司知识库、不用审核）。"""
     p = require(db, me, project_id)
-    a = attachments.upload(db, me, file_name, content_type, data, project_id=project_id)
+    a = attachments.upload(db, me, file_name, content_type, data, project_id=project_id, audit_name=audit_name)
     p.updated_at = utcnow()
     db.commit()
     return a
@@ -213,16 +213,18 @@ def rename_file(db: Session, me: CurrentUser, project_id: uuid.UUID, file_id: uu
 def copy_from_drive(db: Session, me: CurrentUser, project_id: uuid.UUID, doc_id: uuid.UUID) -> ChatAttachment:
     """资料夹里的文件复制一份进项目。按下载原件同一套权限查：看不到的拿不到。"""
     from app.modules.documents import service as documents
+    from app.modules.documents.access import is_private
     from app.modules.documents.storage import get_storage
 
     require(db, me, project_id)
     doc, path = documents.open_for_download(db, me, get_storage(), doc_id)
     name, content_type = doc.file_name, doc.content_type
+    audit_name = documents.PRIVATE_NAME if is_private(doc) else None
     with open(path, "rb") as f:
         data = f.read(MAX_COPY_BYTES + 1)
     if len(data) > MAX_COPY_BYTES:
         raise ApiError.rule("TOO_BIG", f"「{name}」超过 25 MB，放不进项目")
-    return add_file(db, me, project_id, name, content_type, data)
+    return add_file(db, me, project_id, name, content_type, data, audit_name)
 
 
 def copy_from_made(db: Session, me: CurrentUser, project_id: uuid.UUID, made_id: uuid.UUID) -> ChatAttachment:

@@ -166,7 +166,7 @@ export default function OrgTreeTab() {
                 <span className="dash-muted" style={{ fontSize: 12 }}>部门主管</span>
                 <b style={{ fontSize: 16, fontWeight: 600 }}>{cur.headName ?? '还没指定'}</b>
                 <span style={{ fontSize: 12.5, color: '#5a5a5a' }}>
-                  {cur.headUserId ? '审批本部门（含下级部门）同事上传的文件和新增客户申请；主管自己上传的直接通过' : '没指定主管时，本部门的事项交给上级部门的主管；一路都没有就交系统管理员'}
+                  {cur.headUserId ? '审批本部门（含下级部门）同事要分享的文件和新增客户申请；主管自己上传的直接通过' : '没指定主管时，本部门的事项交给上级部门的主管；一路都没有就交系统管理员'}
                 </span>
               </div>
               <select className="inp" style={{ height: 34, width: 200 }} value={cur.headUserId ?? ''} aria-label="更换主管"

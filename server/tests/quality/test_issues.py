@@ -260,3 +260,68 @@ def test_follow_up_answer_is_cut_when_an_earlier_one_was(auth_client, make_user)
     _, sess = _issue(li, _payload(PRICE))
     iid, _ = _issue(li, {"kind": "assistant", "steps": [], "artifacts": []}, answer=f"还是 {SECRET} 元", session=sess)
     assert SECRET not in manager.get(f"/api/quality/issues/{iid}").text
+
+
+def test_unshared_files_and_attachments_never_reach_the_admin(auth_client, make_user, admin_client):
+    li = make_user("li", permissions=["qa.internal"])
+    boss = auth_client(permissions=["corpus.manage"])
+    private = {"n": 1, "kind": "doc", "title": SECRET, "text": SECRET, "classification": "Internal",
+               "docId": _doc(li, visibility="Owner", review="Approved")}
+    attached = {"n": 1, "kind": "attachment", "title": f"{SECRET}.docx", "text": SECRET, "classification": "Internal"}
+    cases = [_payload(private), _payload(attached), _payload(WEB, tool="read_attachments"), _payload(WEB, tool="translate_file")]
+    for payload in cases:
+        iid, _ = _issue(li, payload, answer=SECRET)
+        for who in (boss, admin_client):
+            assert SECRET not in who.get(f"/api/quality/issues/{iid}").text, payload
+
+
+def test_accuracy_run_hides_the_testers_own_unshared_files(make_user):
+    from app.modules.quality import evalrun, logic
+
+    li = make_user("li2", permissions=["qa.internal"])
+    private, shared = _doc(li, visibility="Owner", review="Approved"), _doc(li, visibility="Company", review="Approved")
+    payload = {"used": [{"docId": private, "title": "私"}, {"docId": shared, "title": "公"}, {"kind": "web", "title": "网"}]}
+    ids, cards = evalrun._doc_ids(payload, "used"), evalrun._cards(payload, "used", True)
+    assert len(ids) == len(cards) == 3
+    left = evalrun._hide_private(ids, cards)
+    assert left == cards[1:]
+    assert "私" not in str(logic.grade([], [], [], False, "", left, False).found_docs)
+    assert evalrun._hide_private([shared, None], cards[1:]) is None
+
+
+def test_answers_computed_from_files_are_hidden(auth_client, make_user, db):
+    from app.modules.quality import visible
+
+    li = make_user("li3", permissions=["qa.internal"])
+    boss = auth_client(permissions=["corpus.manage"])
+    calc = {"kind": "calc", "code": "print(1)", "stdout": SECRET}
+    hidden = _payload(WEB, tool="run_python", artifacts=[{**calc, "fromFiles": True}])
+    iid, _ = _issue(li, hidden, answer=SECRET)
+    assert SECRET not in boss.get(f"/api/quality/issues/{iid}").text and visible.uses_private(db, [hidden])
+    # 没用附件、只是算数的照常看得到
+    plain = _payload(WEB, tool="run_python", artifacts=[calc])
+    iid, _ = _issue(li, plain, answer=SECRET)
+    assert SECRET in boss.get(f"/api/quality/issues/{iid}").text and not visible.uses_private(db, [plain])
+
+
+def test_stored_accuracy_results_follow_later_unsharing(auth_client, make_user):
+    import uuid as u
+
+    from app.modules.documents.models import Document
+    from app.modules.quality.models import EvalQuestion, EvalResult, EvalRun
+
+    li = make_user("li4", permissions=["qa.internal"])
+    boss = auth_client(permissions=["corpus.manage"])
+    doc = _doc(li, visibility="Company", review="Approved")
+    with core_db.session_scope() as s:
+        q = EvalQuestion(company_id=li.company_id, code="Q1", question="问", source="manual", created_by_id=li.id)
+        r = EvalRun(company_id=li.company_id, total=1, run_as="x", started_by_id=li.id, status="Done", config={})
+        s.add_all([q, r])
+        s.flush()
+        s.add(EvalResult(run_id=r.id, question_id=q.id, found_docs=[SECRET], answer=SECRET, doc_ids=[doc]))
+        url = f"/api/quality/eval/runs/{r.id}"
+    assert SECRET in boss.get(url).text
+    with core_db.session_scope() as s:
+        s.get(Document, u.UUID(doc)).visibility = "Owner"
+    r = boss.get(url)
+    assert r.status_code == 200 and SECRET not in r.text

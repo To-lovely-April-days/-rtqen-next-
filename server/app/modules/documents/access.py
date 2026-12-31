@@ -20,6 +20,10 @@
 - 打开 / 下载（``can_read``）：自己传的总能打开；资料管理员（corpus.manage）不看「谁能看」那一层；
   审批人能打开归他审的、还没审过的文件。
 - 查资料（``allowed_scope``）：只有审过、读完、没下架的；「谁能看」那一层对资料管理员也照查。
+
+没分享的（可见范围是「仅自己」，用户 2026-12-31 定的）：只有上传人自己能看，主管、资料管理员都不行，
+名字也不露；不用审，传完自己就能用。分享出去时才交主管审，审过了别人才看得到；审的这段时间自己照常能查。
+凡是列文件给别人看的地方，都要带上 ``not_private_to_others``。
 """
 from __future__ import annotations
 
@@ -28,9 +32,11 @@ from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from sqlalchemy import and_, exists, or_, select
+from sqlalchemy import and_, exists, func, or_, select
 from sqlalchemy.orm import Session
 
+from app.core import runtime_config
+from app.core.db import utcnow
 from app.core.deps import CurrentUser
 from app.modules.accounts.models import AppUser, Department
 from app.modules.accounts.permissions import PermissionKeys as P
@@ -57,7 +63,7 @@ MSG_FORBIDDEN_DOCUMENT = "你没有查看该文档的权限。本次请求已被
 class DocViewer:
     """当前这个人能看哪些人交的「不对全公司」的资料。
 
-    owner_ok：本人 + 他当主管管着的人（本部门及下级部门）；dept_ok：再加上同部门的同事；
+    owner_ok：本人 + 他当主管管着的人（本部门及下级部门），只用在分享出去了的；dept_ok：再加上同部门的同事；
     dept_chain：自己所在部门和它的各级上级（别人分享给其中任何一个，自己都能查到）。
     """
 
@@ -79,7 +85,7 @@ class DocViewer:
     def can_see(self, visibility: str, uploaded_by: uuid.UUID, shared_to: Iterable[uuid.UUID] | None = None) -> bool:
         """shared_to：可见范围是「指定部门」时分享给的部门。"""
         if visibility == DocVisibility.OWNER:
-            return uploaded_by in self.owner_ok
+            return uploaded_by == self.me      # 没分享的只有自己，主管也不行
         if visibility == DocVisibility.DEPARTMENT:
             return uploaded_by in self.dept_ok
         if visibility == DocVisibility.DEPARTMENTS:
@@ -160,6 +166,35 @@ def viewer_of(db: Session, me: CurrentUser, scope: ApprovalScope | None = None,
     return DocViewer.of(me.id, scope.user_ids, mates, DocViewer.chain_of(dept, nodes))
 
 
+def scope_mark(db: Session) -> str:
+    """最近一次有人改分享范围的时间。按人缓存文件名的地方（首页、推荐）把它放进缓存的名字里，收回分享才能立刻生效。"""
+    at = db.scalar(select(func.max(Document.scope_changed_at)))
+    return f"{at.isoformat() if at is not None else '-'}:{runtime_config.get_str(db, SCOPE_MARK, '')}"
+
+
+SCOPE_MARK = "documents.scope_mark"
+
+
+def bump_scope_mark(db: Session) -> None:
+    """文件彻底删掉时叫一下：记录没了，上面那个「最近的时间」会倒回去，旧缓存又对得上了。不提交。"""
+    runtime_config.set_value(db, SCOPE_MARK, utcnow().isoformat())
+
+
+def is_private(doc: Document) -> bool:
+    """没分享的：只有上传人自己能看。"""
+    return doc.visibility == DocVisibility.OWNER
+
+
+def private_to_others(doc: Document, me: uuid.UUID) -> bool:
+    """别人没分享的文件：对我来说就当不存在。"""
+    return is_private(doc) and doc.uploaded_by_id != me
+
+
+def not_private_to_others(me: uuid.UUID) -> Any:
+    """列文件时用的条件：别人没分享的一律不列（资料管理员也一样）。"""
+    return or_(Document.visibility != DocVisibility.OWNER, Document.uploaded_by_id == me)
+
+
 def visible_clause(viewer: DocViewer) -> Any:
     """查库用的条件：只留这个人能查到的（按可见范围；「指定部门」看 doc_share）。"""
     owner = list(viewer.owner_ok)
@@ -169,7 +204,7 @@ def visible_clause(viewer: DocViewer) -> Any:
                                                        DocShare.department_id.in_(chain)))
     return or_(
         Document.visibility == DocVisibility.COMPANY,
-        and_(Document.visibility == DocVisibility.OWNER, Document.uploaded_by_id.in_(owner)),
+        and_(Document.visibility == DocVisibility.OWNER, Document.uploaded_by_id == viewer.me),
         and_(Document.visibility == DocVisibility.DEPARTMENT, Document.uploaded_by_id.in_(dept)),
         and_(Document.visibility == DocVisibility.DEPARTMENTS, or_(Document.uploaded_by_id.in_(owner), shared)),
     )
@@ -252,7 +287,9 @@ class Access:
         return list(self.db.scalars(select(DocShare.department_id).where(DocShare.document_id == doc.id)).all())
 
     def visibility_deny(self, doc: Document) -> str | None:
-        """资料夹里的资料：只有本人和主管（或本部门）能打开；资料管理员管资料要看，放行。"""
+        """没分享的只有本人能打开；分享出去的按范围，资料管理员管资料要看，放行。"""
+        if private_to_others(doc, self.me.id):
+            return DENY_VISIBILITY
         if (doc.visibility == DocVisibility.COMPANY or doc.uploaded_by_id == self.me.id
                 or self.me.has(P.CORPUS_MANAGE)):
             return None
@@ -295,7 +332,9 @@ class Access:
         return and_(
             Document.parse_status == ParseStatus.PARSED,
             Document.is_withdrawn.is_(False),
-            Document.review == ReviewStatus.APPROVED,
+            # 自己资料夹里读过的，分享出去等着审的时候自己照常能查
+            or_(Document.review == ReviewStatus.APPROVED,
+                and_(Document.in_drive.is_(True), Document.uploaded_by_id == self.me.id)),
             Document.classification.in_(list(self.me.classifications)),
             visible_clause(self.viewer),
             or_(Document.kb_id.in_(list(primary)), in_attached),

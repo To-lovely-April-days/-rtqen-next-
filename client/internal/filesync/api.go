@@ -18,7 +18,7 @@ import (
 type Me struct {
 	ID           string
 	Name         string
-	AutoApprove  bool   // 传上去的不用审（本人就是主管）
+	AutoApprove  bool   // 分享给别人的也不用审（本人就是主管）
 	ApproverName string // 交给谁审
 }
 
@@ -160,10 +160,11 @@ type fileRow struct {
 	FileName string `json:"fileName"`
 	FileSize int64  `json:"fileSize"`
 	Version  int    `json:"version"`
+	Review   string `json:"review"`
 }
 
 func (f fileRow) rfile() RFile {
-	return RFile{ID: f.ID, Path: f.FileName, FolderID: f.FolderID, Size: f.FileSize, Version: f.Version}
+	return RFile{ID: f.ID, Path: f.FileName, FolderID: f.FolderID, Size: f.FileSize, Version: f.Version, Pending: f.Review == "Pending"}
 }
 
 // UserRemote 是认定了「我是谁」以后的 Remote（列文件夹、列文件的地址里要带自己的编号）。

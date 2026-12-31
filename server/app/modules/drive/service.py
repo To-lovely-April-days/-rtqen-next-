@@ -1,7 +1,7 @@
 """资料夹（照老系统 DriveService）。
 
 上传走员工上传那条路（内部资料库、交部门主管审；主管自己传的直接通过），再记上在哪个文件夹、谁能查
-（默认只有本人和主管）、第几版。删了进「最近删除」同时下架，30 天后彻底删掉；找回要重新审。
+（默认仅自己：主管也看不到，不用审；分享出去才交主管审）、第几版。删了进「最近删除」同时下架，30 天后彻底删掉；分享着的找回要重新审。
 直接传进资料库的文件（不在资料夹里的）删除、找回、30 天清理也走这里，规则一样：只能动自己传的。
 
 自己的随便管；主管能看本部门（含下级部门）每个人的、并在这里审；资料管理员能看全部。别人的资料夹只能看、不能动。
@@ -74,13 +74,14 @@ def _ensure_browse(db: Session, me: CurrentUser, owner_id: uuid.UUID) -> None:
     raise ApiError.forbidden("FORBIDDEN_DRIVE", "你不能看这个人的资料夹。本次请求已被记录。")
 
 
-def _live_conditions(owner_id: uuid.UUID) -> list[Any]:
-    """这个人资料夹里现在的文件：没删、没被新版本替换；有新版本还在审的，只显示新版本。"""
+def _live_conditions(owner_id: uuid.UUID, viewer_id: uuid.UUID) -> list[Any]:
+    """这个人资料夹里现在的文件：没删、没被新版本替换；有新版本还在审的，只显示新版本。
+    看别人的资料夹时，他没分享的不列。"""
     newer = aliased(Document)
     has_newer = exists(select(newer.id).where(
         newer.replaces_id == Document.id, newer.deleted_at.is_(None), newer.superseded_at.is_(None)))
     return [Document.in_drive.is_(True), Document.uploaded_by_id == owner_id, Document.deleted_at.is_(None),
-            Document.superseded_at.is_(None), ~has_newer]
+            Document.superseded_at.is_(None), ~has_newer, acc.not_private_to_others(viewer_id)]
 
 
 def file_rows(db: Session, files: Sequence[Document],
@@ -131,7 +132,7 @@ def people(db: Session, me: CurrentUser) -> dict[str, Any]:
     pending = {r[0]: int(r[1]) for r in db.execute(
         select(Document.uploaded_by_id, func.count(Document.id)).where(
             Document.in_drive.is_(True), Document.review == ReviewStatus.PENDING, Document.deleted_at.is_(None),
-            Document.superseded_at.is_(None))
+            Document.superseded_at.is_(None), Document.visibility != DocVisibility.OWNER)
         .group_by(Document.uploaded_by_id)).all()}
 
     by_dept: dict[uuid.UUID | None, list[tuple[uuid.UUID, str]]] = {}
@@ -160,15 +161,25 @@ def people(db: Session, me: CurrentUser) -> dict[str, Any]:
 
 # ═══ 文件夹 ═══════════════════════════════════════════════
 
-def _folder_rows(db: Session, owner_id: uuid.UUID) -> list[dict[str, Any]]:
+def _folder_rows(db: Session, owner_id: uuid.UUID, viewer_id: uuid.UUID) -> list[dict[str, Any]]:
     folders = db.scalars(select(DocFolder).where(DocFolder.owner_id == owner_id)).all()
     counts: dict[uuid.UUID, list[int]] = {}
     for folder_id, review in db.execute(select(Document.folder_id, Document.review).where(
-            *_live_conditions(owner_id), Document.folder_id.is_not(None))).all():
+            *_live_conditions(owner_id, viewer_id), Document.folder_id.is_not(None))).all():
         c = counts.setdefault(folder_id, [0, 0])
         c[0] += 1
         if review == ReviewStatus.PENDING:
             c[1] += 1
+    if owner_id != viewer_id:
+        # 别人的资料夹：里面没有分享出来的文件，文件夹的名字也不露
+        parents = {f.id: f.parent_id for f in folders}
+        keep: set[uuid.UUID] = set()
+        for folder_id in counts:
+            cur: uuid.UUID | None = folder_id
+            while cur is not None and cur not in keep:
+                keep.add(cur)
+                cur = parents.get(cur)
+        folders = [f for f in folders if f.id in keep]
     return [{"id": f.id, "parentId": f.parent_id, "name": f.name,
              "files": counts.get(f.id, [0, 0])[0], "pending": counts.get(f.id, [0, 0])[1]}
             for f in sorted(folders, key=lambda f: f.name)]
@@ -177,7 +188,7 @@ def _folder_rows(db: Session, owner_id: uuid.UUID) -> list[dict[str, Any]]:
 def folders(db: Session, me: CurrentUser, owner_id: uuid.UUID) -> list[dict[str, Any]]:
     """这个人的全部文件夹（平铺，带每个文件夹里有几份、几份待审）。"""
     _ensure_browse(db, me, owner_id)
-    return _folder_rows(db, owner_id)
+    return _folder_rows(db, owner_id, me.id)
 
 
 def _path_of(folder_id: uuid.UUID | None, by_id: dict[uuid.UUID, dict[str, Any]]) -> str | None:
@@ -194,12 +205,12 @@ def list_items(db: Session, me: CurrentUser, owner_id: uuid.UUID, folder_id: uui
     """一个文件夹里的子文件夹和文件；search 不为空时在这个人整个资料夹里按名字找。"""
     _ensure_browse(db, me, owner_id)
     owner_name = db.scalar(select(AppUser.display_name).where(AppUser.id == owner_id))
-    all_folders = _folder_rows(db, owner_id)
+    all_folders = _folder_rows(db, owner_id, me.id)
     out: dict[str, Any] = {"ownerId": owner_id, "ownerName": owner_name, "mine": owner_id == me.id}
     q = (search or "").strip()
     if q:
         files = db.scalars(select(Document).where(
-            *_live_conditions(owner_id), Document.file_name.icontains(q, autoescape=True))
+            *_live_conditions(owner_id, me.id), Document.file_name.icontains(q, autoescape=True))
             .order_by(Document.uploaded_at.desc()).limit(SEARCH_LIMIT)).all()
         by_id = {f["id"]: f for f in all_folders}
         out["folders"] = [f for f in all_folders if q.lower() in f["name"].lower()]
@@ -208,7 +219,7 @@ def list_items(db: Session, me: CurrentUser, owner_id: uuid.UUID, folder_id: uui
     if folder_id is not None and all(f["id"] != folder_id for f in all_folders):
         raise ApiError.rule("FOLDER_NOT_FOUND", "文件夹不存在，可能已经删了")
     in_folder = Document.folder_id.is_(None) if folder_id is None else Document.folder_id == folder_id
-    files = db.scalars(select(Document).where(*_live_conditions(owner_id), in_folder)
+    files = db.scalars(select(Document).where(*_live_conditions(owner_id, me.id), in_folder)
                        .order_by(Document.uploaded_at.desc())).all()
     out["folders"] = [f for f in all_folders if f["parentId"] == folder_id]
     out["files"] = file_rows(db, files)
@@ -272,7 +283,8 @@ def update_folder(db: Session, me: CurrentUser, folder_id: uuid.UUID, name: str 
 
 def _to_trash(doc: Document, now: datetime) -> None:
     """放进「最近删除」，同时下架。原来就被资料管理员下架了的记下来，找回时不能顺带又上架。"""
-    doc.withdrawn_before_trash = doc.is_withdrawn
+    # 没分享的也可能记着（分享期间被下架过，见 review_after_scope），别丢了
+    doc.withdrawn_before_trash = doc.is_withdrawn or (acc.is_private(doc) and doc.withdrawn_before_trash)
     doc.deleted_at = now
     doc.is_withdrawn = True
 
@@ -346,7 +358,7 @@ def _taken_names(db: Session, me: CurrentUser, folder_id: uuid.UUID | None,
                  except_id: uuid.UUID | None) -> list[str]:
     """我这个文件夹里现在已经占着的文件名。"""
     in_folder = Document.folder_id.is_(None) if folder_id is None else Document.folder_id == folder_id
-    q = select(Document.file_name).where(*_live_conditions(me.id), in_folder)
+    q = select(Document.file_name).where(*_live_conditions(me.id, me.id), in_folder)
     if except_id is not None:
         q = q.where(Document.id != except_id)
     return list(db.scalars(q).all())
@@ -385,7 +397,7 @@ def upload(db: Session, me: CurrentUser, kb: KbGateway, storage: FileStorage, in
     """往资料夹里传一个文件。
 
     replace_id = 当这份的新版本（放在原来的文件夹、用原来的名字）；as_copy = 同名时另存一份（名字后面加 (2)）；
-    visibility + share_dept_ids = 谁能查到（上传人自己定，不用审；不填：新版本沿用旧版，新文件只有本人和主管）。
+    visibility + share_dept_ids = 谁能查到（上传人自己定；不填：新版本沿用旧版，新文件只有自己。没分享的不用审，分享的交主管审）。
     kb_ids、classification 可以不给：放进最早建的内部库、用默认密级（新版本沿用旧版的库和密级）。
     """
     name = docs.clean_name(os.path.basename((inc.filename or "").replace("\\", "/")), FILE_NAME_MAX, "文件")
@@ -417,12 +429,13 @@ def upload(db: Session, me: CurrentUser, kb: KbGateway, storage: FileStorage, in
     return file_rows(db, [db.get(Document, doc.id)])[0]
 
 
-def update_file(db: Session, me: CurrentUser, doc_id: uuid.UUID, patch: DriveFilePatch) -> None:
-    """改文件：改名、挪文件夹、改资料类型和客户、改分享范围（立刻生效）。"""
+def update_file(db: Session, me: CurrentUser, kb: KbGateway, storage: FileStorage, doc_id: uuid.UUID,
+                patch: DriveFilePatch) -> None:
+    """改文件：改名、挪文件夹、改资料类型和客户、改分享范围（收回立刻生效；第一次分享出去要主管审过才生效）。"""
     doc = db.scalar(select(Document).where(
         Document.id == doc_id, Document.in_drive.is_(True), Document.deleted_at.is_(None),
         Document.superseded_at.is_(None)))
-    if doc is None:
+    if doc is None or acc.private_to_others(doc, me.id):
         raise ApiError.rule("DOC_NOT_FOUND", "文件不存在，可能已经删了")
     mine = doc.uploaded_by_id == me.id
     # 别人的文件：只有管着他的审批人、在审核时能改资料类型和客户
@@ -431,9 +444,19 @@ def update_file(db: Session, me: CurrentUser, doc_id: uuid.UUID, patch: DriveFil
     if not mine and (patch.name is not None or patch.folder_id is not None or patch.to_root
                      or patch.visibility is not None):
         raise ApiError.forbidden("FORBIDDEN_DRIVE", "别人的文件不能改名、挪动、改分享范围。")
+    rescoped = False
+    replaced: list[Document] = []
+    before = doc.visibility
     if patch.visibility is not None:
         docs.set_share(db, me, doc, patch.visibility, patch.share_dept_ids)
         doc.scope_changed_at = utcnow()
+        replaced = docs.review_after_scope(db, me, doc, before)
+        # 新版本还在审、旧版照常给人看：改了范围，旧版也跟着变（没分享过的旧版不动，不然等于没审就放出去）
+        older = docs.live_ancestor(db, doc) if doc.review != ReviewStatus.APPROVED else None
+        if older is not None and not acc.is_private(older) and not acc.is_private(doc):
+            docs.set_share(db, me, older, patch.visibility, patch.share_dept_ids)
+            older.scope_changed_at = doc.scope_changed_at
+        rescoped = before != doc.visibility
 
     # 先算出最后叫什么、放哪，再看那里有没有重名（一次又改名又挪的，按改完的名字看）
     target = doc.folder_id
@@ -468,8 +491,20 @@ def update_file(db: Session, me: CurrentUser, doc_id: uuid.UUID, patch: DriveFil
                 raise ApiError.rule("META_CUSTOMER_REQUIRED", "客户不能是空的，不知道就写「未注明客户」")
             meta.customer_name = c[:100]
     db.commit()
+    if rescoped:
+        # 不用再审、还没读过的（等审的收回来了）：现在送去读；读过的把开关对上
+        if doc.review == ReviewStatus.APPROVED and not doc.kb_doc_id and doc.parse_status == ParseStatus.NOT_PARSED:
+            docs._push_safely(db, kb, storage, doc, me.id)
+        else:
+            kbsync.apply_enabled(kb, doc)
+        for o in replaced:
+            kbsync.apply_enabled(kb, o)
+        db.commit()
+    private = acc.is_private(doc)
     write_audit("drive.update", user=me, target_type="document", target_id=doc_id, detail={
-        "name": patch.name, "docCategory": patch.doc_category, "customerName": patch.customer_name,
+        "name": docs.PRIVATE_NAME if private and patch.name is not None else patch.name,
+        "docCategory": patch.doc_category,
+        "customerName": None if private else patch.customer_name, "review": doc.review if rescoped else None,
         "moved": patch.to_root or patch.folder_id is not None, "visibility": patch.visibility,
         "shareDepts": len(patch.share_dept_ids) if patch.share_dept_ids is not None else None})
 
@@ -481,7 +516,8 @@ def delete_file(db: Session, me: CurrentUser, kb: KbGateway, doc_id: uuid.UUID) 
     db.commit()
     kbsync.apply_enabled(kb, doc)
     db.commit()
-    write_audit("drive.delete", user=me, target_type="document", target_id=doc_id, detail={"title": doc.title})
+    write_audit("drive.delete", user=me, target_type="document", target_id=doc_id,
+                detail={"title": docs.audit_name(doc)})
 
 
 # ═══ 最近删除 ═════════════════════════════════════════════
@@ -510,10 +546,12 @@ def _my_trashed(db: Session, me: CurrentUser, doc_id: uuid.UUID) -> Document:
 
 
 def restore(db: Session, me: CurrentUser, kb: KbGateway, storage: FileStorage, doc_id: uuid.UUID) -> None:
-    """找回，回到原来的地方。找回等于重新交一次：要主管再审，上传时本来就直接通过的（主管自己的、
+    """找回，回到原来的地方。找回等于重新交一次：分享出去的要主管再审，没分享的不用审，上传时本来就直接通过的（主管自己的、
     资料管理员传进资料库的）照样直接通过；本来就没过审的照旧。删之前已经被资料管理员下架的，找回来还是下架着，
     只有资料管理员能重新上架。"""
     doc = _my_trashed(db, me, doc_id)
+    if doc.superseded_at is not None:
+        raise ApiError.rule("DOC_SUPERSEDED", "这份已经被新版本换下来了，不能找回")
     if not doc.in_drive:
         docs.ensure_kb_writable(doc.kb)
     if doc.folder_id is not None and db.scalar(select(DocFolder.id).where(
@@ -524,10 +562,12 @@ def restore(db: Session, me: CurrentUser, kb: KbGateway, storage: FileStorage, d
         doc.file_name = guess.copy_name(doc.file_name, taken)
         doc.title = _stem(doc.file_name)
     doc.deleted_at = None
-    doc.is_withdrawn = doc.withdrawn_before_trash
-    doc.withdrawn_before_trash = False
+    if acc.is_private(doc):
+        doc.is_withdrawn = False              # 自己用不受影响；记着的下架等再分享时才算
+    else:
+        doc.is_withdrawn, doc.withdrawn_before_trash = doc.withdrawn_before_trash, False
     by_admin = not doc.in_drive and me.has(PermissionKeys.CORPUS_MANAGE)
-    auto = by_admin or acc.approver_for(db, me.id, me.company_id).auto_approve
+    auto = by_admin or acc.is_private(doc) or acc.approver_for(db, me.id, me.company_id).auto_approve
     if doc.review == ReviewStatus.APPROVED and not auto:
         doc.review = ReviewStatus.PENDING
         doc.review_note = None
@@ -543,7 +583,7 @@ def restore(db: Session, me: CurrentUser, kb: KbGateway, storage: FileStorage, d
         kbsync.apply_enabled(kb, doc)
     db.commit()
     write_audit("drive.restore", user=me, target_type="document", target_id=doc_id,
-                detail={"title": doc.title, "review": doc.review})
+                detail={"title": docs.audit_name(doc), "review": doc.review})
 
 
 def purge(db: Session, me: CurrentUser, kb: KbGateway, storage: FileStorage, doc_id: uuid.UUID) -> None:

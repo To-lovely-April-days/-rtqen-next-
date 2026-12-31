@@ -72,6 +72,25 @@ def _load(run_id: uuid.UUID) -> tuple[CurrentUser | None, str, list[dict[str, An
         return me, logic.parse_level(level), questions, None
 
 
+HIDDEN_ANSWER = "（这题用到了没分享的文件，或者后来收回、删掉了的文件，回答不显示。）"
+
+
+def _hide_private(doc_ids: list[str | None], cards: list[logic.Card]) -> list[logic.Card] | None:
+    """测试账号自己没分享的文件，结果里不给别人看。返回去掉它们以后的；没有这种文件返回 None。"""
+    from app.modules.quality.visible import private_docs
+
+    with session_scope() as db:
+        hidden = private_docs(db, [x for x in doc_ids if x])
+    return [c for x, c in zip(doc_ids, cards) if x not in hidden] if hidden else None
+
+
+def _doc_ids(payload: Any, key: str) -> list[str | None]:
+    """和 _cards 一一对应：每张依据是哪份资料。"""
+    items = payload.get(key) if isinstance(payload, dict) else None
+    return [str(c["docId"]) if (c.get("kind") or "doc") == "doc" and c.get("docId") else None
+            for c in items if isinstance(c, dict)] if isinstance(items, list) else []
+
+
 def _cards(payload: Any, key: str, used: bool) -> list[logic.Card]:
     items = payload.get(key) if isinstance(payload, dict) else None
     if not isinstance(items, list):
@@ -90,6 +109,7 @@ async def ask_one(me: CurrentUser, q: dict[str, Any], level: str) -> dict[str, A
     session = await chat_service.in_thread(chat_service.open_session, me, None, f"[准确率测试] {q['code']}")
     answer, asked, error = "", False, None
     cards: list[logic.Card] = []
+    doc_ids: list[str | None] = []
     body: dict[str, Any] = {"question": q["question"]}
     if level != "auto":
         body["level"] = level
@@ -114,6 +134,7 @@ async def ask_one(me: CurrentUser, q: dict[str, Any], level: str) -> dict[str, A
                 elif kind == "evidence":
                     cards.extend(_cards(p, "used", True))
                     cards.extend(_cards(p, "other", False))
+                    doc_ids.extend(_doc_ids(p, "used") + _doc_ids(p, "other"))
                 elif kind == "error" and isinstance(p, dict):
                     error = str(p.get("message") or "出错了")
 
@@ -132,10 +153,16 @@ async def ask_one(me: CurrentUser, q: dict[str, Any], level: str) -> dict[str, A
         await chat_service.in_thread(_drop_session, session["id"])
 
     s = logic.grade(q["expect_docs"], q["expect_projects"], q["expect_points"], q["expect_ask"], answer, cards, asked)
+    found_docs = s.found_docs
+    shown = await chat_service.in_thread(_hide_private, doc_ids, cards)
+    if shown is not None:
+        found_docs = logic.grade([], [], [], False, "", shown, asked).found_docs
+        answer = HIDDEN_ANSWER
     retrieval = s.retrieval_ok if error is None else (None if s.retrieval_ok is None else False)
     answer_ok = s.answer_ok if error is None else (None if s.answer_ok is None else False)
     return {"question_id": q["id"], "retrieval_ok": retrieval, "answer_ok": answer_ok, "ask_ok": s.ask_ok,
-            "missing_points": s.missing_points, "found_docs": s.found_docs, "answer": answer[:4000], "error": error,
+            "missing_points": s.missing_points, "found_docs": found_docs,
+            "doc_ids": sorted({x for x in doc_ids if x}), "answer": answer[:4000], "error": error,
             "seconds": round(time.monotonic() - started, 1), "used": sum(1 for c in cards if c.used)}
 
 

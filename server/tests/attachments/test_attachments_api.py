@@ -191,7 +191,7 @@ def test_made_file_is_saved_listed_and_downloaded_only_by_its_owner(staff, auth_
     assert made.url == f"/api/chat/made-files/{made.id}" and made.name == "报价单.xlsx" and made.size == len(xlsx_bytes())
     row = db.get(MadeFile, made.id)
     assert row.kind == "xlsx" and row.ok and row.session_id == s.id and (row.expires_at - row.created_at).days == 7
-    assert audit_rows("qa.file.made")[0].detail["name"] == "报价单.xlsx"
+    assert audit_rows("qa.file.made")[0].detail["kind"] == "xlsx" and "报价单" not in str(audit_rows("qa.file.made")[0].detail)
 
     r = staff.get(made.url)
     assert r.status_code == 200 and r.content[:2] == b"PK"

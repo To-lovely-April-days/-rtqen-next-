@@ -14,7 +14,7 @@ def _approve(admin_client, *ids) -> None:
 
 # ── 上传 ──
 
-def test_upload_goes_to_review_and_is_private_by_default(org, admin_client, kbs, audit_rows):
+def test_upload_is_private_by_default_and_needs_no_review(org, admin_client, kbs, audit_rows):
     a, b, boss = org["a"], org["b"], org["boss"]
     f = mkdir(a, "协议")
     row = put(a, "滨化250ml反应釜-技术协议 2024.txt", text="滨化 反应釜 技术 条款", folderId=f)
@@ -25,22 +25,24 @@ def test_upload_goes_to_review_and_is_private_by_default(org, admin_client, kbs,
         "version", "olderLive", "deletedAt", "folderPath", "shareDepts"}
     assert (row["folderId"], row["fileName"], row["title"]) == (f, "滨化250ml反应釜-技术协议 2024.txt",
                                                                 "滨化250ml反应釜-技术协议 2024")
-    assert (row["review"], row["visibility"], row["classification"], row["version"]) == ("Pending", "Owner", "Internal", 1)
+    assert (row["review"], row["visibility"], row["classification"], row["version"]) == ("Approved", "Owner", "Internal", 1)
     assert (row["olderLive"], row["deletedAt"], row["shareDepts"], row["folderPath"]) == (False, None, None, None)
     # 资料类型、客户按文件名先猜好
     assert (row["docCategory"], row["customerName"]) == ("技术协议", "未注明客户")
     d = doc_row(row["id"])
     assert d.in_drive and d.kb_id == kbs["Private"] and str(d.folder_id) == f
-    assert audit_rows("doc.upload")[-1].detail["review"] == "Pending"
+    # 操作记录里不写没分享的文件叫什么
+    logged = audit_rows("doc.upload")[-1].detail
+    assert logged["review"] == "Approved" and "滨化" not in str(logged)
 
-    # 通过之前谁也查不到；通过之后只有本人和主管
-    assert found_ids(a, "滨化 反应釜") == set()
-    _approve(admin_client, row["id"])
-    assert found_ids(a, "滨化 反应釜") == {row["id"]} and found_ids(boss, "滨化 反应釜") == {row["id"]}
-    assert found_ids(b, "滨化 反应釜") == set()
+    # 不用审，传完自己就能查；主管、资料管理员、同事都查不到
+    assert found_ids(a, "滨化 反应釜") == {row["id"]}
+    for who in (b, boss, admin_client):
+        assert found_ids(who, "滨化 反应釜") == set()
+        assert download_status(who, row["id"]) == (422, "DOC_NOT_FOUND")
     got = items(a, a.user.id, f)["files"][0]
     assert (got["review"], got["parseStatus"]) == ("Approved", "Parsed")
-    assert got["reviewerName"] == admin_client.profile["displayName"] and got["reviewedAt"] is not None
+    assert got["reviewerName"] is None and got["reviewedAt"] is None
 
 
 def test_head_upload_is_approved_at_once(org):
@@ -166,13 +168,13 @@ def test_rename_and_move_file(org, audit_rows):
     assert a.patch(f"/api/drive/files/{doc}", json={"name": "挪过来的.txt", "folderId": g}).status_code == 204
     assert names(items(a, me, g)) == ["挪过来的.txt", "方案.txt"]
     last = audit_rows("drive.update")[-1].detail
-    assert (last["name"], last["moved"], last["visibility"]) == ("挪过来的.txt", True, None)
+    assert (last["name"], last["moved"], last["visibility"]) == ("（没分享的文件）", True, None)
     assert a.patch(f"/api/drive/files/{uuid.uuid4()}", json={"name": "x"}).json()["code"] == "DOC_NOT_FOUND"
 
 
 def test_only_the_owner_edits_but_the_approver_may_fix_the_guess(org, admin_client):
     a, b, boss = org["a"], org["b"], org["boss"]
-    doc = put(a, "某某方案.txt")["id"]
+    doc = put(a, "某某方案.txt", visibility="Department")["id"]
     # 同事：别人的资料夹只能看
     r = b.patch(f"/api/drive/files/{doc}", json={"docCategory": "合同"})
     assert r.status_code == 403 and r.json()["code"] == "FORBIDDEN_DRIVE"
@@ -218,17 +220,21 @@ def test_guess_uses_registered_vocab(org):
 
 # ── 改分享范围 ──
 
-def test_changing_the_share_scope_takes_effect_at_once(org, admin_client):
+def test_sharing_needs_review_then_scope_changes_take_effect_at_once(org, admin_client):
     a, b, c = org["a"], org["b"], org["c"]
     doc = put(a, text="配方 工艺 参数")["id"]
-    _approve(admin_client, doc)
     assert found_ids(b, "配方 工艺") == set() and found_ids(c, "配方 工艺") == set()
-    assert download_status(b, doc) == (403, "FORBIDDEN_DOCUMENT")
+    assert download_status(b, doc) == (422, "DOC_NOT_FOUND")
 
+    # 分享出去：主管审过别人才看得到，这期间自己照常能查
     assert a.patch(f"/api/drive/files/{doc}", json={"visibility": "Department"}).status_code == 204
+    assert doc_row(doc).review == "Pending"
+    assert found_ids(b, "配方 工艺") == set() and found_ids(a, "配方 工艺") == {doc}
+    assert download_status(b, doc) == (403, "FORBIDDEN_DOCUMENT")
+    _approve(admin_client, doc)
     assert found_ids(b, "配方 工艺") == {doc} and found_ids(c, "配方 工艺") == set()
     assert download_status(b, doc) == (200, None)
-    assert doc_row(doc).review == "Approved" and doc_row(doc).scope_changed_at is not None    # 改范围不用再审
+    assert doc_row(doc).review == "Approved" and doc_row(doc).scope_changed_at is not None    # 之后换个范围不用再审
 
     assert a.patch(f"/api/drive/files/{doc}", json={"visibility": "Departments", "shareDeptIds": [str(org["east"])]}
                    ).status_code == 204
@@ -308,7 +314,7 @@ def test_replacing_a_pending_version_does_not_bring_the_first_one_back(org, admi
 def test_replacing_a_rejected_version_does_not_bring_the_first_one_back(org, admin_client):
     a = org["a"]
     me = a.user.id
-    v1 = put(a, "台账.txt", text="台账 甲版")
+    v1 = put(a, "台账.txt", text="台账 甲版", visibility="Department")
     _approve(admin_client, v1["id"])
     v2 = put(a, "台账.txt", text="台账 乙版", replaceId=v1["id"])
     r = admin_client.post("/api/documents/review/reject", json={"docIds": [v2["id"]], "reason": "数不对"})
@@ -322,7 +328,7 @@ def test_replacing_a_rejected_version_does_not_bring_the_first_one_back(org, adm
 def test_replacing_a_first_version_that_was_never_approved(org, admin_client):
     a = org["a"]
     me = a.user.id
-    v1 = put(a, "草稿.txt", text="草稿 甲版")
+    v1 = put(a, "草稿.txt", text="草稿 甲版", visibility="Department")
     v2 = put(a, "草稿.txt", text="草稿 乙版", replaceId=v1["id"])
     assert (v2["version"], v2["olderLive"]) == (2, False) and _pending_of(a, me) == 1
     _approve(admin_client, v2["id"])
@@ -336,7 +342,7 @@ def test_supersede_walks_the_whole_chain(org, admin_client):
 
     a = org["a"]
     me = a.user.id
-    v1 = put(a, "链.txt", text="链 甲版")
+    v1 = put(a, "链.txt", text="链 甲版", visibility="Department")
     _approve(admin_client, v1["id"])
     v2 = put(a, "链.txt", text="链 乙版", replaceId=v1["id"])
     v3 = put(a, "链.txt", text="链 丙版", replaceId=v2["id"])

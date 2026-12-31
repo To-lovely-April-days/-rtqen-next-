@@ -318,3 +318,24 @@ def test_intent_data_is_empty_and_says_why(admin):
     r = admin.get("/api/evolve/intent-data/export")
     assert r.status_code == 200 and "intent-examples-" in r.headers["content-disposition"]
     assert json.loads(r.text) == {"examples": 0, "message": service.INTENT_GONE}
+
+
+def test_answers_made_from_unshared_files_are_hidden(admin, data, db, make_user):
+    from app.modules.evolve import worker as w
+
+    li = make_user("li", permissions=["qa.internal"])
+    payload = {"evidence": {"used": [{"kind": "attachment", "title": "私密清单.docx"}], "other": []}, "steps": []}
+    secret = data.issue(li, "清单里有什么", answer="私密清单写着甲乙丙", payload=payload)
+    plain = data.issue(li, "你好", answer="你好呀")
+    item = data.improvement(li.company_id, issue_ids=[str(secret)], diagnosis="私密清单没读对", evidence=["私密清单 第 1 段"],
+                            expect_doc="私密清单", expect_point="甲乙丙",
+                            test={"rows": [{"code": "Q1", "answer": "甲乙丙", "docIds": []}], "better": 0, "worse": 0})
+    r = admin.get(f"/api/evolve/items/{item}")
+    assert r.status_code == 200 and "私密清单" not in r.text and "甲乙丙" not in r.text
+    ok = data.improvement(li.company_id, issue_ids=[str(plain)], diagnosis="说得不清楚")
+    d = admin.get(f"/api/evolve/items/{ok}").json()
+    assert d["diagnosis"] == "说得不清楚" and d["sources"][0]["answer"] == "你好呀"
+    # 找改法时也不拿它去问
+    third = data.issue(li, "清单呢", answer="私密清单", payload=payload)
+    fourth = data.issue(li, "在吗", answer="在")
+    assert third != fourth and [c.issue_id for c in w._cases(li.company_id)[0]] == [fourth]

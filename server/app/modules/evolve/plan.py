@@ -246,12 +246,13 @@ class TestRow:
     answer_after: bool | None = None
     answer: str = ""
     error: str | None = None      # 有一边没问成（模型没回、超时）
+    doc_ids: list[str] = field(default_factory=list)      # 用到了哪几份资料（后来收回分享的，看的时候不给）
 
     def view(self) -> dict[str, Any]:
         return {"code": self.code, "question": self.question, "source": self.source, "before": self.before,
                 "after": self.after, "retrievalBefore": self.retrieval_before, "retrievalAfter": self.retrieval_after,
                 "answerBefore": self.answer_before, "answerAfter": self.answer_after, "answer": self.answer,
-                "error": self.error}
+                "error": self.error, "docIds": self.doc_ids}
 
 
 def passed(q: Mapping[str, Any], r: Mapping[str, Any]) -> bool:

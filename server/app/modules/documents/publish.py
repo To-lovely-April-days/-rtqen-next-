@@ -18,6 +18,7 @@ from app.core.errors import ApiError
 from app.core.kb_gateway import KbGateway
 from app.modules.accounts.models import AppUser
 from app.modules.accounts.permissions import Classification
+from app.modules.documents import access as acc
 from app.modules.documents import kbsync, service
 from app.modules.documents.enums import KbTier, ParseStatus, ReviewStatus
 from app.modules.documents.models import DocMetadata, DocShare, Document, DocumentKb, KnowledgeBase, ParseJob, PublishRecord
@@ -43,6 +44,8 @@ def _check_source(db: Session, me: CurrentUser, source: Document, confirm_confid
         raise ApiError.rule("SOURCE_NOT_ACTIVE", "这份文档已经下架或在「最近删除」里，不能发布")
     if source.superseded_at is not None:
         raise ApiError.rule("SOURCE_SUPERSEDED", "这份文档已经被新版本换下来了，请发布新版本")
+    if acc.is_private(source):
+        raise ApiError.rule("SOURCE_NOT_SHARED", "这份还没分享出去，没人审过，不能发布。先把它分享给全公司，审核通过后再发布")
     if source.review != ReviewStatus.APPROVED:
         raise ApiError.rule("SOURCE_NOT_APPROVED", "这份文档还没审核通过，不能发布")
     if source.classification == Classification.CONFIDENTIAL and not confirm_confidential:
@@ -110,6 +113,11 @@ def confirm(db: Session, me: CurrentUser, kb: KbGateway, record_id: uuid.UUID) -
     record = _record(db, record_id)
     if record.withdrawn_at is not None:
         raise ApiError.rule("PUBLISH_WITHDRAWN", "该发布已撤回")
+    # 做草稿以后源文件可能收回、下架、删了：这时再确认，就把人家不想给看的放出去了
+    src = db.get(Document, record.source_doc_id)
+    if (src is None or src.deleted_at is not None or src.is_withdrawn or acc.is_private(src)
+            or src.review != ReviewStatus.APPROVED):
+        raise ApiError.rule("SOURCE_NOT_ACTIVE", "源文件已经不能发布了（可能删了、下架了或不再分享），请撤回这条发布")
     doc = db.get(Document, record.public_doc_id)
     if doc is None:
         raise ApiError.rule("COPY_MISSING", "公开副本不存在（可能已被撤回清理）")
@@ -150,7 +158,7 @@ def withdraw(db: Session, me: CurrentUser, kb: KbGateway, record_id: uuid.UUID, 
     _log("publish.withdraw", me, record.id, {"reason": reason})
 
 
-def list_records(db: Session, kb: KbGateway) -> list[dict[str, Any]]:
+def list_records(db: Session, me: CurrentUser, kb: KbGateway) -> list[dict[str, Any]]:
     records = db.scalars(select(PublishRecord).order_by(PublishRecord.published_at.desc()).limit(500)).all()
     doc_ids = list({r.source_doc_id for r in records} | {r.public_doc_id for r in records})
     docs = {d.id: d for d in db.scalars(select(Document).where(Document.id.in_(doc_ids))).all()} if doc_ids else {}
@@ -162,9 +170,11 @@ def list_records(db: Session, kb: KbGateway) -> list[dict[str, Any]]:
     out = []
     for r in records:
         src, copy = docs.get(r.source_doc_id), docs.get(r.public_doc_id)
+        if src is not None and acc.private_to_others(src, me.id):
+            src = None                                    # 收回去了的：和删了一样，不露现在的名字
         out.append({
-            "recordId": r.id, "sourceDocId": r.source_doc_id,
-            "sourceTitle": src.title if src else "（源文档已删除）",
+            "recordId": r.id, "sourceDocId": src.id if src else None,
+            "sourceTitle": src.title if src else "（源文档已删除或不再分享）",
             "publicDocId": r.public_doc_id, "publicDocStatus": copy.parse_status if copy else None,
             "status": "已撤回" if r.withdrawn_at is not None else "已发布" if r.confirmed_at is not None else "待确认",
             "operatorName": ops.get(r.operator_id) or "-",

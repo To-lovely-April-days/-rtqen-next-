@@ -47,6 +47,13 @@ export default async function run() {
     await settle(); await shot('uploaded');
     await p.locator('.dv-toast').getByRole('button', { name: '关掉' }).click();
   });
+  await step('资料夹：没分享的主管看不到', async () => {
+    const people = await call('GET', '/api/drive/people', { token: h.token });
+    const him = people.groups.flatMap((g) => g.people).find((x) => x.name === s.name) ?? people.groups.flatMap((g) => g.people)[0];
+    const seen = await call('GET', `/api/drive/${him.id}/folders`, { token: h.token });
+    if (seen.length) throw new Error('主管看到了没分享的文件夹：' + JSON.stringify(seen));
+    await p.locator('.dv-row', { hasText: f1 }).getByText('仅自己').waitFor();
+  });
   await step('资料夹：改谁能查到（全公司）', async () => {
     await p.locator('.dv-row', { hasText: f1 }).click();
     const side = p.getByRole('complementary').filter({ hasText: '文件详情' });
@@ -54,7 +61,9 @@ export default async function run() {
     const d = p.getByRole('dialog').last();
     await shot('scope');
     await d.getByRole('button', { name: /全公司/ }).click();
+    await d.getByText(/审核通过，同事才看得到/).waitFor(); await shot('scope-share');
     await clickFor(d.getByRole('button', { name: '确定' }), 'PATCH', '/api/drive/files/');
+    await side.getByText('现在只有你自己；通过后：全公司').waitFor();
     await settle(); await shot('detail');
   });
   await step('资料夹：预览、下载', async () => {

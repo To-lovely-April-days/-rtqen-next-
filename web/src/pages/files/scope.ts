@@ -5,7 +5,7 @@ import type { DocVisibility } from '../../lib/types';
 export interface Share { v: DocVisibility; ids: string[]; names: string[] }
 
 const VIS: Record<DocVisibility, [string, string]> = {
-  Owner: ['本人和主管', '只有上传的人和他的主管'],
+  Owner: ['仅自己', '没分享，只有上传的人自己能看'],
   Department: ['本部门', '上传人所在部门的人都能查'],
   Departments: ['指定部门', '选的几个部门（含它们下面的部门）都能查'],
   Company: ['全公司', '所有员工按密级都能查（客户门户看不到）'],

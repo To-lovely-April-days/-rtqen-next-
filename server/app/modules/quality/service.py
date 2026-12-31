@@ -177,6 +177,13 @@ def _payload(payload: Any) -> Any:
     return payload
 
 
+def earlier_payloads(db: Session, m: QaMessage) -> list[Any]:
+    """同一条对话里前几问的 payload（追问时常常直接接着上面的说）。"""
+    return list(db.scalars(select(QaMessage.payload).where(
+        QaMessage.session_id == m.session_id, QaMessage.id != m.id, QaMessage.at <= m.at,
+        QaMessage.payload.is_not(None))).all())
+
+
 def get_issue(db: Session, me: CurrentUser, issue_id: uuid.UUID) -> dict[str, Any]:
     row = db.execute(select(AnswerIssue, QaMessage, QaSession.user_id)
                      .join(QaMessage, QaMessage.id == AnswerIssue.message_id)
@@ -186,8 +193,7 @@ def get_issue(db: Session, me: CurrentUser, issue_id: uuid.UUID) -> dict[str, An
         raise ApiError.not_found("NOT_FOUND", "没有这条记录")
     i, m, asker = row
     # 管资料的人不一定看得了回答里引的价格、金额、机密文件：按他自己的权限裁过再给
-    earlier = db.scalars(select(QaMessage.payload).where(QaMessage.session_id == m.session_id, QaMessage.id != m.id,
-                                                         QaMessage.at <= m.at, QaMessage.payload.is_not(None))).all()
+    earlier = earlier_payloads(db, m)
     payload, answer = visible.for_viewer(db, me, m.payload, m.answer, earlier)
     threshold = runtime_config.get_float(db, CONFIG_SCORE_THRESHOLD, 0.62)
     name, dept = _people(db, [i.reporter_id or asker]).get(i.reporter_id or asker, (None, None))
@@ -486,8 +492,13 @@ def get_run(db: Session, me: CurrentUser, run_id: uuid.UUID) -> dict[str, Any]:
         for qid, r_ok, a_ok in db.execute(select(EvalResult.question_id, EvalResult.retrieval_ok, EvalResult.answer_ok)
                                           .where(EvalResult.run_id == prev_id)):
             prev.setdefault(qid, (r_ok, a_ok))
+    from app.modules.quality.evalrun import HIDDEN_ANSWER
+    from app.modules.quality.visible import private_docs
+
+    private = private_docs(db, {i for x, _ in rows for i in x.doc_ids or []})
     results = []
     for x, q in rows:
+        hidden = any(i in private for i in x.doc_ids or [])          # 跑的时候分享着，后来收回了
         now = _passed(x.retrieval_ok, x.answer_ok)
         if q.id not in prev:
             trend = "new"
@@ -496,6 +507,7 @@ def get_run(db: Session, me: CurrentUser, run_id: uuid.UUID) -> dict[str, Any]:
             trend = "same" if now == before else ("better" if now else "worse")
         results.append({"questionId": str(q.id), "code": q.code, "question": q.question, "dept": q.dept,
                         "retrievalOk": x.retrieval_ok, "answerOk": x.answer_ok, "askOk": x.ask_ok,
-                        "missingPoints": x.missing_points or [], "foundDocs": x.found_docs or [], "answer": x.answer,
+                        "missingPoints": x.missing_points or [], "foundDocs": [] if hidden else x.found_docs or [],
+                        "answer": HIDDEN_ANSWER if hidden else x.answer,
                         "error": x.error, "seconds": x.seconds, "trend": trend})
     return {**_run_row(run), "previousRunId": str(prev_id) if prev_id else None, "results": results}

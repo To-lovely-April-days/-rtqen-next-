@@ -164,7 +164,7 @@ ul.rules li { margin-bottom: 3px; }
     var login = s.phase === 'need_login';
     $('login').hidden = !login;
     $('intro').hidden = login || s.enabled;
-    $('rev').textContent = s.autoApprove ? '' : '（和现在一样，要' + (s.approver || '主管') + '审核通过才入库）';
+    $('rev').textContent = '；没分享的只有你自己能看' + (s.autoApprove ? '' : '，分享给别人的改了以后要' + (s.approver || '主管') + '审核');
     $('copytag').textContent = d.copyTag; $('trash1').textContent = d.trashName;
     $('folder').hidden = login;
     $('root').textContent = s.enabled ? s.root : (chosen || d.defaultRoot);

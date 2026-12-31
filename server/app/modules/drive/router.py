@@ -127,8 +127,9 @@ def upload(
 
 @drive_router.patch("/files/{doc_id:uuid}", status_code=204)
 def update_file(doc_id: uuid.UUID, body: DriveFilePatch, me: CurrentUser = Depends(current_user),
-                db: Session = Depends(get_db)) -> Response:
-    service.update_file(db, me, doc_id, body)
+                db: Session = Depends(get_db), kb: KbGateway = Depends(get_kb_gateway),
+                storage: FileStorage = Depends(get_storage)) -> Response:
+    service.update_file(db, me, kb, storage, doc_id, body)
     return Response(status_code=204)
 
 

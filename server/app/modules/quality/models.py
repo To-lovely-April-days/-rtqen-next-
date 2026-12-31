@@ -126,6 +126,7 @@ class EvalResult(Base):
     ask_ok: Mapped[bool] = mapped_column(Boolean, default=True)
     missing_points: Mapped[list[str]] = mapped_column(JSONType, default=list)
     found_docs: Mapped[list[str]] = mapped_column(JSONType, default=list)
+    doc_ids: Mapped[list[str] | None] = mapped_column(JSONType)         # 用到了哪几份资料：后来收回分享的，看的时候不再露名字和回答
     answer: Mapped[str | None] = mapped_column(Text)
     error: Mapped[str | None] = mapped_column(Text)
     seconds: Mapped[float] = mapped_column(Float, default=0.0)

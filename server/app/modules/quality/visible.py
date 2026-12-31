@@ -6,6 +6,7 @@
 - 采购价（price）、材料估算卡：要有看采购价的权限；
 - 项目台账（ledger）：要能看台账；带金额的那种（记的是「机密」）还要看得了机密；
 - 资料（doc）：这份文件他现在打得开才给；找不到是哪份的不给；
+- 对话里带的附件、项目资料：是提问人自己的（可能就是从他资料夹里没分享的文件复制来的），不给；
 - 其余的看密级。
 
 看不了的依据不删掉，只留编号、种类、相关度和一句「你没有权限看」，这样「搜到几段、用上几段」照样对得上。
@@ -25,6 +26,7 @@ from sqlalchemy.orm import Session
 from app.core.deps import CurrentUser
 from app.modules.accounts.permissions import PermissionKeys as P
 from app.modules.documents.access import Access
+from app.modules.documents.enums import DocVisibility
 from app.modules.documents.models import Document
 from app.modules.prices import service as prices
 from app.modules.projects import service as projects
@@ -36,10 +38,11 @@ HIDDEN_VALUE = "（已隐去）"
 _PRICE_TOOLS = {"search_prices", "cost_estimate"}
 _LEDGER_TOOLS = {"query_projects"}
 _CASE_TOOLS = {"search_cases"}
+_FILE_TOOLS = {"read_attachments", "compare_documents", "translate_file", "view_image", "ocr_image"}
 # 只查公开资料的卡片：有看不了的依据时也还能给
 _PUBLIC_CARDS = {"webpage", "lit", "chem", "hazard"}
 # 这几样的搜索词、结果（「5 段」「0 条」）是看「当时怎么查的」要用的，留着；别的工具的说明和结果里可能就有数
-_SEARCH_TOOLS = {"search_knowledge", "search_documents", "search_standards", "read_document", "web_search", "open_webpage",
+_SEARCH_TOOLS = {"search_knowledge", "search_documents", "search_standards", "web_search", "open_webpage",
                  "search_literature", "search_prices", "query_projects", "search_cases"}
 
 
@@ -85,6 +88,8 @@ class Viewer:
             return self._doc(c.get("docId"))
         if kind == "web":
             return True
+        if kind == "attachment":
+            return False
         return self.me.can_see(level or "Internal")
 
     def _tool_ok(self, tool: Any) -> bool:
@@ -92,6 +97,8 @@ class Viewer:
             return self.price
         if tool in _LEDGER_TOOLS:
             return self.ledger
+        if tool in _FILE_TOOLS:
+            return False
         return self.cases if tool in _CASE_TOOLS else True
 
     def all_ok(self, payload: Any) -> bool:
@@ -102,6 +109,7 @@ class Viewer:
         ev = p.get("evidence") if isinstance(p.get("evidence"), dict) else {}
         return (all(self.card_ok(c) for c in _dicts(ev.get("used")) + _dicts(ev.get("other")))
                 and all(self._tool_ok(s.get("tool")) for s in _dicts(p.get("steps")))
+                and not _from_files(p)
                 and (self.price or all(a.get("kind") != "estimate" for a in _dicts(p.get("artifacts")))))
 
     def cut(self, payload: Any) -> Any:
@@ -138,6 +146,11 @@ class Viewer:
         return {**out, "detail": s.get("detail") if shown else None, "result": s.get("result") if shown else None}
 
 
+def _from_files(p: dict[str, Any]) -> bool:
+    """卡片上带着这个记号的：是拿对话里的附件算出来、做出来的（运行代码、做 PPT、改图）。"""
+    return any(a.get("fromFiles") for a in _dicts(p.get("artifacts")))
+
+
 def _load(payload: Any) -> Any:
     if isinstance(payload, str):
         try:
@@ -154,3 +167,33 @@ def for_viewer(db: Session, me: CurrentUser, payload: Any, answer: str | None,
     if v.all_ok(payload) and all(v.all_ok(p) for p in earlier):
         return payload, answer
     return v.cut(payload), HIDDEN_ANSWER
+
+
+def uses_private(db: Session, payloads: Iterable[Any]) -> bool:
+    """这几条回答里有没有用到没分享的文件，或者提问人自己带的附件。有的话，由它写出来的东西都不能给别人看。"""
+    docs: set[str] = set()
+    for payload in payloads:
+        p = _load(payload)
+        if not isinstance(p, dict):
+            continue
+        if any(s.get("tool") in _FILE_TOOLS for s in _dicts(p.get("steps"))) or _from_files(p):
+            return True
+        ev = p.get("evidence") if isinstance(p.get("evidence"), dict) else {}
+        for c in _dicts(ev.get("used")) + _dicts(ev.get("other")):
+            if c.get("kind") == "attachment":
+                return True
+            if (c.get("kind") or "doc") == "doc" and c.get("docId"):
+                docs.add(str(c["docId"]))
+    return bool(private_docs(db, docs))
+
+
+def private_docs(db: Session, doc_ids: Iterable[str]) -> set[str]:
+    """这些编号（我们的或知识库那边的）里，哪些是没分享的、或者已经找不到了的。"""
+    out = set()
+    for key in {str(x) for x in doc_ids}:
+        ours = _uuid(key)
+        vis = db.scalar(select(Document.visibility).where(
+            or_(Document.id == ours, Document.kb_doc_id == key) if ours else Document.kb_doc_id == key).limit(1))
+        if vis is None or vis == DocVisibility.OWNER:
+            out.add(key)
+    return out

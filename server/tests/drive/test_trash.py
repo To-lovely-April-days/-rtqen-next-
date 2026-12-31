@@ -13,7 +13,7 @@ from tests.drive.conftest import items, mkdir, names, put
 
 
 def _approved(client, admin_client, **kw) -> str:
-    doc = put(client, **kw)["id"]
+    doc = put(client, **{"visibility": "Department", **kw})["id"]
     assert approve(admin_client, doc) == 1
     return doc
 
@@ -36,12 +36,12 @@ def test_trash_takes_it_down_and_restore_needs_review_again(org, admin_client, k
     assert audit_rows("drive.delete")[-1].detail == {"title": "说明"}
     assert a.delete(f"/api/drive/files/{doc}").json()["code"] == "DOC_NOT_FOUND"      # 已经在回收站里了
 
-    # 找回：重新交主管审，审过之前还是查不到
+    # 找回：重新交主管审，审过之前别人还是查不到（自己能查，知识库那边开着）
     assert b.post(f"/api/drive/trash/{doc}/restore").json()["code"] == "DOC_NOT_FOUND"
     assert a.post(f"/api/drive/trash/{doc}/restore").status_code == 204
     d = doc_row(doc)
     assert (d.deleted_at, d.is_withdrawn, d.review, d.reviewed_at) == (None, False, "Pending", None)
-    assert not kb.docs[kb_doc_id].enabled and found_ids(b, "冷凝器 清洗") == set()
+    assert found_ids(b, "冷凝器 清洗") == set() and found_ids(a, "冷凝器 清洗") == {doc}
     assert audit_rows("drive.restore")[-1].detail == {"title": "说明", "review": "Pending"}
     # 再审过：不用重新送去读，直接放开
     assert approve(admin_client, doc) == 1

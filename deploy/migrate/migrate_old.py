@@ -184,6 +184,11 @@ def coerce(value: Any, column: Any, remap: dict[uuid.UUID, uuid.UUID]) -> Any:
 def transform_document(row: dict[str, Any]) -> bool:
     """文件的解析状态换成新系统里的样子。返回这份要不要重新送进知识库。"""
     status = row.get("parse_status")
+    if row.get("visibility") == "Owner" and row.get("review") != "Approved":
+        # 新系统里没分享的不用审：老库里等审的、被驳回的「本人和主管」，搬过来只有本人能看，自己直接能用
+        row.update(review="Approved", review_note=None, reviewed_by_id=None, reviewed_at=None)
+        if status == "NotParsed" and not str(row.get("file_key") or "").startswith(VIRTUAL_PREFIX):
+            status = "Parsed"                      # 老库里没过审的没送去读过：和读过的一样排队重新送
     row["kb_dataset_id"] = None
     row["kb_doc_id"] = None
     row["kb_enabled"] = False
@@ -229,7 +234,8 @@ def _batches(result: Any, size: int):  # noqa: ANN202
 
 
 def copy_table(name: str, src: Any, dst: Any, source_table: Any, target_table: Any, report: Report,
-               remap: dict[uuid.UUID, uuid.UUID], merge: bool, batch: int) -> TableReport:
+               remap: dict[uuid.UUID, uuid.UUID], merge: bool, batch: int,
+               known_docs: frozenset[uuid.UUID] = frozenset()) -> TableReport:
     from sqlalchemy import func, select
 
     tr = TableReport(name=name)
@@ -270,6 +276,9 @@ def copy_table(name: str, src: Any, dst: Any, source_table: Any, target_table: A
                 continue
             if name == "document" and transform_document(row):
                 report.documents_to_resend += 1
+            if name in ("doc_share", "document_kb") and row.get("document_id") in known_docs:
+                tr.skipped_existing += 1               # 新系统里已经有的文件：分享给谁以新系统里现在的为准
+                continue
             out.append(row)
         if not out:
             continue
@@ -291,6 +300,75 @@ def copy_table(name: str, src: Any, dst: Any, source_table: Any, target_table: A
             dst.execute(target_table.insert(), fresh)
             tr.inserted += len(fresh)
     return tr
+
+
+PRIVATE_NAME = "（没分享的文件）"
+NAME_KEYS = {"filename", "title", "name"}
+
+
+def hide_private(dst: Any, targets: dict[str, Any]) -> None:
+    """没分享的（老系统的「本人和主管」）搬过来只有本人能看：它的旧版一起收回，操作记录里的文件名也抹掉。"""
+    from sqlalchemy import select, update
+
+    d, log, share = targets["document"], targets["audit_log"], targets["doc_share"]
+    docs = {r.id: r for r in dst.execute(select(
+        d.c.id, d.c.replaces_id, d.c.uploaded_by_id, d.c.visibility, d.c.deleted_at, d.c.superseded_at, d.c.title, d.c.file_name))}
+    kids: dict[Any, list[Any]] = {}
+    for r in docs.values():
+        kids.setdefault(r.replaces_id, []).append(r.id)
+    private = {i for i, r in docs.items() if r.visibility == "Owner"}
+    now = datetime.now(timezone.utc)
+    for i in list(private):
+        top = docs[i]
+        if top.deleted_at is not None or top.superseded_at is not None:
+            continue                                   # 自己都不在用了，管不着别的版本
+        seen, edge = {i}, [i]
+        while edge:
+            near = {docs[x].replaces_id for x in edge} | {
+                k for x in edge for k in kids.get(x, []) if docs[k].superseded_at is not None}
+            edge = [x for x in near if x in docs and x not in seen and docs[x].uploaded_by_id == top.uploaded_by_id]
+            seen.update(edge)
+        for x in seen - {i}:
+            private.add(x)
+            values: dict[str, Any] = {"visibility": "Owner"}
+            if docs[x].superseded_at is None:
+                values.update(superseded_at=now, is_withdrawn=True)
+            dst.execute(update(d).where(d.c.id == x).values(**values))
+            dst.execute(share.delete().where(share.c.document_id == x))
+    if not private:
+        return
+    ids = {str(x).replace("-", "").lower() for x in private}
+    called = {n for x in private for n in (docs[x].title, docs[x].file_name) if n}
+    rows: list[tuple[Any, bool, dict[str, Any]]] = []
+    for row in dst.execute(select(log.c.id, log.c.target_id, log.c.detail).where(
+            log.c.action.like("doc.%") | log.c.action.like("drive.%") | (log.c.action == "publish.draft"))):
+        detail = row.detail
+        if isinstance(detail, str):
+            try:
+                detail = json.loads(detail)
+            except ValueError:
+                continue
+        if not isinstance(detail, dict):
+            continue
+        about = str(row.target_id or "").replace("-", "").lower() in ids
+        rows.append((row.id, about, detail))
+        if about:                                      # 改过名的：以前叫过什么也算
+            for k, v in detail.items():
+                if k.lower() in NAME_KEYS and isinstance(v, str) and v:
+                    called |= {v, Path(v).stem}
+    for row_id, about, detail in rows:
+        new: dict[str, Any] = {}
+        for k, v in detail.items():                    # 老系统写的是 FileName、Title 这种大写开头的
+            low = k.lower()
+            if about and low == "customername":
+                continue
+            if v and ((about and low in NAME_KEYS) or (low == "source" and v in called)):
+                v = PRIVATE_NAME
+            elif low == "titles" and isinstance(v, list):
+                v = [PRIVATE_NAME if x in called else x for x in v]
+            new[k] = v
+        if new != detail:
+            dst.execute(update(log).where(log.c.id == row_id).values(detail=new))
 
 
 def copy_files(src_dir: Path, dst_dir: Path, report: Report, apply: bool) -> None:
@@ -356,6 +434,9 @@ def migrate(source_url: str, target_url: str, *, apply: bool = False, merge: boo
                         f"新库里已经有 {users} 个账号了。要搬进一个已经在用的库，加 --merge"
                         "（公司、角色、账号按代号和账号名对上已有的）；否则请换一个空库。")
                 remap: dict[uuid.UUID, uuid.UUID] = {}
+                doc_t = targets["document"]
+                # 只在和 document 一起搬时跳过：分开搬的（先搬文件、后搬分享），这时文件已经在了，分享还是要搬
+                known = frozenset(r[0] for r in dst.execute(select(doc_t.c.id))) if "document" in names else frozenset()
                 for name in names:
                     if name not in targets:
                         report.problems.append(f"新系统里没有 {name} 这张表（那一块还没装），没搬。")
@@ -364,7 +445,9 @@ def migrate(source_url: str, target_url: str, *, apply: bool = False, merge: boo
                         report.tables.append(TableReport(name=name, in_source=False))
                         continue
                     report.tables.append(copy_table(name, src, dst, source_meta.tables[name], targets[name],
-                                                    report, remap, merge, batch))
+                                                    report, remap, merge, batch, known))
+                if {"document", "doc_share", "audit_log"} & set(names):
+                    hide_private(dst, targets)
                 if dst.dialect.name == "postgresql" and "audit_log" in names and apply:
                     # 操作记录的编号是自增的：把计数拨到最大编号后面，新记录才不会撞号
                     dst.execute(text("SELECT setval(pg_get_serial_sequence('audit_log', 'id'), "

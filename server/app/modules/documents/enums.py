@@ -33,7 +33,7 @@ class DocVisibility:
     COMPANY = "Company"          # 按密级和角色，公司里能查的人都能查
     DEPARTMENT = "Department"    # 上传人所在部门的人，加上他的主管
     DEPARTMENTS = "Departments"  # 指定的几个部门（含它们的下级部门），加上上传人和他的主管
-    OWNER = "Owner"              # 只有上传人和他的主管
+    OWNER = "Owner"              # 没分享：只有上传人自己，主管和资料管理员也看不到；不用审
     ALL = ("Company", "Department", "Departments", "Owner")
 
 
