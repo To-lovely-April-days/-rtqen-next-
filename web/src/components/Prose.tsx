@@ -21,6 +21,7 @@ import { visit } from 'unist-util-visit';
 import type { List, Root, Text, PhrasingContent } from 'mdast';
 import { Fence } from './code/Fence';
 import { chemText, normalizeMath } from './proseText';
+import { isLoopbackUrl } from '../lib/localUrl';
 
 function remarkChem() {
   return (tree: Root) => {
@@ -170,6 +171,9 @@ export function Prose({ text, onCite, style, flags, focus, live }: {
                   onClick={() => citeRef.current?.(cite)}>{children}</button>
               : <span className="pcite">{children}</span>;
           },
+          // 外站的图照常显示；指向这台电脑自己的不加载，只写图的说明（原因见 lib/localUrl.ts）
+          img: ({ src, alt, title }: ComponentProps<'img'>) => (typeof src === 'string' && isLoopbackUrl(src, location.href)
+            ? <span className="plink">{alt || '图片'}</span> : <img src={src} alt={alt} title={title} />),
           table: (p: ComponentProps<'table'>) => <div className="ptable-wrap"><table className="ptable" {...p} /></div>,
           td: ({ children, ...p }: ComponentProps<'td'>) => {
             const num = NUMERIC.test(textOf(children).trim());

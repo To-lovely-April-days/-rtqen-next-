@@ -2,6 +2,7 @@
 
 上传走员工上传那条路（内部资料库、交部门主管审；主管自己传的直接通过），再记上在哪个文件夹、谁能查
 （默认只有本人和主管）、第几版。删了进「最近删除」同时下架，30 天后彻底删掉；找回要重新审。
+直接传进资料库的文件（不在资料夹里的）删除、找回、30 天清理也走这里，规则一样：只能动自己传的。
 
 自己的随便管；主管能看本部门（含下级部门）每个人的、并在这里审；资料管理员能看全部。别人的资料夹只能看、不能动。
 
@@ -20,17 +21,18 @@ from sqlalchemy import exists, func, or_, select
 from sqlalchemy.orm import Session, aliased
 
 from app.core.audit import write_audit
+from app.core.beijing import beijing_now
 from app.core.db import new_id, utcnow
 from app.core.deps import CurrentUser
 from app.core.errors import ApiError
 from app.core.kb_gateway import KbGateway
 from app.modules.accounts.models import AppUser, Department
-from app.modules.accounts.permissions import UserKind
+from app.modules.accounts.permissions import PermissionKeys, UserKind
 from app.modules.documents import access as acc
 from app.modules.documents import kbsync
 from app.modules.documents import service as docs
 from app.modules.documents.enums import TRASH_DAYS, DocVisibility, ParseStatus, ReviewStatus
-from app.modules.documents.models import DocMetadata, DocShare, Document
+from app.modules.documents.models import DocMetadata, DocShare, Document, PublishRecord
 from app.modules.documents.storage import FileStorage
 from app.modules.drive import guess, vocab
 from app.modules.drive.models import DocFolder
@@ -268,6 +270,13 @@ def update_folder(db: Session, me: CurrentUser, folder_id: uuid.UUID, name: str 
     db.commit()
 
 
+def _to_trash(doc: Document, now: datetime) -> None:
+    """放进「最近删除」，同时下架。原来就被资料管理员下架了的记下来，找回时不能顺带又上架。"""
+    doc.withdrawn_before_trash = doc.is_withdrawn
+    doc.deleted_at = now
+    doc.is_withdrawn = True
+
+
 def delete_folder(db: Session, me: CurrentUser, kb: KbGateway, folder_id: uuid.UUID) -> int:
     """删文件夹：里面的文件都进「最近删除」（同时下架），文件夹本身（连同下面的）删掉。返回进了回收站几份。"""
     _my_folder(db, me, folder_id)
@@ -290,8 +299,7 @@ def delete_folder(db: Session, me: CurrentUser, kb: KbGateway, folder_id: uuid.U
         d.folder_id = None
         if d.deleted_at is not None or d.superseded_at is not None:
             continue
-        d.deleted_at = now
-        d.is_withdrawn = True
+        _to_trash(d, now)
         trashed.append(d)
     for f in all_folders:
         if f.id in gone:
@@ -314,6 +322,23 @@ def _my_live_file(db: Session, me: CurrentUser, doc_id: uuid.UUID) -> Document:
         Document.deleted_at.is_(None), Document.superseded_at.is_(None)))
     if doc is None:
         raise ApiError.rule("DOC_NOT_FOUND", "文件不存在，可能已经删了")
+    return doc
+
+
+def _my_deletable(db: Session, me: CurrentUser, doc_id: uuid.UUID) -> Document:
+    """能删到「最近删除」的：自己传的、没删、没被新版本换下来的，资料夹里的和直接进资料库的都算。"""
+    doc = db.scalar(select(Document).where(
+        Document.id == doc_id, Document.uploaded_by_id == me.id,
+        Document.deleted_at.is_(None), Document.superseded_at.is_(None)))
+    if doc is None:
+        raise ApiError.rule("DOC_NOT_FOUND", "文件不存在，可能已经删了")
+    if not doc.in_drive:
+        docs.ensure_kb_writable(doc.kb)
+        if doc.is_virtual:
+            raise ApiError.rule("VIRTUAL_DOC_NO_DELETE", "该条目由业务模块自动维护（故障案例等），请在对应模块中处理")
+        # 公开库里的发布副本归「发布」那一页管：从这里删了再找回，等于绕过了发布的确认
+        if db.scalar(select(PublishRecord.id).where(PublishRecord.public_doc_id == doc.id).limit(1)) is not None:
+            raise ApiError.rule("PUBLISHED_COPY", "这是发布到公开库的那一份，要拿下来请到「公开库发布」里撤回")
     return doc
 
 
@@ -348,7 +373,7 @@ def _remember_guess(db: Session, me: CurrentUser, doc: Document, old: Document |
         device = guess.pick(doc.file_name, devices) or (
             vocab.DEFAULT_DEVICE if vocab.DEFAULT_DEVICE in device_names or not device_names else device_names[0])
         customer = guess.pick(doc.file_name, customers) or vocab.UNKNOWN_CUSTOMER
-        year = guess.year(doc.file_name, datetime.now().year)
+        year = guess.year(doc.file_name, beijing_now().year)
     db.add(DocMetadata(document_id=doc.id, customer_name=customer, year=year, device_type=device,
                        doc_category=category))
 
@@ -451,9 +476,8 @@ def update_file(db: Session, me: CurrentUser, doc_id: uuid.UUID, patch: DriveFil
 
 def delete_file(db: Session, me: CurrentUser, kb: KbGateway, doc_id: uuid.UUID) -> None:
     """删到「最近删除」，库里同时下架。30 天内能找回。"""
-    doc = _my_live_file(db, me, doc_id)
-    doc.deleted_at = utcnow()
-    doc.is_withdrawn = True
+    doc = _my_deletable(db, me, doc_id)
+    _to_trash(doc, utcnow())
     db.commit()
     kbsync.apply_enabled(kb, doc)
     db.commit()
@@ -465,7 +489,7 @@ def delete_file(db: Session, me: CurrentUser, kb: KbGateway, doc_id: uuid.UUID) 
 def trash(db: Session, me: CurrentUser, kb: KbGateway, storage: FileStorage) -> list[dict[str, Any]]:
     """「最近删除」。过了 30 天的在这时候彻底删掉，原件一起（和老系统一样：本人打开这一页时才清）。"""
     cutoff = utcnow() - timedelta(days=TRASH_DAYS)
-    mine = [Document.in_drive.is_(True), Document.uploaded_by_id == me.id, Document.deleted_at.is_not(None)]
+    mine = [Document.uploaded_by_id == me.id, Document.deleted_at.is_not(None)]
     expired = db.scalars(select(Document.id).where(*mine, Document.deleted_at < cutoff)).all()
     for doc_id in expired:
         try:
@@ -473,31 +497,37 @@ def trash(db: Session, me: CurrentUser, kb: KbGateway, storage: FileStorage) -> 
         except ApiError:
             db.rollback()   # 正在解析之类，下次再删
     rows = db.scalars(select(Document).where(*mine).order_by(Document.deleted_at.desc())).all()
-    return file_rows(db, rows)
+    in_drive = {d.id: d.in_drive for d in rows}
+    return [r | {"inDrive": in_drive[r["id"]]} for r in file_rows(db, rows)]
 
 
 def _my_trashed(db: Session, me: CurrentUser, doc_id: uuid.UUID) -> Document:
     doc = db.scalar(select(Document).where(
-        Document.id == doc_id, Document.in_drive.is_(True), Document.uploaded_by_id == me.id,
-        Document.deleted_at.is_not(None)))
+        Document.id == doc_id, Document.uploaded_by_id == me.id, Document.deleted_at.is_not(None)))
     if doc is None:
         raise ApiError.rule("DOC_NOT_FOUND", "「最近删除」里没有这个文件")
     return doc
 
 
 def restore(db: Session, me: CurrentUser, kb: KbGateway, storage: FileStorage, doc_id: uuid.UUID) -> None:
-    """找回。找回后重新交主管审（主管自己的直接算通过）；本来就没过审的照旧。"""
+    """找回，回到原来的地方。找回等于重新交一次：要主管再审，上传时本来就直接通过的（主管自己的、
+    资料管理员传进资料库的）照样直接通过；本来就没过审的照旧。删之前已经被资料管理员下架的，找回来还是下架着，
+    只有资料管理员能重新上架。"""
     doc = _my_trashed(db, me, doc_id)
+    if not doc.in_drive:
+        docs.ensure_kb_writable(doc.kb)
     if doc.folder_id is not None and db.scalar(select(DocFolder.id).where(
             DocFolder.id == doc.folder_id, DocFolder.owner_id == me.id)) is None:
         doc.folder_id = None   # 原来的文件夹删了：放回最外层
-    taken = _taken_names(db, me, doc.folder_id, doc.id)
+    taken = _taken_names(db, me, doc.folder_id, doc.id) if doc.in_drive else []   # 资料库里不管重名
     if _is_taken(doc.file_name, taken):
         doc.file_name = guess.copy_name(doc.file_name, taken)
         doc.title = _stem(doc.file_name)
     doc.deleted_at = None
-    doc.is_withdrawn = False
-    auto = acc.approver_for(db, me.id, me.company_id).auto_approve
+    doc.is_withdrawn = doc.withdrawn_before_trash
+    doc.withdrawn_before_trash = False
+    by_admin = not doc.in_drive and me.has(PermissionKeys.CORPUS_MANAGE)
+    auto = by_admin or acc.approver_for(db, me.id, me.company_id).auto_approve
     if doc.review == ReviewStatus.APPROVED and not auto:
         doc.review = ReviewStatus.PENDING
         doc.review_note = None
@@ -505,7 +535,9 @@ def restore(db: Session, me: CurrentUser, kb: KbGateway, storage: FileStorage, d
         doc.reviewed_at = None
     db.commit()
     # 还是「已通过」的（主管自己的）：没进过知识库的补送一次，进过的把开关对上；要重新审的先关着
-    if doc.review == ReviewStatus.APPROVED and not doc.kb_doc_id and doc.parse_status == ParseStatus.NOT_PARSED:
+    # （资料管理员传进资料库、还没点「提交解析」的不替他送，和刚传完时一样）
+    if (doc.review == ReviewStatus.APPROVED and not doc.kb_doc_id and doc.parse_status == ParseStatus.NOT_PARSED
+            and not by_admin):
         docs._push_safely(db, kb, storage, doc, me.id)
     else:
         kbsync.apply_enabled(kb, doc)
@@ -577,10 +609,4 @@ def shared(db: Session, me: CurrentUser, kind: str | None, q: str | None) -> lis
 
 def departments(db: Session, me: CurrentUser) -> list[dict[str, Any]]:
     """选「指定部门」用的部门树（本公司），带每个部门现在有几个人。"""
-    members = dict(db.execute(select(AppUser.department_id, func.count(AppUser.id)).where(
-        AppUser.company_id == me.company_id, AppUser.is_active.is_(True), AppUser.department_id.is_not(None))
-        .group_by(AppUser.department_id)).all())
-    rows = db.scalars(select(Department).where(Department.company_id == me.company_id)
-                      .order_by(Department.sort_order, Department.name)).all()
-    return [{"id": d.id, "name": d.name, "parentId": d.parent_id, "members": int(members.get(d.id, 0))}
-            for d in rows]
+    return docs.share_departments(db, me)

@@ -3,9 +3,11 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import signal
 import time
 import uuid
+from datetime import datetime, timezone
 
 import pytest
 from sqlalchemy import select
@@ -40,6 +42,17 @@ def wait_for(cond, timeout: float = 15.0):
 @pytest.fixture()
 def user(make_user):
     return make_user(permissions=["qa.internal"])
+
+
+def test_model_is_told_beijing_time(live, user, fake_services, monkeypatch):
+    """服务器容器的时区是 UTC；goose 告诉模型的「现在」要是北京时间，不然早上 8 点以前「今天」会写成昨天。"""
+    monkeypatch.setenv("TZ", "UTC")
+    live.ask(live.login(user.username), "你好")
+    sent = json.dumps([r["body"] for r in read_jsonl(fake_services.log_dir / "requests.jsonl")], ensure_ascii=False)
+    stamps = re.findall(r"<current-time>(.*?)</?current-time>", sent)
+    assert stamps and all("+08:00" in s for s in stamps), stamps
+    told = datetime.fromisoformat(re.sub(r" ([+-])", r"\1", stamps[-1].strip()))
+    assert abs((told - datetime.now(timezone.utc)).total_seconds()) < 120
 
 
 def test_hello_turn(live, user, fake_services):

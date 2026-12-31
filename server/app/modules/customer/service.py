@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 
 from app.core import runtime_config
 from app.core.audit import write_audit
+from app.core.beijing import beijing_now
 from app.core.db import Base, new_id, utcnow
 from app.core.deps import CurrentUser
 from app.core.errors import ApiError
@@ -152,7 +153,7 @@ def new_ticket(db: Session, *, customer_no: str, device_no: str, description: st
                first: dict[str, Any]) -> Ticket:
     """建一张工单并提交。单号：数一数今年已有几张再加一；撞了号靠唯一索引拦住，换下一个号再试。"""
     prefix = runtime_config.get_str(db, CONFIG_TICKET_NO_PREFIX, "RT")
-    head = f"{prefix}-{utcnow().year}-"
+    head = f"{prefix}-{beijing_now().year}-"
     for attempt in range(7):
         seq = (db.scalar(select(func.count()).select_from(Ticket)
                          .where(Ticket.ticket_no.startswith(head, autoescape=True))) or 0) + 1 + attempt

@@ -214,7 +214,7 @@ func wndProc(h, m, wp, lp uintptr) uintptr {
 			chromium.Focus()
 		}
 	case wmGetMinMaxInfo:
-		info := (*minMaxInfo)(unsafe.Pointer(lp))
+		info := *(**minMaxInfo)(unsafe.Pointer(&lp)) // lp 本身就是系统给的地址
 		if compact {
 			info.minTrackSize = point{int32(320 * scale), int32(220 * scale)}
 		} else {
@@ -447,8 +447,8 @@ type browseInfo struct {
 	image   int32
 }
 
-// ChooseFolder 让用户选一个文件夹；没选返回空。在自己的线程上弹，不占窗口的线程。
-func ChooseFolder(start string) string {
+// ChooseFolder 让用户选一个文件夹；没选返回空。在自己的线程上弹，不占窗口的线程。确定按钮上的字这个窗口改不了，button 不用。
+func ChooseFolder(title, button, start string) string {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	if r, _, _ := pCoInitializeEx.Call(0, 2); r == 0 || r == 1 { // 单线程套间；S_OK 或 S_FALSE 都要配一次反初始化
@@ -458,7 +458,7 @@ func ChooseFolder(start string) string {
 	bi := browseInfo{
 		owner:   hwnd,
 		display: &display[0],
-		title:   u16("同步文件夹放在哪"),
+		title:   u16(title),
 		flags:   0x0001 | 0x0040, // 只能选真的文件夹 | 新样式（能新建文件夹）
 	}
 	pidl, _, _ := pSHBrowseForFolder.Call(uintptr(unsafe.Pointer(&bi)))

@@ -8,17 +8,22 @@ import { SYNC_LABEL, SYNC_PILL_STYLE } from '../../lib/types';
 import type { CaseDetailData, CaseSyncStatus, SensitiveHit } from '../../lib/types';
 import { ErrorBox, Spinner } from '../../components/Common';
 import { Icon } from '../../components/Icons';
+import { useAuth } from '../../lib/auth';
+import { formatDate } from '../../lib/time';
 
-const STEPS = [
+/** hq：全集团共用这一套（自己就是总部），没有上传、下发这两步，审过就能查到。 */
+const stepsOf = (hq: boolean) => [
   { name: '本地录入', note: '写入本公司私有库，立即可检索' },
-  { name: '提交总部', note: '经与共享库同步相同的通道上传' },
+  { name: '提交总部', note: hq ? '交给总部的审核人' : '经与共享库同步相同的通道上传' },
   { name: '总部审核', note: '审核人可查看、修改、通过或驳回' },
-  { name: '并入共享库', note: '标注来源公司与录入时间，随下次同步下发' },
+  { name: '并入共享库', note: hq ? '标注来源公司与录入时间，各公司马上能查到' : '标注来源公司与录入时间，随下次同步下发' },
 ];
 const STEP_AT: Record<CaseSyncStatus, number> = { Local: 0, Pending: 1, Rejected: 2, Shared: 3 };
 
 export default function CaseDetailPage() {
   const { caseId = '' } = useParams();
+  const hq = !!useAuth().profile?.isHeadquarters;
+  const STEPS = stepsOf(hq);
   const nav = useNavigate();
   const qc = useQueryClient();
   const [hits, setHits] = useState<SensitiveHit[] | null>(null); // 敏感检测结果（提交前）
@@ -113,8 +118,8 @@ export default function CaseDetailPage() {
             {c.spareParts && <Section title="所用备件">{mark(c.spareParts, hits)}</Section>}
             {extra.map(([k, v]) => <Section key={k} title={k}>{mark(v, hits)}</Section>)}
             <div style={{ display: 'flex', alignItems: 'center', gap: 14, paddingTop: 6, borderTop: '1px solid var(--line-soft)' }}>
-              <span className="m" style={{ fontSize: 11.5, color: 'var(--ink-3)' }}>录入 {c.createdAt.slice(0, 10)}</span>
-              <span className="m" style={{ fontSize: 11.5, color: 'var(--ink-3)' }}>更新 {c.updatedAt.slice(0, 10)}</span>
+              <span className="m" style={{ fontSize: 11.5, color: 'var(--ink-3)' }}>录入 {formatDate(c.createdAt)}</span>
+              <span className="m" style={{ fontSize: 11.5, color: 'var(--ink-3)' }}>更新 {formatDate(c.updatedAt)}</span>
               {c.sourceCompany && <span style={{ fontSize: 11.5, color: 'var(--ink-3)' }}>来源公司 {c.sourceCompany}</span>}
             </div>
           </div>
@@ -148,7 +153,7 @@ export default function CaseDetailPage() {
             </div>
 
             {/* 状态面板 + 主动作 */}
-            {hits === null && <StatePanel c={c} busy={actBusy} onSubmit={beginSubmit} onWithdraw={withdraw} onEdit={() => nav(`/cases/${caseId}/edit`)} />}
+            {hits === null && <StatePanel c={c} hq={hq} busy={actBusy} onSubmit={beginSubmit} onWithdraw={withdraw} onEdit={() => nav(`/cases/${caseId}/edit`)} />}
 
             {/* 提交前敏感检测结果（FR-8.3） */}
             {hits !== null && (
@@ -194,8 +199,8 @@ export default function CaseDetailPage() {
   );
 }
 
-function StatePanel({ c, busy, onSubmit, onWithdraw, onEdit }: {
-  c: CaseDetailData; busy: boolean;
+function StatePanel({ c, hq, busy, onSubmit, onWithdraw, onEdit }: {
+  c: CaseDetailData; hq: boolean; busy: boolean;
   onSubmit: () => void; onWithdraw: () => void; onEdit: () => void;
 }) {
   const P: Record<CaseSyncStatus, { style: React.CSSProperties; title: string; body: string }> = {
@@ -206,13 +211,13 @@ function StatePanel({ c, busy, onSubmit, onWithdraw, onEdit }: {
     },
     Pending: {
       style: { background: 'var(--cls-int-bg)', border: '1px solid var(--cls-int-line)', color: 'var(--cls-int-fg)' },
-      title: `已于 ${c.updatedAt.slice(0, 10)} 提交，待总部审核`,
+      title: `已于 ${formatDate(c.updatedAt)} 提交，待总部审核`,
       body: '审核期间本公司检索不受影响。审核人可以修改后再通过，通过或驳回都会回传结果。',
     },
     Shared: {
       style: { background: '#e6f2ec', border: '1px solid #c2ded1', color: '#1c6b45' },
       title: '已并入集团共享库',
-      body: '共享库中标注来源公司与录入时间，随下次同步下发各公司。本地这份是正本，共享库那份是副本，两者独立；修改本地后如需更新共享库，再次提交即可。',
+      body: (hq ? '共享库中标注来源公司与录入时间，各公司都能查到。' : '共享库中标注来源公司与录入时间，随下次同步下发各公司。') + '本地这份是正本，共享库那份是副本，两者独立；修改本地后如需更新共享库，再次提交即可。',
     },
     Rejected: {
       style: { background: 'var(--cls-conf-bg)', border: '1px solid var(--cls-conf-line)', color: 'var(--cls-conf-fg)' },

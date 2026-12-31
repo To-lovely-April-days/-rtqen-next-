@@ -76,6 +76,7 @@ JWT_ALLOW_INSECURE_DEV_KEY=true \
 | `GOOSE_DEVELOPER_TOOLS` | 空 | goose 自带的「跑命令、写文件」开哪几个，逗号隔开（如 `shell,write`）。空着就不开。**要 `GOOSE_RUNNER=docker`**，不然启动直接报错（开着 `JWT_ALLOW_INSECURE_DEV_KEY` 的本机开发除外） |
 | `STEWARD_MCP_URL` | `http://127.0.0.1:8290/mcp` | 我们自己的工具对 goose 的地址。后端不听在 8290（容器里是 8080）就必须配 |
 | `SKILLS_DIR` | 仓库根的 `skills/` | 系统自带的技能和每条对话都要守的规矩（`_system/规矩.md`）放哪。镜像里是 `/app/skills` |
+| `LOCAL_GOOSE_DIR` | `/app/goose-client` | 给同事电脑下载的 goose 程序包放哪（`deploy/goose-client` 里的脚本取来的） |
 | `CHAT_MAX_RUNNING` | `6` | 同时在答的对话最多几路（多的排队），免得把模型打满 |
 | `CHAT_ASK_MINUTES` | `30` | 助手停下来问「让不让用这个工具」，这么久没人答就当不同意、这一轮结束 |
 
@@ -259,7 +260,7 @@ def test_only_purchasing_sees_prices(auth_client):
 
 ### 资料（`app/modules/documents`）
 
-- 接口前缀：`/api/kbs`（资料库）、`/api/documents`（上传、清单、审核 `review/*`、撤回、换新版、`{id}/chunks` 看解析出来的分块）、`/api/files`（下载、`{id}/images` 看配图）、`/api/my-files`（我传的）、`/api/publish`（对外发布）、`/api/retrieve`（查资料）
+- 接口前缀：`/api/kbs`（资料库）、`/api/documents`（上传、清单、审核 `review/*`、撤回、换新版、`{id}/share` 设谁能查：全公司或指定部门、`{id}/chunks` 看解析出来的分块）、`/api/files`（下载、`{id}/images` 看配图）、`/api/my-files`（我传的）、`/api/publish`（对外发布）、`/api/retrieve`（查资料）
 - 上传只收「放哪个库」「密级」两样（已定不做那一大张信息表）；改分块（改字、合并、拆开）没有做，分块在知识库那边只能看
 - `app.modules.documents.wiring.wire()`：启动时（这块的 `on_startup`）把两件事接上——给组织那块登记文件审批、把工具那块查资料的范围换成按密级 / 公司 / 部门 / 审核状态算的真实现。
   **测试里要用到这两样接好的样子，得自己调 `wiring.wire()`，用完 `wiring.unwire()`**（`TestClient(app)` 不用 `with` 时启停钩子不会跑）
@@ -282,7 +283,19 @@ def test_only_purchasing_sees_prices(auth_client):
   - `session_for_tool(db, me)`：工具里拿到「现在在哪条对话里」；`app.modules.chat.turns.turn_context(session_id)`：这一问带的设置
   - `app.goose.translate.register_tool_labels({"price_search": "查价格"})`：工具在界面上显示的名字（用 `@tool(label=...)` 登记的工具自动带上，不用再调）
 
-- 两种「停下来问用户」，界面上都是一张能点的卡（`ask`）：goose 问让不让用工具（`GOOSE_MODE=approve`，goose 挂着等回话），和工具自己要问（`ToolOutcome.ask`，如 `ask_user`；这一轮停掉，用户的回答是下一问）
+- 两种「停下来问用户」，界面上都是一张能点的卡（`ask`）：goose 问让不让用工具（`GOOSE_MODE=approve`，goose 挂着等回话），和工具自己要问（`ToolOutcome.ask`，如 `ask_user`；这一轮停掉，用户的回答是下一问）。goose 一次问几件的话排队，答完一张出下一张
+
+### 本机助手（`app/modules/local_goose`）
+
+goose 跑在同事自己的电脑上，后端照旧管对话、权限、记录。三边怎么说好的在 `docs/本机助手接口.md`，改之前先看它。
+
+- `GET /api/local-goose/link`（WebSocket，客户端主动连）、`POST /api/local-goose/model/v1/chat/completions`、`/api/local-goose/mcp`、`GET /api/local-goose/package/{version}/{platform}`
+- `link.py`：一根线（`LocalLink`）、线那头的 goose（`LocalGoose`，用法和 `GooseInstance` 一样）、现在连着的线（`links`，只在内存里：**后端只能跑一个进程**，对话本来也是这样）；`gate.py`：每次都问的把关、确认卡、没问过就跑了的发现；`files.py`：把规矩和技能送过去；`service.py`：开始作答之前先查那台电脑能不能用
+- 对话接口多的：`completions` 可以带 `local: {deviceId}`（只在新对话里看）；清单、时间线、`meta` 事件带 `local`；`answer` 可以带 `askId`（卡片有 `action` 时必须带）
+- 从头走到尾的检查在客户端那边：`client/tools/check-local.py`（真的客户端、真后端、真 goose、假模型）
+- 换 goose 版本：`link.py` 的 `GOOSE_VERSION`、`deploy/goose-client/fetch_goose_client.py`、客户端的 `pins.go` 要一起换
+
+`qa_session` 上多的三列（`local_device_id`、`local_device_name`、`local_folder`），已经建过库的启动时自己补上，不用手工加。
 
 ### 对话的附件、做出来的文件（`app/modules/attachments`）
 

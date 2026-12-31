@@ -9,8 +9,7 @@
 # 门铃钥匙（让没登录过的电脑能够着公司服务器的登录入口）不在仓库里：放在 ~/.rtqen-build/doors/*.conf，
 # 打包时编进程序；没有这个目录就打一个不带门铃钥匙的版本（只能用钥匙激活，开发时用）。门铃钥匙在别处的用 DOORS_DIR=文件夹 指。
 #
-# WITH_GOOSE=1 ./build.sh   把 goose（本机助手的内核）一起带上，包会大很多（一份就有 180 MB 左右）。本机助手还没有做完，平时不要带。
-#   goose 由 tools/fetch_goose.py 取到 ~/.rtqen-build/goose/版本/；已经备好的用 GOOSE_DIR=文件夹 指（里面是 goose-arm64、goose-amd64、goose.exe）
+# goose（本机助手的内核）不打在里面：同事第一次用时软件自己从公司服务器下，校验值写在 internal/localgoose/pins.go。
 set -euo pipefail
 cd "$(dirname "$0")"
 export PATH="$HOME/.local/go/bin:$PATH"
@@ -23,7 +22,6 @@ BUNDLE_ID=com.rtqen.client
 OUT=dist
 TMP="$OUT/.tmp"
 DOORS_DIR="${DOORS_DIR:-$HOME/.rtqen-build/doors}"
-WITH_GOOSE="${WITH_GOOSE:-}"
 rm -rf "$OUT"
 mkdir -p "$TMP"
 
@@ -65,25 +63,13 @@ licenses() {
         cat "$dir/webviewloader/sdk/LICENSE.txt"
       fi
     done
-    if [ -n "$WITH_GOOSE" ]; then
-      echo
-      echo "======== goose（https://github.com/aaif-goose/goose）========"
-      echo "Apache License 2.0。许可全文和上面 gVisor 那一份里的 Apache License 2.0 相同。"
-    fi
+    echo
+    echo "======== goose（https://github.com/aaif-goose/goose，第一次用本机助手时下载）========"
+    echo "Apache License 2.0。许可全文和上面 gVisor 那一份里的 Apache License 2.0 相同。"
   } > "$out.new"
   mv "$out.new" "$out"
 }
 licenses
-
-# ---- 自带的 goose：$1 是 mac 或 windows，备好以后 GOOSE_DIR 里就有要用的程序 ----
-GOOSE_GIVEN="${GOOSE_DIR:-}"
-goose_ready() {
-  [ -z "$GOOSE_GIVEN" ] || return 0
-  local ver
-  ver="$(sed -n 's/^VERSION = "\(.*\)"$/\1/p' tools/fetch_goose.py)"
-  GOOSE_DIR="$HOME/.rtqen-build/goose/$ver"
-  python3 tools/fetch_goose.py "$1" "$GOOSE_DIR"
-}
 
 # ---- 图标：从一张方图裁出各个尺寸 ----
 go run ./tools/mkicon assets/icon-source.png "$TMP/icons" >/dev/null
@@ -132,15 +118,6 @@ build_mac() {
 </dict>
 </plist>
 EOF
-  if [ -n "$WITH_GOOSE" ]; then
-    goose_ready mac
-    mkdir -p "$app/Contents/Helpers"
-    for arch in arm64 amd64; do
-      install -m 755 "$GOOSE_DIR/goose-$arch" "$app/Contents/Helpers/goose-$arch"
-      codesign --force --sign - "$app/Contents/Helpers/goose-$arch" >/dev/null 2>&1 # 里面的先签，再签外面的
-    done
-  fi
-
   # 没有苹果的开发者签名，只做本机签名（Apple 芯片上不签名的程序根本不让运行）
   codesign --force --sign - "$app" >/dev/null 2>&1
   ditto -c -k --keepParent "$app" "$OUT/$NAME-mac-$VERSION.zip"
@@ -161,15 +138,6 @@ build_windows() {
   CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "$LDFLAGS -H windowsgui" -o "$OUT/$NAME.exe" ./cmd/rtqen
   rm -f cmd/rtqen/rsrc_windows_amd64.syso
   echo "   $OUT/$NAME.exe"
-  if [ -n "$WITH_GOOSE" ]; then
-    # 带 goose 的不再是一个文件：RTQEN.exe 旁边要有 goose 文件夹，所以打成 zip，解开以后整个文件夹一起放
-    goose_ready windows
-    mkdir -p "$OUT/$NAME/goose"
-    cp "$OUT/$NAME.exe" "$OUT/$NAME/"
-    cp "$GOOSE_DIR/goose.exe" "$OUT/$NAME/goose/"
-    ditto -c -k --keepParent "$OUT/$NAME" "$OUT/$NAME-windows-$VERSION.zip"
-    echo "   $OUT/$NAME-windows-$VERSION.zip（带 goose 的发这个）"
-  fi
 }
 
 case "$WHAT" in

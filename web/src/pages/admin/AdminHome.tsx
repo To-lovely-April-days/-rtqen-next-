@@ -12,6 +12,7 @@ import { Perm, TICKET_LABEL } from '../../lib/types';
 import type { ApprovalSummary, CaseRow, CustomerRequestRow, DocRow, TermRow, TicketRow } from '../../lib/types';
 import { Icon } from '../../components/Icons';
 import { HEAD_REVIEW_API } from './reviewApi';
+import { addDays, daysAgo, formatCnDay, formatMonthDay, relativeTime, today as todayDate, weekday } from '../../lib/time';
 
 // ── 接口返回 ─────────────────────────────────────────
 interface OpsAlert { kind: string; runId: string; startedAt: string; error: string | null; consecutiveFailures: number; acknowledgedAt: string | null }
@@ -42,24 +43,9 @@ const BACKUP_LABEL: Record<string, string> = { LocalIncremental: '本地增量',
 const WEEKDAY = '日一二三四五六';
 const DAY = 86_400_000;
 
-function startOfWeek(d: Date): Date {
-  const x = new Date(d.getFullYear(), d.getMonth(), d.getDate());
-  x.setDate(x.getDate() - ((x.getDay() + 6) % 7));   // 周一为一周开始，与服务端统计口径一致
-  return x;
-}
-const ymd = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-
-function when(iso: string | null | undefined): string {
-  if (!iso) return '';
-  const t = new Date(iso);
-  if (Number.isNaN(t.getTime())) return '';
-  const now = new Date();
-  const hm = `${String(t.getHours()).padStart(2, '0')}:${String(t.getMinutes()).padStart(2, '0')}`;
-  if (t.toDateString() === now.toDateString()) return `今天 ${hm}`;
-  const y = new Date(now); y.setDate(now.getDate() - 1);
-  if (t.toDateString() === y.toDateString()) return `昨天 ${hm}`;
-  return `${t.getMonth() + 1}/${t.getDate()}`;
-}
+/** 12/31，不带前面的 0 */
+const shortDay = (day: string) => formatMonthDay(day, '/').split('/').map(Number).join('/');
+const when = (iso: string | null | undefined): string => relativeTime(iso, shortDay);
 
 const mb = (n: number) => (n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
 
@@ -169,21 +155,19 @@ function HoursCard({ t }: { t: Today | undefined }) {
 /** 近 5 周每天用量：圆里是当天调用次数，越多颜色越深；周末浅灰；今天红色；还没到的日子虚线圈。 */
 function CalendarCard({ days }: { days: { date: string; total: number }[] }) {
   const byDate = new Map(days.map((d) => [d.date, d.total]));
-  const now = new Date();
-  const today = ymd(now);
-  const start = startOfWeek(now); start.setDate(start.getDate() - 28);
-  const cells = Array.from({ length: 35 }, (_, i) => { const d = new Date(start); d.setDate(d.getDate() + i); return d; });
-  const hi = Math.max(1, ...cells.filter((d) => d.getDay() % 6 !== 0).map((d) => byDate.get(ymd(d)) ?? 0));
+  const now = todayDate();
+  const monday = addDays(now, -((weekday(now) + 6) % 7));   // 周一为一周开始，与服务端统计口径一致
+  const cells = Array.from({ length: 35 }, (_, i) => addDays(monday, i - 28));
+  const hi = Math.max(1, ...cells.filter((d) => weekday(d) % 6 !== 0).map((d) => byDate.get(d) ?? 0));
   const level = (n: number) => (n === 0 ? 0 : n / hi < 0.35 ? 1 : n / hi < 0.6 ? 2 : n / hi < 0.85 ? 3 : 4);
   return (
     <Card icon="calendar" title="近 5 周每天用量">
       <div className="ac-cal">
         {'一二三四五六日'.split('').map((w) => <span key={w} className="ac-cal-w">{w}</span>)}
-        {cells.map((d) => {
-          const key = ymd(d);
+        {cells.map((key) => {
           const n = byDate.get(key) ?? 0;
-          const cls = key === today ? 'today' : key > today ? 'future' : d.getDay() % 6 === 0 ? 'weekend' : `l${level(n)}`;
-          return <span key={key} className="ac-cal-c"><i className={cls} title={`${d.getMonth() + 1}/${d.getDate()} · ${n} 次`}>{key > today ? '' : n || ''}</i></span>;
+          const cls = key === now ? 'today' : key > now ? 'future' : weekday(key) % 6 === 0 ? 'weekend' : `l${level(n)}`;
+          return <span key={key} className="ac-cal-c"><i className={cls} title={`${shortDay(key)} · ${n} 次`}>{key > now ? '' : n || ''}</i></span>;
         })}
       </div>
       <div className="ac-cal-l">少<i className="l1" /><i className="l2" /><i className="l3" /><i className="l4" />多<span><i className="today" />今天</span></div>
@@ -278,7 +262,7 @@ export function AdminHome() {
   };
 
   if (!profile) return null;
-  const now = new Date();
+  const now = Date.now();
 
   // ── 要处理（别处没单独列的待办，最急的排前面）──────────
   const docRows = docs.data ?? [];
@@ -291,9 +275,9 @@ export function AdminHome() {
   if (canCorpus && failed.length > 0) todo.push({ icon: 'warn', title: `${failed.length} 份文件解析失败`, sub: failed[0].parseError ?? (failed[0].title || failed[0].fileName), action: '处理', to: '/admin/corpus' });
   const remote = backup.data?.rows.find((r) => r.kind === 'RemoteFull');
   if (canOps && remote && !remote.configured) todo.push({ icon: 'database', title: '异地备份还没配置', sub: '服务器硬盘坏了，数据只有本机这一份', action: '去配置', to: '/admin/settings' });
-  if (canOps && (consistency.data?.inconsistent ?? 0) > 0) todo.push({ icon: 'database', title: `${consistency.data!.inconsistent} 个分块要重建向量`, sub: `模型 ${consistency.data!.currentModel}`, action: '去看', to: '/admin/settings' });
+  if (canOps && (consistency.data?.inconsistent ?? 0) > 0) todo.push({ icon: 'database', title: `${consistency.data!.inconsistent} 份文件和知识库对不上`, sub: '可能搜不到，或者搜到旧内容', action: '去看', to: '/admin/settings' });
   if (canCorpus && pending.length > 0) {
-    const days = Math.floor((now.getTime() - new Date(pending[0].uploadedAt).getTime()) / DAY);
+    const days = daysAgo(pending[0].uploadedAt);
     todo.push({ icon: 'upload', title: `${pending.length} 份上传等审核`, sub: days >= 1 ? `最早的等了 ${days} 天` : '今天传的', action: '审核', to: '/admin/corpus?tab=review' });
   }
   if (canCorpus && (qOpen.data?.open ?? 0) > 0) todo.push({ icon: 'thumbDown', title: `${qOpen.data!.open} 条回答没帮上`, sub: '看看是缺资料还是答错了', action: '查看', to: '/admin/quality' });
@@ -408,7 +392,7 @@ export function AdminHome() {
   if (canTickets) {
     const all = tickets.data ?? [];
     const open = all.filter((t) => t.status !== 'Resolved' && t.status !== 'Closed');
-    const late = open.filter((t) => now.getTime() - new Date(t.createdAt).getTime() > 2 * DAY);
+    const late = open.filter((t) => now - new Date(t.createdAt).getTime() > 2 * DAY);
     const sorted = [...late, ...open.filter((t) => !late.includes(t)).sort((a, b) => b.createdAt.localeCompare(a.createdAt))];
     if (open.length > 0) facts.push(<><B>{open.length} 张</B>工单没结{late.length > 0 && <>，其中 <B>{late.length} 张</B>超过 48 小时</>}</>);
     cards.push({
@@ -509,12 +493,12 @@ export function AdminHome() {
       </table>
     </Card>
   ) : null;
-  // 右栏「系统」：对话模型、向量、备份，名字 — 值
+  // 右栏「系统」：对话模型、知识库、备份，名字 — 值
   const sysCard = canOps ? (
     <Card icon="settings" title="系统" right={<More to="/admin/settings">系统设置</More>}>
       <Rows rows={[
         ['对话模型', m ? <><i className={'ac-dot ' + (m.online || m.mode === 'stub' ? 'ok' : 'bad')} />{m.name || '—'}{!m.online && m.mode !== 'stub' ? ' · 不在线' : ''}</> : '—'],
-        ['向量', consistency.data ? <>{consistency.data.currentModel} · <span className="ac-mono">{consistency.data.totalChunks.toLocaleString()}</span> 块{consistency.data.inconsistent > 0 ? <span className="ac-bad"> · {consistency.data.inconsistent} 块要重建</span> : ''}</> : '—'],
+        ['知识库', consistency.data ? <>{consistency.data.currentModel} · <span className="ac-mono">{consistency.data.totalChunks.toLocaleString()}</span> 份{consistency.data.inconsistent > 0 ? <span className="ac-bad"> · {consistency.data.inconsistent} 份对不上</span> : ''}</> : '—'],
         ...(backup.data?.rows ?? []).map((r): [ReactNode, ReactNode] => [
           BACKUP_LABEL[r.kind] ?? r.kind,
           !r.configured ? <span className="ac-mute">没配置</span>
@@ -531,7 +515,7 @@ export function AdminHome() {
   ) : null;
 
   const alertRows = (alerts.data ?? []).filter((a) => !a.acknowledgedAt);
-  const dateTitle = `${now.getMonth() + 1} 月 ${now.getDate()} 日 周${WEEKDAY[now.getDay()]}`;
+  const dateTitle = `${formatCnDay(todayDate())} 周${WEEKDAY[weekday(todayDate())]}`;
 
   return (
     <div className="sc ac" style={{ flexGrow: 1, minHeight: 0 }}>

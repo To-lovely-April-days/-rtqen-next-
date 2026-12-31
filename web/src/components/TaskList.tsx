@@ -6,6 +6,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { get, post } from '../lib/api';
 import type { QaSessionRow } from '../lib/types';
 import { Icon } from './Icons';
+import { formatDate } from '../lib/time';
 
 interface ChatProject { id: string; name: string; ledgerNo: string | null; count: number }
 
@@ -77,7 +78,7 @@ export function TaskList({ active, activeProject, disabled, query, onOpen, onOpe
       ))}
       {rows.map((x) => pick === null ? (
         <button key={x.id} type="button" className={'tk-row' + (x.id === active ? ' on' : '')} disabled={disabled}
-          title={`${x.title}（${x.updatedAt.slice(0, 10)}）`} onClick={() => onOpen(x.id)}>
+          title={`${x.title}（${formatDate(x.updatedAt)}）`} onClick={() => onOpen(x.id)}>
           {x.title}
         </button>
       ) : (

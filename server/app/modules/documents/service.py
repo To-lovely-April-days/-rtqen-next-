@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, BinaryIO
 
-from sqlalchemy import case, delete, func, or_, select
+from sqlalchemy import and_, case, delete, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.core import runtime_config
@@ -552,6 +552,8 @@ def doc_rows(db: Session, docs: Sequence[Document]) -> list[dict[str, Any]]:
             "visibility": d.visibility,
             "shareDeptNames": [s[1] for s in share] if share else None,
             # 下面是比老接口多的
+            "shareDepts": [{"id": s[0], "name": s[1]} for s in share] if share else None,
+            "inDrive": d.in_drive, "kbTier": d.kb.tier,
             "isWithdrawn": d.is_withdrawn, "version": d.version, "chunkCount": d.chunk_count,
             "reviewedAt": d.reviewed_at,
         })
@@ -706,10 +708,13 @@ def reparse(db: Session, me: CurrentUser, kb: KbGateway, storage: FileStorage, d
 
 
 def reparse_all(db: Session, me: CurrentUser, kb: KbGateway, storage: FileStorage) -> int:
-    """本公司已入库的全部重新读一遍。共享库归总部、业务模块维护的、没审过的、正在读的都不动。"""
+    """本公司已入库的全部重新读一遍。业务模块维护的、没审过的、正在读的都不动；共享库归总部，
+    这一套自己就是总部时一起重读。"""
+    mine = and_(KnowledgeBase.company_id == me.company_id, KnowledgeBase.tier != KbTier.SHARED)
+    if is_headquarters():
+        mine = or_(mine, KnowledgeBase.tier == KbTier.SHARED)
     docs = db.scalars(select(Document).join(KnowledgeBase, KnowledgeBase.id == Document.kb_id).where(
-        KnowledgeBase.company_id == me.company_id, KnowledgeBase.tier != KbTier.SHARED,
-        Document.review == ReviewStatus.APPROVED,
+        mine, Document.review == ReviewStatus.APPROVED,
         ~Document.file_key.startswith(VIRTUAL_PREFIX, autoescape=True),
         Document.parse_status.in_([ParseStatus.PARSED, ParseStatus.FAILED]))).all()
     docs = [d for d in docs if formats.can_read(d.file_name)]
@@ -799,11 +804,49 @@ def set_withdrawn(db: Session, me: CurrentUser, kb: KbGateway, doc_id: uuid.UUID
             PublishRecord.public_doc_id == doc.id, PublishRecord.confirmed_at.is_(None)).limit(1)) is not None:
         raise ApiError.rule("PUBLISH_NOT_CONFIRMED", "这是发布到公开库、还没确认的副本，要对外可见请到「发布」里确认")
     doc.is_withdrawn = withdrawn
+    if doc.deleted_at is not None:
+        doc.withdrawn_before_trash = True   # 在「最近删除」里被下架的：找回来也还是下架
     db.commit()
     kbsync.apply_enabled(kb, doc)
     db.commit()
     write_audit("doc.withdraw_admin" if withdrawn else "doc.unwithdraw_admin", user=me,
                 target_type="document", target_id=doc_id, detail={"title": doc.title})
+
+
+def share_departments(db: Session, me: CurrentUser) -> list[dict[str, Any]]:
+    """选「指定部门」用的部门树（本公司），带每个部门现在有几个人。"""
+    members = dict(db.execute(select(AppUser.department_id, func.count(AppUser.id)).where(
+        AppUser.company_id == me.company_id, AppUser.is_active.is_(True), AppUser.department_id.is_not(None))
+        .group_by(AppUser.department_id)).all())
+    rows = db.scalars(select(Department).where(Department.company_id == me.company_id)
+                      .order_by(Department.sort_order, Department.name)).all()
+    return [{"id": d.id, "name": d.name, "parentId": d.parent_id, "members": int(members.get(d.id, 0))}
+            for d in rows]
+
+
+def set_library_share(db: Session, me: CurrentUser, doc_id: uuid.UUID, visibility: str,
+                      dept_ids: Iterable[uuid.UUID] | None) -> None:
+    """资料管理员定资料库里的一份谁能查：全公司，或者只给几个部门。立刻生效。
+
+    资料夹里的归上传的人自己定（app/modules/drive）；公开库的本来就对外，限不了部门。
+    """
+    doc = get_document(db, doc_id)
+    if doc.deleted_at is not None or doc.superseded_at is not None:
+        raise ApiError.rule("DOC_NOT_FOUND", "文件不存在，可能已经删了")
+    ensure_kb_writable(doc.kb)
+    if doc.is_virtual:
+        raise ApiError.rule("VIRTUAL_DOC_MANAGED", "该文档由业务模块自动维护（故障案例等），请在对应模块中处理")
+    if doc.in_drive:
+        raise ApiError.rule("DRIVE_SCOPE_BY_OWNER", "这份在员工自己的资料夹里，谁能查由上传的人自己定")
+    if doc.kb.tier == KbTier.PUBLIC:
+        raise ApiError.rule("PUBLIC_DOC_SCOPE", "公开库的资料对外公开，不能只给某个部门")
+    if visibility not in (DocVisibility.COMPANY, DocVisibility.DEPARTMENTS):
+        raise ApiError.rule("VISIBILITY_INVALID", "只能选「全公司」或「指定部门」")
+    set_share(db, me, doc, visibility, dept_ids)
+    doc.scope_changed_at = utcnow()
+    db.commit()
+    write_audit("doc.share", user=me, target_type="document", target_id=doc_id,
+                detail={"title": doc.title, "visibility": visibility, "shareDepts": len(share_ids_of(db, doc_id))})
 
 
 # ═══ 上传统计 ═════════════════════════════════════════════

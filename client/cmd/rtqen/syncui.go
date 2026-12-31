@@ -93,6 +93,7 @@ func (a *app) newSync() *filesync.Engine {
 		}
 		return filesync.Link{Client: client, Base: base, Token: token, Terminal: terminal}, nil
 	}}
+	a.link = remote.Link
 	e := filesync.New(store.Dir())
 	e.Who = remote.Me
 	e.Open = func(userID string) filesync.Remote { return &filesync.UserRemote{HTTPRemote: remote, UserID: userID} }
@@ -194,7 +195,7 @@ func (a *app) syncHTTP(w http.ResponseWriter, r *http.Request, name string) {
 		}
 		done(openFolder(root))
 	case "choose":
-		chosen := shell.ChooseFolder(body.Path)
+		chosen := shell.ChooseFolder("同步文件夹放在哪", "放在这里", body.Path)
 		if chosen == "" {
 			local.WriteJSON(w, 200, map[string]any{"path": ""})
 			return

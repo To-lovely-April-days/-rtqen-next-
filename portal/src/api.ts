@@ -1,4 +1,4 @@
-// 门户 API 客户端。只触达 /api/portal/*（匿名）与 /api/auth、/api/customer（登录后）。
+// 门户 API 客户端。只触达 /api/portal/*（匿名）与登录、改口令（/api/auth/login、/api/auth/change-password）、/api/customer（登录后）。
 // 不引用内网任何代码——两套独立构建产物。
 
 const TOKEN_KEY = 'ht.portal.token';

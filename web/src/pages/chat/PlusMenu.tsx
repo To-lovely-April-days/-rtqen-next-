@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Icon } from '../../components/Icons';
 import { projectColor, scopeLabel } from './composerUtil';
+import { PcIcon } from './LocalHere';
 import type { PluginRow, ProjectRow, Scope, ScopeOptions, SkillRow } from './composerUtil';
 
 export interface PlusProps {
@@ -18,6 +19,8 @@ export interface PlusProps {
   project?: { list: ProjectRow[]; value: string | null; onChange: (id: string | null) => void; onNew: () => void };
   /** PPT 模板：点了打开选择窗（网格看封面，菜单里放不下） */
   ppt?: { value: string | null; onOpen: () => void };
+  /** 在这台电脑上跑（只在桌面客户端里有） */
+  local?: { on: boolean; note: string; disabled: boolean; onToggle: () => void };
 }
 
 type View = 'main' | 'plugin' | 'scope' | 'project';
@@ -29,7 +32,7 @@ const PLUGIN_ICON: Record<string, string> = {
   dingtalk: 'users', erp: 'database',
 };
 
-export function PlusMenu({ onUpload, skills, plugins, onManage, memory, scope, project, ppt }: PlusProps) {
+export function PlusMenu({ onUpload, skills, plugins, onManage, memory, scope, project, ppt, local }: PlusProps) {
   const [open, setOpen] = useState(false);
   const [view, setView] = useState<View>('main');
   const [q, setQ] = useState('');
@@ -51,7 +54,7 @@ export function PlusMenu({ onUpload, skills, plugins, onManage, memory, scope, p
   const hasPlugin = !!skills?.list.length || !!plugins?.list.length;
   const offCount = plugins ? plugins.list.filter((p) => plugins.off.includes(p.code)).length : 0;
 
-  if (!onUpload && !hasPlugin && !scope && !project && !ppt && !memory) return null;
+  if (!onUpload && !hasPlugin && !scope && !project && !ppt && !memory && !local) return null;
   const cur = project?.list.find((p) => p.id === project.value);
   const back = (title: string) => (
     <button type="button" className="pm-back" onClick={() => setView('main')}><Icon name="left" size={14} />{title}</button>
@@ -97,6 +100,15 @@ export function PlusMenu({ onUpload, skills, plugins, onManage, memory, scope, p
                   <div className="pm-sep" />
                   <button type="button" role="menuitem" className="pm-i" onClick={() => setView('project')}>
                     <Icon name="layers" size={15} /><span className="pm-t">放进项目<small>{cur ? cur.name : '现在不在项目里'}</small></span><Icon name="right" size={13} className="pm-r" />
+                  </button>
+                </>
+              )}
+              {local && (
+                <>
+                  <div className="pm-sep" />
+                  <button type="button" role="menuitemcheckbox" aria-checked={local.on} disabled={local.disabled} className="pm-i pm-local" onClick={() => { done(); local.onToggle(); }}>
+                    <PcIcon /><span className="pm-t">在这台电脑上跑<small>{local.note}</small></span>
+                    <span className={'pm-sw' + (local.on ? ' on' : '')} aria-hidden="true"><i /></span>
                   </button>
                 </>
               )}

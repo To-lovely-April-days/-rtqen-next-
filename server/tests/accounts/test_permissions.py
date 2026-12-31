@@ -8,8 +8,9 @@ from app.modules.accounts.rules import DRIVE_ONLY_KEPT, avatar_path, drive_only_
 
 
 def test_permission_keys_match_old_system():
+    """和老系统一样，少「出文档」「报价合同」两项（功能已经去掉）。"""
     assert ALL_PERMISSIONS == {
-        "qa.internal", "qa.public", "project.search", "generate.doc", "generate.contract", "translate",
+        "qa.internal", "qa.public", "project.search", "translate",
         "case.write", "case.read", "case.review", "ticket.handle", "customer.self", "corpus.manage",
         "corpus.upload", "kb.manage", "meta.manage", "template.manage", "user.manage", "system.config",
         "audit.read", "price.view", "price.manage",

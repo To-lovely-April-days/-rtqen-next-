@@ -51,7 +51,7 @@ type Hooks struct {
 	Sync func(w http.ResponseWriter, r *http.Request, name string)
 	// Pc 电脑助手的那几个地址（/__rtqen/pc/ 后面的部分）：收成小窗口、截屏、动鼠标、敲键盘。
 	Pc func(w http.ResponseWriter, r *http.Request, name string)
-	// Goose 本机助手的那几个地址（/__rtqen/goose/ 后面的部分）：开、关、现在怎么样。
+	// Goose 本机助手的那几个地址（/__rtqen/goose/ 后面的部分）：开关、下载、选文件夹、现在怎么样。
 	Goose func(w http.ResponseWriter, r *http.Request, name string)
 }
 

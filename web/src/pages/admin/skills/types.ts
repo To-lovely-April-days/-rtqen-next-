@@ -1,4 +1,5 @@
 // 后台「技能管理」用到的数据形状和文案。
+import { formatShort } from '../../../lib/time.ts';
 
 export type SkillStatus = 'Draft' | 'Review' | 'Enabled';
 
@@ -42,7 +43,4 @@ export function unknownTools(body: string, known: string[]): string[] {
   return [...new Set(words)].filter((w) => !ok.has(w));
 }
 
-export function shortDate(iso: string): string {
-  const d = new Date(iso);
-  return `${d.getMonth() + 1}-${String(d.getDate()).padStart(2, '0')} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
-}
+export const shortDate = (iso: string): string => formatShort(iso).replace(/^0/, '');

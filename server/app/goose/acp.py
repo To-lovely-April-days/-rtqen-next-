@@ -306,7 +306,16 @@ _CLOSED = object()
 class AcpClient:
     def __init__(self, url: str, *, client_name: str = "rtqen-steward", client_version: str = "0.1.0",
                  on_frame: Callable[[str, dict[str, Any]], None] | None = None,
-                 request_timeout: float = 60.0) -> None:
+                 request_timeout: float = 60.0, transport: Any = None,
+                 on_event: Callable[[AcpEvent], None] | None = None, backlog_limit: int | None = None) -> None:
+        """``transport``：现成的连接（能 ``send``、能 ``async for`` 收、能 ``close``），给了就不自己按地址去连。
+        ``on_event``：goose 发来的每个事件都叫一声，不管有没有人在听那个会话。
+        ``backlog_limit``：收了还没人取走的最多攒多少字节，满了先不读；不给就不限。"""
+        self.transport = transport
+        self.on_event = on_event
+        self.backlog_limit = backlog_limit
+        self._backlog = 0
+        self._room = asyncio.Event()
         self.url = url
         self.client_name = client_name
         self.client_version = client_version
@@ -332,8 +341,8 @@ class AcpClient:
 
     async def connect(self) -> dict[str, Any]:
         try:
-            self._ws = await websockets.connect(self.url, max_size=None, ping_interval=20, ping_timeout=60,
-                                                open_timeout=15)
+            self._ws = self.transport or await websockets.connect(self.url, max_size=None, ping_interval=20,
+                                                                  ping_timeout=60, open_timeout=15)
         except InvalidStatus as e:
             raise AcpClosed(f"goose 拒绝了连接（{e.response.status_code}）") from e
         except (OSError, asyncio.TimeoutError) as e:
@@ -408,7 +417,10 @@ class AcpClient:
                     continue
                 if self.on_frame:
                     self.on_frame("in", msg)
-                await self._dispatch(msg)
+                await self._dispatch(msg, len(data))
+                while self.backlog_limit is not None and self._backlog > self.backlog_limit:
+                    self._room.clear()
+                    await self._room.wait()
         except ConnectionClosed:
             pass
         except asyncio.CancelledError:
@@ -419,7 +431,12 @@ class AcpClient:
             self._closed = True
             self._fail_all()
 
-    async def _dispatch(self, msg: dict[str, Any]) -> None:
+    def _taken(self, ev: Any) -> None:
+        """一个事件从队列里取走了。"""
+        self._backlog -= getattr(ev, "wire_size", 0)
+        self._room.set()
+
+    async def _dispatch(self, msg: dict[str, Any], size: int = 0) -> None:
         method = msg.get("method")
         if method is None and "id" in msg:                       # 我们请求的回信
             waiter = self._waiting.get(msg["id"])
@@ -439,8 +456,12 @@ class AcpClient:
         if ev is not None:
             if isinstance(ev, OtherUpdate) and ev.kind == "config_option_update":
                 self._note_options(ev.session_id, ev.raw)
+            if self.on_event is not None:
+                self.on_event(ev)
             q = self._queues.get(ev.session_id)
             if q is not None:
+                ev.wire_size = size               # type: ignore[attr-defined]
+                self._backlog += size
                 q.put_nowait(ev)
             elif isinstance(ev, PermissionRequest):
                 # 没人在听这个会话：不回的话 goose 会一直等，直接当取消
@@ -490,6 +511,13 @@ class AcpClient:
         if session_id and isinstance(options, list):
             self.session_options[session_id] = [o for o in options if isinstance(o, dict)]
 
+    async def reopen_session(self, session_id: str, cwd: str, mcp_servers: list[dict[str, Any]],
+                             timeout: float | None = 120.0) -> None:
+        """重开一个老会话，goose 重发的历史不要（没人听的事件直接丢）。找不到抛 AcpError（.not_found）。"""
+        result = await self.request("session/load", {"sessionId": session_id, "cwd": cwd, "mcpServers": mcp_servers},
+                                    timeout=timeout)
+        self._note_options(session_id, result)
+
     async def set_config_option(self, session_id: str, option_id: str, value: str) -> list[dict[str, Any]]:
         """改会话的一项设置（如思考强度 thinking_effort）。返回改完以后的全部设置。goose 不认这个值会抛 AcpError。"""
         result = await self.request("session/set_config_option",
@@ -510,6 +538,7 @@ class AcpClient:
             events: list[AcpEvent] = []
             while not q.empty():
                 ev = q.get_nowait()
+                self._taken(ev)
                 if ev is not _CLOSED:
                     events.append(ev)
             return events
@@ -526,6 +555,8 @@ class AcpClient:
     def _unsubscribe(self, session_id: str, q: asyncio.Queue) -> None:
         if self._queues.get(session_id) is q:
             del self._queues[session_id]
+        while not q.empty():                      # 没人要了的
+            self._taken(q.get_nowait())
 
     def busy(self, session_id: str) -> bool:
         return session_id in self._queues
@@ -545,6 +576,7 @@ class AcpClient:
                 done, _ = await asyncio.wait({getter, fut}, return_when=asyncio.FIRST_COMPLETED)
                 if getter in done:
                     ev = getter.result()
+                    self._taken(ev)
                     if ev is _CLOSED:
                         raise AcpClosed("和 goose 的连接断了")
                     yield ev
@@ -553,6 +585,7 @@ class AcpClient:
                 # 回信到了：它之前发的事件先交完
                 while not q.empty():
                     ev = q.get_nowait()
+                    self._taken(ev)
                     if ev is not _CLOSED:
                         yield ev
                 result = fut.result()        # 出错在这里抛
@@ -565,6 +598,8 @@ class AcpClient:
                 getter.cancel()
             if not fut.done():
                 fut.cancel()
+            elif not fut.cancelled():
+                fut.exception()              # 断线时两头都会报，这里取走，免得日志里再冒一条「没人管的错」
             self._unsubscribe(session_id, q)
 
     async def cancel(self, session_id: str) -> None:

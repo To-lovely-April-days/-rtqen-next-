@@ -1,5 +1,6 @@
 // E5 知识库管理 + E6 共享库同步 + E7 公开库发布撤回。
 // 三条界面必须自己扛的需求：库层级一经设定不可修改（新建面板红警示）、
+// 共享库同步只在公司、总部分开装时才有；这一套自己就是总部（全集团共用一套）时不显示。
 // 同步包附带向量模型版本标识（一致可复用向量，省去重算——不显示复用结果管理员无从判断）、
 // 发布是复制不是引用（之后改原文不会自动同步到副本；撤回只删副本，原库正本不受影响）。
 import React, { useState } from 'react';
@@ -8,8 +9,11 @@ import { get, post, ApiError } from '../../lib/api';
 import { KB_TIER_LABEL, STRATEGY_LABEL } from '../../lib/types';
 import type { DocRow, KbRow, PublishRow, SyncResult } from '../../lib/types';
 import { ErrorBox, InfoBox, Spinner } from '../../components/Common';
+import { useAuth } from '../../lib/auth';
+import { formatDateTime } from '../../lib/time';
 
 export default function KbsPage() {
+  const hq = !!useAuth().profile?.isHeadquarters;
   const [tab, setTab] = useState<'kbs' | 'sync' | 'publish'>('kbs');
   const tabStyle = (on: boolean): React.CSSProperties => ({
     height: 40, padding: '0 13px', display: 'inline-flex', alignItems: 'center', fontSize: 12.5, cursor: 'pointer',
@@ -20,18 +24,18 @@ export default function KbsPage() {
     <>
       <div style={{ flexShrink: 0, display: 'flex', gap: 2, padding: '0 40px', background: 'var(--panel)', borderBottom: '1px solid var(--line)' }}>
         <span style={tabStyle(tab === 'kbs')} onClick={() => setTab('kbs')}>知识库</span>
-        <span style={tabStyle(tab === 'sync')} onClick={() => setTab('sync')}>共享库同步</span>
+        {!hq && <span style={tabStyle(tab === 'sync')} onClick={() => setTab('sync')}>共享库同步</span>}
         <span style={tabStyle(tab === 'publish')} onClick={() => setTab('publish')}>公开库发布</span>
       </div>
-      {tab === 'kbs' && <KbListTab />}
-      {tab === 'sync' && <SyncTab />}
+      {tab === 'kbs' && <KbListTab hq={hq} />}
+      {tab === 'sync' && !hq && <SyncTab />}
       {tab === 'publish' && <PublishTab />}
     </>
   );
 }
 
 // ─── E5 ────────────────────────────────────────────────
-function KbListTab() {
+function KbListTab({ hq }: { hq: boolean }) {
   const qc = useQueryClient();
   const kbs = useQuery({ queryKey: ['kbs'], queryFn: () => get<KbRow[]>('/api/kbs') });
   const [creating, setCreating] = useState(false);
@@ -82,11 +86,11 @@ function KbListTab() {
                 文档 <span className="m" style={{ color: 'var(--ink)' }}>{k.docCount}</span>
                 　·　分块 <span className="m" style={{ color: 'var(--ink)' }}>{k.chunkCount}</span><br />
                 默认切分：{STRATEGY_LABEL[k.defaultChunkStrategy]}（随时可改）<br />
-                {k.tier === 'Shared' && '总部下发，本地只读——同步是唯一合法写入通道'}
+                {k.tier === 'Shared' && (hq ? (k.description || '全公司共用，在这里直接维护') : '总部下发，本地只读——同步是唯一合法写入通道')}
                 {k.tier === 'Public' && '仅承载已审定发布的副本'}
                 {k.tier === 'Private' && (k.description || '本公司语料')}
               </div>
-              {k.lastUpdatedAt && <div className="hint" style={{ marginTop: 6 }}>最近更新 {k.lastUpdatedAt.slice(0, 16).replace('T', ' ')}</div>}
+              {k.lastUpdatedAt && <div className="hint" style={{ marginTop: 6 }}>最近更新 {formatDateTime(k.lastUpdatedAt)}</div>}
             </div>
           ))}
         </div>
@@ -217,7 +221,7 @@ function PublishTab() {
     }
   };
 
-  // 只有私有库已解析文档可发布（共享库正本归总部，公开库本身是副本容器）
+  // 只有私有库已解析文档可发布（公开库本身是副本容器）
   const candidates = (docs.data ?? []).filter((d) => d.kbName.includes('私有'));
   // 服务端 Status 直接给用户话术：待确认 / 已发布 / 已撤回
   const STATUS_PILL: Record<string, React.CSSProperties> = {
@@ -260,11 +264,11 @@ function PublishTab() {
               <span className="pill" style={STATUS_PILL[r.status] ?? STATUS_PILL['待确认']}>{r.status}</span>
               {r.status === '待确认' && <span className="hint">副本解析：{r.publicDocStatus === 'Parsed' ? '已完成，可确认' : '进行中…'}</span>}
               <div style={{ flexGrow: 1 }} />
-              <span className="m hint">{r.createdAt.slice(0, 16).replace('T', ' ')} · {r.operatorName}</span>
+              <span className="m hint">{formatDateTime(r.createdAt)} · {r.operatorName}</span>
             </div>
             {r.status === '已撤回' && (
               <div className="hint" style={{ marginBottom: 6 }}>
-                撤回于 {r.withdrawnAt?.slice(0, 16).replace('T', ' ')}：{r.withdrawReason}——删的是公开库副本，原库正本不受影响；对客户一律表现为未找到。
+                撤回于 {formatDateTime(r.withdrawnAt)}：{r.withdrawReason}——删的是公开库副本，原库正本不受影响；对客户一律表现为未找到。
               </div>
             )}
             <div style={{ display: 'flex', gap: 6 }}>

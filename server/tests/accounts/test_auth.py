@@ -8,7 +8,8 @@ from app.modules.accounts.rules import password_problem
 from tests.conftest import ADMIN_PASSWORD, ADMIN_USERNAME, DEFAULT_PASSWORD
 
 PROFILE_KEYS = {"id", "username", "displayName", "roleCode", "roleName", "companyId", "companyName",
-                "classifications", "permissions", "customerNo", "driveOnly", "mustChangePassword", "avatar"}
+                "classifications", "permissions", "customerNo", "driveOnly", "mustChangePassword", "avatar",
+                "isHeadquarters"}
 
 
 def _login(client, username, password, terminal="t-1", **extra):

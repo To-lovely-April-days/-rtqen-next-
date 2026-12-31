@@ -62,7 +62,7 @@ from starlette.background import BackgroundTask
 from starlette.responses import JSONResponse, Response, StreamingResponse
 
 from app.goose.model import NOT_CONFIGURED, ModelConfig, env_model, read_model
-from app.goose.runner import GooseInstance, GooseRunner, GooseUnavailable
+from app.goose.runner import GOOSE_TZ, GooseInstance, GooseRunner, GooseUnavailable
 from app.goose.settings import goose_settings
 
 log = logging.getLogger("rtqen.goose.docker")
@@ -234,6 +234,7 @@ class DockerRunner(GooseRunner):
             "GOOSE_MODE": s.goose_mode,
             "GOOSE_CONTEXT_LIMIT": str(s.goose_context_limit),
             "GOOSE_DISABLE_KEYRING": "1",
+            "TZ": GOOSE_TZ,
         }
         if self.conf.goose_docker_model.strip().lower() == "direct":
             env.update(model.endpoint_env())

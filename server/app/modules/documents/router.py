@@ -5,7 +5,7 @@ KnowledgeBasesController / PublishController / RetrieveController）。
 - /api/documents      后台资料管理（corpus.manage）：上传、列表、审核、送去读、删除、统计
 - /api/files/{id}     下载 / 预览原件（按权限逐份核对）
 - /api/my-files       员工自己的文件（corpus.upload）：上传、列表、撤回、换版本
-- 文件夹、改名挪动、分享范围、回收站都在资料夹那块（app/modules/drive，/api/drive/*）
+- 文件夹、改名挪动、分享范围、回收站（不在资料夹里的文件也用它）都在资料夹那块（app/modules/drive，/api/drive/*）
 - /api/publish        发布到公开库（kb.manage）
 - /api/retrieve       按权限查资料
 
@@ -40,7 +40,7 @@ from app.modules.accounts.permissions import PermissionKeys as P
 from app.modules.documents import kbsync, kbview, publish, retrieval, review, service, wiring
 from app.modules.documents.schemas import (
     DocIdsBody, KbCreateBody, KbUpdateBody, MetaBatchBody, PublishDraftBody, PublishWithdrawBody, RejectBody,
-    ReparseBody, RetrieveBody,
+    ReparseBody, RetrieveBody, ShareBody,
 )
 from app.modules.documents.storage import FileStorage, get_storage
 
@@ -180,6 +180,20 @@ def metadata_batch(body: MetaBatchBody, me: CurrentUser = Depends(require_permis
                    db: Session = Depends(get_db)):
     """批量修正元数据：按条件挑出来的文件，信息表里的几项一起改。返回改了几份。"""
     return {"affected": service.batch_update_metadata(db, me, body.filter, body.set)}
+
+
+@doc_router.get("/share/departments")
+def share_departments(me: CurrentUser = Depends(current_user), db: Session = Depends(get_db)):
+    """选「只给哪些部门」用的部门树（资料管理员不一定有资料夹的权限，所以这里也给一份）。"""
+    return service.share_departments(db, me)
+
+
+@doc_router.put("/{doc_id}/share", status_code=204)
+def share_document(doc_id: uuid.UUID, body: ShareBody, me: CurrentUser = Depends(current_user),
+                   db: Session = Depends(get_db)) -> Response:
+    """这一份谁能查：全公司，或者只给几个部门。立刻生效。"""
+    service.set_library_share(db, me, doc_id, body.visibility, body.share_dept_ids)
+    return Response(status_code=204)
 
 
 @doc_router.get("/{doc_id}")

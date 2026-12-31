@@ -5,6 +5,7 @@ import uuid
 
 import pytest
 
+from app.core.beijing import to_beijing
 from app.modules.cases import kbpush
 from tests.cases.conftest import body, case_row, new_case
 
@@ -210,7 +211,7 @@ def test_single_node_submit_review_in_place(as_hq, auth_client, reviewer, kb):
     assert row.kb_doc_id != local_doc and local_doc not in kb.docs
     assert "审核时改过" in kb.docs[row.kb_doc_id].data.decode()
     shared = kb.docs[row.shared_kb_doc_id].data.decode()
-    assert shared.endswith(f"来源公司：上海霍桐　录入时间：{row.created_at:%Y-%m-%d}")
+    assert shared.endswith(f"来源公司：上海霍桐　录入时间：{to_beijing(row.created_at):%Y-%m-%d}")
     assert len(kb.docs) == 2
     d = after.get(f"/api/cases/{case_id}").json()
     assert d["syncStatus"] == "Shared" and d["result"] == "审核时改过"

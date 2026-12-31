@@ -4,15 +4,18 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 // FR-1.7 失败必须给出具体原因；10.3 「等待」与「失败」是两回事，分开呈现。
 import React, { useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { get, post, del, download, ApiError } from '../../lib/api';
+import { get, post, put, del, download, ApiError } from '../../lib/api';
 import { CLS_PILL, CLS_LABEL, PARSE_LABEL, isEncrypted } from '../../lib/types';
-import type { DocRow, KbRow, ParseJobRow, ParseStatus } from '../../lib/types';
+import type { DocRow, DriveDept, KbRow, ParseJobRow, ParseStatus } from '../../lib/types';
 import { ErrorBox, Spinner } from '../../components/Common';
 import UploadModal from './UploadModal';
 import CorpusReviewTab from './CorpusReviewTab';
 import UploadStatsTab from './UploadStatsTab';
 import { Icon } from '../../components/Icons';
 import { FileTile } from '../../components/FileTypeIcon';
+import { ScopeDialog, ScopeTag } from '../files/ScopeDialog';
+import { useAuth } from '../../lib/auth';
+import { formatShort } from '../../lib/time';
 
 const STATUS_PILL: Record<ParseStatus, React.CSSProperties> = {
   Parsed: { background: '#e6f2ec', color: '#1c6b45', border: '1px solid #c2ded1' },
@@ -62,6 +65,7 @@ function stateOf(r: DocRow): [string, string] {
 const KIND_LABEL: Record<string, string> = { Parse: '解析', Reparse: '重新解析', EmbedOnly: '重算向量', EmbedDoc: '整篇重算向量' };
 
 export default function CorpusPage() {
+  const { profile } = useAuth();
   const qc = useQueryClient();
   const nav = useNavigate();
   const [params, setParams] = useSearchParams();
@@ -77,6 +81,7 @@ export default function CorpusPage() {
   const [limit, setLimit] = useState(PAGE);   // 表格先画这么多行，几千份一次画完会卡
   const [uploading, setUploading] = useState(false);
   const [actError, setActError] = useState<string | null>(null);
+  const [scoping, setScoping] = useState<DocRow | null>(null);   // 正在改谁能查到的那一份
 
   const kbs = useQuery({ queryKey: ['kbs'], queryFn: () => get<KbRow[]>('/api/kbs'), staleTime: 60_000 });
   const docs = useQuery({
@@ -87,6 +92,7 @@ export default function CorpusPage() {
       return get<DocRow[]>(`/api/documents${p.size ? `?${p}` : ''}`);
     },
   });
+  const depts = useQuery({ queryKey: ['doc-share-depts'], enabled: !!scoping, queryFn: () => get<DriveDept[]>('/api/documents/share/departments') });
   const queue = useQuery({
     queryKey: ['parse-queue'],
     queryFn: () => get<ParseJobRow[]>('/api/documents/queue'),
@@ -161,7 +167,7 @@ export default function CorpusPage() {
   };
 
   const removeDocs = async (ids: string[], label: string) => {
-    if (!window.confirm(`删除 ${ids.length} 份文档（${label}）？\n原件、分块、图片与解析记录将一并删除，不可恢复。`)) return;
+    if (!window.confirm(`彻底删除 ${ids.length} 份文档（${label}）？\n原件、分块、图片与解析记录将一并删除，不可恢复。`)) return;
     setActError(null);
     const errs: string[] = [];
     for (const id of ids) {
@@ -171,6 +177,23 @@ export default function CorpusPage() {
     setSelected(new Set());
     refresh();
     if (errs.length) setActError(`部分删除未完成：${errs[0]}${errs.length > 1 ? `（共 ${errs.length} 条）` : ''}`);
+  };
+
+  /** 自己传的可以先放进「最近删除」（和资料夹里删文件一样）；别人传的只有彻底删。 */
+  const mine = (r: DocRow) => r.uploadedById === profile?.id;
+  const trashDocs = async (picked: DocRow[]) => {
+    const name = picked.length === 1 ? `「${picked[0].fileName}」` : `这 ${picked.length} 份文件`;
+    if (!window.confirm(`删除${name}？\n删除后库里也会下架，助手里都查不到了。30 天内能在「资料夹」的「最近删除」找回，要审核的找回后重新交主管审。`)) return;
+    setActError(null);
+    const errs: string[] = [];
+    for (const r of picked) {
+      try { await del(`/api/drive/files/${r.id}`); }
+      catch (err) { errs.push(`「${r.title}」${err instanceof ApiError ? err.message : '没删成'}`); }
+    }
+    setSelected(new Set());
+    refresh();
+    void qc.invalidateQueries({ queryKey: ['drive-trash'] });
+    if (errs.length) setActError(`有 ${errs.length} 份没删成：${errs[0]}`);
   };
 
   const fmtSize = (n: number) => (n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
@@ -227,10 +250,13 @@ export default function CorpusPage() {
                 <span className="cp-pick">
                   选了 <b className="m">{selected.size}</b> 份
                   <button className="gbtn cp-b" onClick={() => void submitParse([...selected])}>解析 / 重新解析</button>
+                  {rows.filter((r) => selected.has(r.id)).every(mine) && (
+                    <button className="gbtn cp-b" onClick={() => void trashDocs(rows.filter((r) => selected.has(r.id)))}>移到最近删除</button>
+                  )}
                   <button className="gbtn cp-b cp-del" onClick={() => {
                     const picked = rows.filter((r) => selected.has(r.id));
                     void removeDocs([...selected], picked.slice(0, 3).map((r) => r.title).join('、') + (picked.length > 3 ? ' 等' : ''));
-                  }}>删除</button>
+                  }}>彻底删除</button>
                   <button className="dv-link" onClick={() => setSelected(new Set())}>不选了</button>
                 </span>
               )}
@@ -275,7 +301,7 @@ export default function CorpusPage() {
                             {why && <small title={why}>{why}</small>}
                           </td>
                           <td className="m r pj-mute">{fmtSize(r.fileSize)}</td>
-                          <td className="m r pj-mute">{r.uploadedAt.slice(5, 16).replace('T', ' ').replace('-', '/')}</td>
+                          <td className="m r pj-mute">{formatShort(r.uploadedAt, '/')}</td>
                         </tr>
                       );
                     })}
@@ -311,12 +337,16 @@ export default function CorpusPage() {
               {curJobs.length > 0 && (
                 <>
                   <div className="cs-kv"><span>试过</span><b className="m">{Math.max(...curJobs.map((j) => j.attempts))} 次</b></div>
-                  <div className="cs-kv"><span>最后一次</span><b className="m">{(curJobs[0].finishedAt ?? curJobs[0].startedAt ?? curJobs[0].queuedAt).slice(5, 16).replace('T', ' ').replace('-', '/')}</b></div>
+                  <div className="cs-kv"><span>最后一次</span><b className="m">{formatShort(curJobs[0].finishedAt ?? curJobs[0].startedAt ?? curJobs[0].queuedAt, '/')}</b></div>
                 </>
               )}
               <div className="cs-kv"><span>知识库</span><b>{(cur.kbNames?.length ? cur.kbNames : [cur.kbName]).join('、')}</b></div>
               <div className="cs-kv"><span>类别</span><b>{cur.docCategory ?? '—'}</b></div>
               <div className="cs-kv"><span>谁传的</span><b>{cur.uploaderName ?? '—'}{cur.uploaderRole ? ` · ${cur.uploaderRole}` : ''}</b></div>
+              <div className="cs-kv"><span>谁能查到</span><b className="cp-scope">
+                {cur.kbTier === 'Public' ? '对外公开' : <ScopeTag v={cur.visibility ?? 'Company'} names={cur.shareDeptNames ?? []} />}
+                {!cur.inDrive && cur.kbTier !== 'Public' && <button type="button" className="dv-link u" onClick={() => setScoping(cur)}>改</button>}
+              </b></div>
               <div className="cs-kv"><span>大小</span><b className="m">{fmtSize(cur.fileSize)}</b></div>
               <div className="cp-acts">
                 {cur.review === 'Pending' && <button className="pbtn cp-b" onClick={() => setTab('review')}>去审核</button>}
@@ -330,7 +360,8 @@ export default function CorpusPage() {
                   </>
                 )}
                 <button className="gbtn cp-b" onClick={() => void saveOriginal(cur)}><Icon name="download" size={14} />下载原件</button>
-                <button className="gbtn cp-b cp-del" onClick={() => void removeDocs([cur.id], cur.title)}>删除</button>
+                {mine(cur) && <button className="gbtn cp-b" onClick={() => void trashDocs([cur])}><Icon name="trash" size={14} />移到最近删除</button>}
+                <button className="gbtn cp-b cp-del" onClick={() => void removeDocs([cur.id], cur.title)}>彻底删除</button>
               </div>
               <p className="cp-tip">上传后不会自动解析：解析占算力，和在线问答共用一批资源，挑好再提交。</p>
             </aside>
@@ -364,9 +395,9 @@ export default function CorpusPage() {
                     <td style={{ ...td, color: 'var(--ink-2)' }}>{KIND_LABEL[j.kind] ?? j.kind}</td>
                     <td style={td}><span className="pill" style={JOB_PILL[j.status] ?? JOB_PILL.Queued}>{JOB_LABEL[j.status] ?? j.status}</span></td>
                     <td className="m" style={td}>{j.attempts}</td>
-                    <td className="m" style={{ ...td, fontSize: 11.5, color: 'var(--ink-3)' }}>{j.queuedAt.slice(5, 16).replace('T', ' ')}</td>
-                    <td className="m" style={{ ...td, fontSize: 11.5, color: 'var(--ink-3)' }}>{j.startedAt ? j.startedAt.slice(5, 16).replace('T', ' ') : '—'}</td>
-                    <td className="m" style={{ ...td, fontSize: 11.5, color: 'var(--ink-3)' }}>{j.finishedAt ? j.finishedAt.slice(5, 16).replace('T', ' ') : '—'}</td>
+                    <td className="m" style={{ ...td, fontSize: 11.5, color: 'var(--ink-3)' }}>{formatShort(j.queuedAt)}</td>
+                    <td className="m" style={{ ...td, fontSize: 11.5, color: 'var(--ink-3)' }}>{j.startedAt ? formatShort(j.startedAt) : '—'}</td>
+                    <td className="m" style={{ ...td, fontSize: 11.5, color: 'var(--ink-3)' }}>{j.finishedAt ? formatShort(j.finishedAt) : '—'}</td>
                     <td style={{ ...td, whiteSpace: 'normal', fontSize: 11.5, color: j.status === 'Failed' ? 'var(--cls-conf-fg)' : 'var(--ink-3)' }}>{j.lastError ?? '—'}</td>
                   </tr>
                 ))}
@@ -378,6 +409,13 @@ export default function CorpusPage() {
           </div>
         </>
       )}
+
+      {scoping && depts.data && (
+        <ScopeDialog title="谁能查到" library depts={depts.data} myDeptId={null} myDeptName={null} onClose={() => setScoping(null)}
+          value={{ v: scoping.visibility ?? 'Company', ids: (scoping.shareDepts ?? []).map((d) => d.id), names: scoping.shareDeptNames ?? [] }}
+          onOk={async (s) => { await put(`/api/documents/${scoping.id}/share`, { visibility: s.v, shareDeptIds: s.ids }); refresh(); }} />
+      )}
+      {scoping && depts.error && <div className="modal-mask" onClick={() => setScoping(null)}><ErrorBox message="部门没取到，关掉再试一次" /></div>}
 
       {uploading && (
         <UploadModal

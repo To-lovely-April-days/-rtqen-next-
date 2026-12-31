@@ -109,11 +109,20 @@ check('凭单号查：内部记录不透出，写给客户的看得到', r.text.
 r = await call('GET', '/api/customer/tickets', { token, terminal });
 console.log(`说明  登录后的「我的报修」里${r.text.includes('固态继电器') ? '返回了内部记录（页面不显示，但浏览器收得到）' : '没有内部记录'}`);
 
-// ── 5. 重置口令以后 ──
-await call('POST', `/api/users/${userId}/reset-password`, as({ body: { newPassword: `Xin@${tag}22` } }));
-const again = await call('POST', '/api/auth/login', { body: { username, password: `Xin@${tag}22`, terminalName: '客户门户' }, terminal });
-r = await call('GET', '/api/customer/my-devices', { token: again.json?.token, terminal });
-console.log(`说明  售后重置口令以后，客户登录再看设备：${r.status} ${r.json?.code ?? ''}`);
+// ── 5. 售后重置口令以后：先改口令，改完才看得了设备 ──
+await must('重置口令', call('POST', `/api/users/${userId}/reset-password`, as({ body: { newPassword: `Xin@${tag}22` } })));
+r = await call('POST', '/api/auth/login', { body: { username, password: `Xin@${tag}22`, terminalName: '客户门户' }, terminal });
+check('重置后登录：告诉页面要先改口令', r.status === 200 && r.json?.profile?.mustChangePassword === true, r);
+const again = r.json?.token;
+r = await call('GET', '/api/customer/my-devices', { token: again, terminal });
+check('没改之前看设备：403 PASSWORD_CHANGE_REQUIRED', r.status === 403 && r.json?.code === 'PASSWORD_CHANGE_REQUIRED', r);
+const change = (oldPassword, newPassword) => call('POST', '/api/auth/change-password', { body: { oldPassword, newPassword }, token: again, terminal });
+r = await change(`Xin@${tag}22`, '1234567');
+check('新口令太短：422，带 message', r.status === 422 && has(r.json, 'code', 'message'), r);
+r = await change(`Xin@${tag}22`, 'Gai-hao-le-33');
+check('POST /api/auth/change-password 改成', r.status === 200 && r.json?.mustChangePassword === false, r);
+r = await call('GET', '/api/customer/my-devices', { token: again, terminal });
+check('改完不用重新登录，直接看得到设备', r.status === 200 && r.json.length === 1, r);
 
 console.log(bad ? `\n${bad} 项不对` : '\n全部通过');
 process.exit(bad ? 1 : 0);

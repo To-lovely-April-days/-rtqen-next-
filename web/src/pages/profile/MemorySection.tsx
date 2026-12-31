@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { del, get, post, put, ApiError } from '../../lib/api';
 import type { MemoryState } from '../../lib/types';
+import { formatDate } from '../../lib/time';
 
 const KINDS = ['偏好', '工作', '客户'];
 
@@ -54,7 +55,7 @@ export function MemorySection() {
             <>
               <span className="mem-kind">{m.kind}</span>
               <span className="mem-text">{m.text}</span>
-              <span className="hint" style={{ flexShrink: 0 }}>{m.source === 'chat' ? '对话中记下' : '手动添加'} · {m.updatedAt.slice(0, 10)}</span>
+              <span className="hint" style={{ flexShrink: 0 }}>{m.source === 'chat' ? '对话中记下' : '手动添加'} · {formatDate(m.updatedAt)}</span>
               <button type="button" className="fm-act" onClick={() => setEdit({ id: m.id, text: m.text, kind: m.kind })}>改</button>
               <button type="button" className="fm-act" onClick={() => void run(() => del(`/api/profile/memories/${m.id}`))}>删</button>
             </>

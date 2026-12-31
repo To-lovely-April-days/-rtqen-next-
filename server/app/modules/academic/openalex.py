@@ -5,9 +5,9 @@
 from __future__ import annotations
 
 import re
-from datetime import datetime, timezone
 from typing import Any
 
+from app.core.beijing import beijing_now
 from app.modules.lit_tasks import sources
 from app.modules.lit_tasks.sources import OPENALEX, s, short_id
 
@@ -58,7 +58,7 @@ def to_paper(w: Any) -> dict[str, Any] | None:
 def works(filter_: str, search: str | None, sort: str | None, page: int, per: int, mailto: str | None) -> list[dict[str, Any]]:
     """拉论文。filter_ 是 OpenAlex 的筛选串（不含类型和日期上限，这里统一加）；search 为空就不按词搜。
     sort：publication_date:desc 最新 / cited_by_count:desc 最热 / 空 = 按相关度。连不上抛 httpx.HTTPError。"""
-    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    today = beijing_now().strftime("%Y-%m-%d")
     f = f"type:article|review,to_publication_date:{today}" + (f",{filter_}" if filter_ else "")
     root = sources._get_json(f"{OPENALEX}/works", {
         "filter": f, "per-page": per, "page": page, "select": WORK_FIELDS,

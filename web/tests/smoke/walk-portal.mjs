@@ -67,9 +67,33 @@ export default async function run() {
       if (!r.ok()) throw new Error('登录 ' + r.status());
       await p.getByText(deviceNo).first().waitFor(); await shot('mine');
     });
+    await step('售后重置口令后：先改口令，改完直接看到设备', async () => {
+      const id = (await call('GET', '/api/users', { token: admin.token })).find((u) => u.username === username).id;
+      const given = 'Shouhou@' + uniq(), mine = 'Gai-hao-le-33';
+      await call('POST', `/api/users/${id}/reset-password`, { token: admin.token, json: { newPassword: given } });
+      await p.evaluate(() => localStorage.removeItem('ht.portal.token'));
+      await login(username, given);
+      await p.getByText('改口令', { exact: true }).waitFor(); await shot('change-password');
+      await p.reload(); await p.getByRole('button', { name: '我的设备与报修' }).click();   // 没改就刷新：还是回到这一步
+      await p.getByText('改口令', { exact: true }).waitFor();
+      const fill = async (a, b, c) => { for (const [n, v] of [['现在的口令', a], ['新口令', b], ['再输一次新口令', c]]) await p.getByLabel(n, { exact: true }).fill(v); };
+      const go = p.getByRole('button', { name: '改好了，进入' });
+      await fill(given, mine, mine + 'x'); await go.click(); await p.getByText('两次输的新口令不一样').waitFor();
+      await fill(given, mine, mine);
+      const [r] = await Promise.all([p.waitForResponse((x) => x.url().endsWith('/api/auth/change-password')), go.click()]);
+      if (!r.ok()) throw new Error('改口令 ' + r.status());
+      await p.getByText(deviceNo).first().waitFor(); await shot('after-change');
+      await p.getByRole('button', { name: '退出登录' }).click();
+      if (!(await login(username, mine)).ok()) throw new Error('新口令登不进去');
+      await p.getByText(deviceNo).first().waitFor();
+    });
     await step('没放行的接口 404；直接写的脚本不执行', async () => {
       const r = await p.request.get(PORTAL + '/api/users');
       if (r.status() !== 404) throw new Error('/api/users → ' + r.status());
+      for (const other of ['me', 'options', 'positions', 'change-password/x', 'logout']) {   // /api/auth 下只放行登录和改口令
+        const s = (await p.request.get(`${PORTAL}/api/auth/${other}`)).status();
+        if (s !== 404) throw new Error(`/api/auth/${other} → ${s}`);
+      }
       const res = await p.goto(PORTAL + '/随便一页');
       if (!res.headers()['content-security-policy']) throw new Error('没有内容安全策略');
       const t = await p.context().newPage();   // 另开一页：这里本来就要引出报错，不算进控制台报错

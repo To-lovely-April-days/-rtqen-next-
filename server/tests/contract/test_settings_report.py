@@ -2,11 +2,11 @@
 
 界面存得进去、页面说「即时生效」、其实没有代码去用的项，光看接口对照看不出来（接口是通的），所以单独查一遍：
 
-- 五个设置页面上出现的配置键，在 ``server/app`` 里要有真的读它的地方；没有的，文档里要写着这个键。
+- 几个设置页面上出现的配置键，在 ``server/app`` 里要有真的读它的地方；没有的，文档里要写着这个键。
   只拿来显示的（后台首页状态、跑分对比的叫法）、只有「按权限查资料」接口才读的（助手不走它），不算真的在用。
 - 助手工具页的每个开关要管着至少一个工具；反过来，工具认的每个开关键在页面上要有一行。对不上的也要写进文档。
 
-看的是源码文字：读出来以后又没往下用的（比如思考档位的轮数、长度、温度）查不出来，靠人看，文档里另外写着。
+看的是源码文字：读出来以后又没往下用的查不出来，靠人看，文档里另外写着。
 """
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ from tests.contract.web_routes import REPO_DIR, SERVER_DIR, WEB_SRC
 APP = SERVER_DIR / "app"
 ADMIN = WEB_SRC / "pages" / "admin"
 REPORT = REPO_DIR / "docs" / "界面走查问题.md"
-PAGES = ("SettingsPage.tsx", "LevelsCard.tsx", "DelegateCard.tsx", "ToolLoadingCard.tsx", "OpenSwitches.tsx", "ToolsTab.tsx")
+PAGES = ("SettingsPage.tsx", "LevelsCard.tsx", "OpenSwitches.tsx", "ToolsTab.tsx")
 # 这几个文件里出现不算「在用」：登记键名、跑分对比的叫法、状态显示、助手不走的那条查资料的路
 NOT_READERS = ("modules/org/config_keys.py", "modules/quality/logic.py", "modules/ops/health.py", "modules/documents/retrieval.py")
 
@@ -94,7 +94,7 @@ def report() -> str:
 def test_every_setting_on_the_pages_is_used_or_reported(report):
     sources = backend_sources()
     keys = {k: page for page in PAGES for k in page_keys((ADMIN / page).read_text(encoding="utf-8"))}
-    assert len(keys) > 60, "页面上的配置键没认出来，查法要改"
+    assert len(keys) > 25, "页面上的配置键没认出来，查法要改"
     silent = sorted(f"{k}（{page}）" for k, page in keys.items() if not reads(k, sources) and not in_report(k, report))
     assert not silent, "页面上能改、后端没真的在用、文档里也没写：\n  " + "\n  ".join(silent)
 

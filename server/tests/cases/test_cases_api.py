@@ -7,6 +7,7 @@ import httpx
 import pytest
 
 from app.core import db as core_db
+from app.core.beijing import beijing_now
 from app.modules.cases import kbpush, service
 from tests.cases.conftest import body, case_row, new_case
 
@@ -15,7 +16,7 @@ def test_create_numbers_cases_and_returns_detail(auth_client, audit_rows):
     c = auth_client(role="aftersales")
     first = new_case(c)
     second = new_case(c, deviceModel="  GSH-2L ", alarmCode=" ")
-    year = core_db.utcnow().year
+    year = beijing_now().year
     d1 = c.get(f"/api/cases/{first}").json()
     d2 = c.get(f"/api/cases/{second}").json()
     assert d1["caseNo"] == f"FC-{year}-0001"
@@ -356,3 +357,18 @@ def test_check_sensitive_also_scans_customer_short_names(auth_client):
     r = c.post(f"/api/cases/{case_id}/submit", json={"acknowledged": False})
     assert r.status_code == 422 and r.json()["code"] == "SENSITIVE_HITS"
     assert "扬子石化" in r.json()["message"]
+
+
+def test_year_and_dates_in_texts_are_beijing(auth_client, monkeypatch):
+    """北京时间元旦零点多录的案例：编号用新的一年，正文里的录入时间也是新的一天。"""
+    from datetime import datetime, timezone
+    from types import SimpleNamespace
+
+    from app.core import beijing
+
+    utc = datetime(2026, 12, 31, 16, 5, tzinfo=timezone.utc)
+    monkeypatch.setattr(service, "beijing_now", lambda: beijing.to_beijing(utc))
+    c = auth_client(role="aftersales")
+    assert c.get(f"/api/cases/{new_case(c)}").json()["caseNo"].startswith("FC-2027-")
+    monkeypatch.setattr(kbpush, "text_of", lambda case: "正文")
+    assert kbpush.shared_text_of(SimpleNamespace(created_at=utc), "甲公司").endswith("录入时间：2027-01-01")

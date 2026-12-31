@@ -8,14 +8,15 @@ import { ApiError, get, post } from '../../lib/api';
 import type { LitSpec, LitTaskRow, ToolArtifact } from '../../lib/types';
 import { Icon } from '../../components/Icons';
 import { Btn, FootNote, ResultCard, Tag } from '../../components/Kit';
+import { formatTime, parseTime } from '../../lib/time';
 
 /** 对话页给的：这条对话的编号、做完后重新载入对话（结果是后台加的一条回答）、发一句话。 */
 export const LitSessionCtx = createContext<{ sessionId: string | null; reload: () => void; send: (text: string) => void }>({
   sessionId: null, reload: () => {}, send: () => {},
 });
 
-const hm = (iso: string | null | undefined) => (iso ? new Date(iso).toTimeString().slice(0, 5) : '');
-const mins = (from: string | null, to?: string | null) => (from ? Math.max(0, Math.round(((to ? Date.parse(to) : Date.now()) - Date.parse(from)) / 60000)) : 0);
+const hm = formatTime;
+const mins = (from: string | null, to?: string | null) => (from ? Math.max(0, Math.round(((parseTime(to)?.getTime() ?? Date.now()) - (parseTime(from)?.getTime() ?? Date.now())) / 60000)) : 0);
 const csv = (s: string) => s.split(/[,，、;；\n]/).map((x) => x.trim()).filter(Boolean);
 
 // ── ① 要不要开文献任务 ───────────────────────────────

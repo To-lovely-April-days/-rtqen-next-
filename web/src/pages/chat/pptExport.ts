@@ -1,5 +1,6 @@
 // 把回答做成简单的 PPT：封面一页，每个二级标题（或每段要点）一页，表格单独一页，最后一页参考资料。
 // 在浏览器里生成，不经服务器。
+import { formatDate } from '../../lib/time';
 import PptxGenJS from 'pptxgenjs';
 
 type Slide = { title: string; bullets: string[]; table?: string[][] };
@@ -44,7 +45,7 @@ export async function buildPpt(title: string, md: string, sources: string[]) {
   const font = 'Microsoft YaHei';
   const cover = pptx.addSlide();
   cover.addText(title, { x: 0.8, y: 2.6, w: 11.7, h: 1.2, fontSize: 34, bold: true, fontFace: font, color: '1F1F1F' });
-  cover.addText(new Date().toLocaleDateString('zh-CN'), { x: 0.8, y: 3.9, w: 11.7, h: 0.5, fontSize: 14, fontFace: font, color: '777777' });
+  cover.addText(formatDate(new Date().toISOString()), { x: 0.8, y: 3.9, w: 11.7, h: 0.5, fontSize: 14, fontFace: font, color: '777777' });
   for (const s of splitSlides(title, md)) {
     const sl = pptx.addSlide();
     sl.addText(s.title, { x: 0.6, y: 0.35, w: 12.1, h: 0.8, fontSize: 24, bold: true, fontFace: font, color: '1F1F1F' });

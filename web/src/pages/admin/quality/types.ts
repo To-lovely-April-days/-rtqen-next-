@@ -1,4 +1,5 @@
 // 后台「回答质量」用到的数据形状和文案。
+import { formatMonthDay, relativeTime } from '../../../lib/time';
 
 export interface QualitySummary {
   days: number; answers: number; users: number; helpful: number; notHelpful: number; prevNotHelpful: number;
@@ -66,12 +67,4 @@ export const pct = (ok: number, total: number) => (total > 0 ? Math.round((ok / 
 /** 和小人冒汗、服务端 IssueFacts 同一个判断：这一步其实没查到东西。 */
 export const looksEmpty = (s: PayloadStep) => s.status === 'error' || /^(0\s|没|无|空)|不对/.test(s.result ?? '');
 
-export function when(iso: string): string {
-  const d = new Date(iso);
-  const now = new Date();
-  const hm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
-  if (d.toDateString() === now.toDateString()) return `今天 ${hm}`;
-  const y = new Date(now); y.setDate(now.getDate() - 1);
-  if (d.toDateString() === y.toDateString()) return `昨天 ${hm}`;
-  return `${d.getMonth() + 1}-${String(d.getDate()).padStart(2, '0')}`;
-}
+export const when = (iso: string): string => relativeTime(iso, (t) => formatMonthDay(t).replace(/^0/, ''));

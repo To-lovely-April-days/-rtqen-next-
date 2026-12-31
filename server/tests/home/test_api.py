@@ -123,13 +123,15 @@ def test_doc_candidates_follow_what_the_user_can_search(auth_client, db):
         doc("没审的", review="Pending")
         doc("下架的", is_withdrawn=True)
         doc("别家的资料", kb_id=other.id)
+        doc("只给别的部门的", visibility="Departments")
         doc("上个月的", uploaded_at=utcnow() - timedelta(days=20))
     cands = service._doc_candidates(db, me, ["在跟华东理工的项目"], now)
     assert [(x.id, x.kind, x.badge) for x in cands] == [("D1", "doc", "新文件"), ("D2", "docs", "2 份")]
     assert "华东理工" in cands[0].title and "技术协议" in cands[0].facts
     assert "机密报价" not in cands[1].facts and "别家的资料" not in cands[1].facts
+    assert "只给别的部门的" not in cands[1].facts
     assert service._doc_candidates(db, me, [], now)[0].kind == "docs"
-    assert c.get("/api/home/docs-today").json() == {"count": 4}           # 今天入库、审过的、本公司的（和老系统一样不看密级）
+    assert c.get("/api/home/docs-today").json() == {"count": 5}           # 今天入库、审过的、本公司的（和老系统一样不看密级）
     nobody = build_current_user(db, auth_client(permissions=[]).user.id, check_session=False)
     assert service._doc_candidates(db, nobody, [], now) == []
 

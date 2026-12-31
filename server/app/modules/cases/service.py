@@ -27,6 +27,7 @@ from sqlalchemy.orm import Session
 
 from app.core import runtime_config
 from app.core.audit import write_audit
+from app.core.beijing import beijing_now
 from app.core.config import settings
 from app.core.db import new_id, utcnow
 from app.core.deps import CurrentUser
@@ -126,7 +127,7 @@ def _need_mine(db: Session, me: CurrentUser, case_id: uuid.UUID) -> FaultCase:
 
 def create(db: Session, me: CurrentUser, kb: KbGateway, edit: CaseEdit) -> uuid.UUID:
     validate(edit)
-    year = utcnow().year
+    year = beijing_now().year
     prefix = runtime_config.get_str(db, CONFIG_CASE_NO_PREFIX, "FC")
     head = f"{prefix}-{year}-"
     entity: FaultCase | None = None

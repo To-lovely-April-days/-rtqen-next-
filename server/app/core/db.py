@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import math
 import uuid
 from collections.abc import Iterator
@@ -18,7 +19,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import JSON, DateTime, MetaData, create_engine, event
+from sqlalchemy import JSON, DateTime, MetaData, create_engine, event, inspect, literal
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
@@ -208,6 +209,36 @@ def new_session() -> Session:
     get_engine()
     assert _factory is not None
     return _factory()
+
+
+def create_tables(engine: Engine) -> list[str]:
+    """建还没有的表；已有的表缺了列就补上（``create_all`` 只建表，不管列）。返回补了哪些列。
+
+    只加列：不改、不删已有的列，也不补索引和外键。不许为空的列要有写死的默认值，老的行就填它；没有就报错，不猜。
+    """
+    Base.metadata.create_all(engine)
+    added: list[str] = []
+    with engine.begin() as conn:
+        look = inspect(conn)
+        for table in Base.metadata.sorted_tables:
+            have = {c["name"] for c in look.get_columns(table.name)}
+            for col in table.columns:
+                if col.name in have:
+                    continue
+                quote = engine.dialect.identifier_preparer
+                sql = (f"ALTER TABLE {quote.format_table(table)} ADD COLUMN {quote.format_column(col)} "
+                       f"{col.type.compile(dialect=engine.dialect)}")
+                if not col.nullable:
+                    if col.default is None or not col.default.is_scalar:
+                        raise RuntimeError(f"{table.name}.{col.name} 不许为空又没有默认值，没法给已有的表自动补上")
+                    value = literal(col.default.arg, col.type).compile(
+                        dialect=engine.dialect, compile_kwargs={"literal_binds": True})
+                    sql += f" DEFAULT {value} NOT NULL"
+                conn.exec_driver_sql(sql)
+                added.append(f"{table.name}.{col.name}")
+    if added:
+        logging.getLogger("rtqen.db").warning("数据库里缺的列已经补上：%s", "、".join(added))
+    return added
 
 
 _SCOPE_KEY = "rtqen.db_sessions"

@@ -8,6 +8,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ApiError, download, get, post, put } from '../../../lib/api';
 import { ErrorBox, Spinner } from '../../../components/Common';
 import { Icon } from '../../../components/Icons';
+import { daysAgo, formatMonthDay, formatTime } from '../../../lib/time';
 
 type Status = 'Proposed' | 'Testing' | 'Ready' | 'Adopted' | 'Rejected' | 'Reverted' | 'Failed';
 interface Row { id: string; code: string; type: string; title: string; status: Status; issues: number; createdAt: string; testedAt: string | null; error: string | null; better: number; worse: number; note: string | null }
@@ -45,13 +46,7 @@ const HEAD: Record<string, string> = { alias: '加别名', skill: '改技能', r
 const CAT_LABEL: Record<string, string> = {
   missing: '资料里没有', parse: '解析出错', alias: '说法对不上（缺别名）', crowded: '被别的资料挤掉', model: '模型答错', not_issue: '不是问题',
 };
-const day = (iso: string | null | undefined) => {
-  if (!iso) return '—';
-  const d = new Date(iso);
-  const now = new Date();
-  if (d.toDateString() === now.toDateString()) return d.toTimeString().slice(0, 5);
-  return `${String(d.getMonth() + 1).padStart(2, '0')}/${String(d.getDate()).padStart(2, '0')}`;
-};
+const day = (iso: string | null | undefined) => (!iso ? '—' : daysAgo(iso) === 0 ? formatTime(iso) : formatMonthDay(iso, '/'));
 const pct = (v: number | null | undefined) => (v == null ? '—' : `${v.toFixed(1)} %`);
 const errText = (e: unknown, f: string) => (e instanceof ApiError ? e.message : f);
 

@@ -25,6 +25,17 @@ export function useInClient(): boolean {
   return yes;
 }
 
+/** 问过了没有（在不在客户端里已经有答案）。 */
+export function useClientKnown(): boolean {
+  const [done, setDone] = useState(known);
+  useEffect(() => {
+    let alive = true;
+    void (known ? Promise.resolve() : ask()).then(() => { if (alive) setDone(true); });
+    return () => { alive = false; };
+  }, []);
+  return done;
+}
+
 let version: string | null = null;
 let askingVersion: Promise<string | null> | null = null;
 

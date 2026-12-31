@@ -282,7 +282,7 @@ def run_as(uid, code, timeout, inputs=()):
             f.write(PRELUDE + "\n" + code + "\n" + EPILOGUE)
         os.chown(os.path.join(work, "main.py"), uid, uid)
         os.chown(work, uid, uid)                      # 最后才交出去：上面几步没人能插手
-        env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": work, "MPLCONFIGDIR": work, "PYTHONIOENCODING": "utf-8", "LANG": "C.UTF-8",
+        env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": work, "MPLCONFIGDIR": work, "PYTHONIOENCODING": "utf-8", "LANG": "C.UTF-8", "TZ": "CST-8",
                # 计算库默认按服务器有几个核开几个线程，核多的机器上会顶到进程数上限
                "OPENBLAS_NUM_THREADS": "2", "OMP_NUM_THREADS": "2", "MKL_NUM_THREADS": "2"}
         returncode, out, err, timed_out = execute([sys.executable, "-I", "main.py"], work, env, timeout, uid)

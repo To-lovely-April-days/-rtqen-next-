@@ -6,6 +6,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Icon } from '../../components/Icons';
 import { FileTile } from '../../components/FileTypeIcon';
+import { daysAgo, formatMonthDay, formatTime } from '../../lib/time';
 
 type Top = { id: string; name: string; files: number; picked: boolean };
 type Skipped = { path: string; reason: string; detail: string };
@@ -93,9 +94,8 @@ export function confirmUnsync(name: string): boolean {
 
 function clock(sec: number): string {
   if (!sec) return '';
-  const d = new Date(sec * 1000), now = new Date(), p = (x: number) => String(x).padStart(2, '0');
-  const t = `${p(d.getHours())}:${p(d.getMinutes())}`;
-  return d.toDateString() === now.toDateString() ? t : `${d.getMonth() + 1}-${d.getDate()} ${t}`;
+  const at = new Date(sec * 1000).toISOString();
+  return daysAgo(at) === 0 ? formatTime(at) : `${formatMonthDay(at).split('-').map(Number).join('-')} ${formatTime(at)}`;
 }
 
 function size(n: number): string {

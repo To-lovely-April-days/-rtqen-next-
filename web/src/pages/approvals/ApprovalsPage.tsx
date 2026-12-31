@@ -8,6 +8,7 @@ import { ErrorBox, Spinner } from '../../components/Common';
 import CorpusReviewTab from '../admin/CorpusReviewTab';
 import { HEAD_REVIEW_API } from '../admin/reviewApi';
 import { Icon } from '../../components/Icons';
+import { formatShort } from '../../lib/time';
 
 type Tab = 'files' | 'customers' | 'history';
 interface HistoryRow { kind: 'file' | 'customer'; id: string; title: string; review: string; note: string | null; at: string; by: string | null }
@@ -89,7 +90,7 @@ function CustomerRequests({ onChanged }: { onChanged: () => void }) {
                 ? <input className="inp" style={{ height: 34, maxWidth: 360 }} value={edit.name} onChange={(e) => setEdit({ id: r.id, name: e.target.value })} autoFocus />
                 : <b style={{ fontWeight: 600 }}>{r.name}</b>}
               <span className="dash-muted">
-                {r.requesterName}{r.requesterDept ? ` · ${r.requesterDept}` : ''} · {r.requestedAt.slice(5, 16).replace('T', ' ')} 申请{r.reason ? ` · 理由：${r.reason}` : ''}
+                {r.requesterName}{r.requesterDept ? ` · ${r.requesterDept}` : ''} · {formatShort(r.requestedAt)} 申请{r.reason ? ` · 理由：${r.reason}` : ''}
               </span>
               {r.similar.length > 0 && <span style={{ fontSize: 12, color: '#8a5a00' }}>名单里有相似的：{r.similar.map((x) => `「${x}」`).join('、')}——确认不是同一家再通过</span>}
               {rejecting?.id === r.id && (
@@ -150,7 +151,7 @@ function History() {
                       <td>{r.kind === 'file' ? '文件' : '新增客户'}</td>
                       <td>{r.by ?? '—'}</td>
                       <td style={{ color, fontWeight: 600 }}>{label}</td>
-                      <td style={{ color: 'var(--ink-3)' }}>{r.at ? r.at.slice(5, 16).replace('T', ' ') : '—'}</td>
+                      <td style={{ color: 'var(--ink-3)' }}>{r.at ? formatShort(r.at) : '—'}</td>
                     </tr>
                   );
                 })}

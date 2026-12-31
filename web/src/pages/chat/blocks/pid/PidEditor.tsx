@@ -2,6 +2,7 @@
 // · 改的是同一份结构化数据（设备、管线、仪表、联锁、pos），图每次照规矩重新排、管线重新走；
 // · 选中设备拖动、从图形库拖设备 / 阀门 / 仪表进来、连管线、改属性、撤销重做；
 // · 改完一会儿自动存（存回那条回答里的卡片，留旧版本）；再让助手改图时，助手拿到的是这一版。
+import { formatDateTime } from '../../../../lib/time';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { DragEvent, PointerEvent as RPointerEvent, ReactNode, WheelEvent as RWheelEvent } from 'react';
 import { ApiError, get, put } from '../../../../lib/api';
@@ -360,7 +361,7 @@ export function PidEditor({ draft, title, data, rev: rev0, sessionId, busy, live
             <div className="pide-mh">存过的版本</div>
             {hist === null ? <p className="pide-none">读取中…</p> : hist.length === 0 ? <p className="pide-none">还没有旧版本</p> : hist.map((h) => (
               <button type="button" key={h.rev} className="pide-ver" onClick={() => { apply(normalize(h.data), `回到第 ${h.rev} 版`); setMenu(null); }}>
-                <b>第 {h.rev} 版</b><span>{h.note || '—'}</span><i>{h.at.slice(5, 16).replace('T', ' ')}</i>
+                <b>第 {h.rev} 版</b><span>{h.note || '—'}</span><i>{formatDateTime(h.at).slice(5)}</i>
               </button>
             ))}
           </div>

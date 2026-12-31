@@ -77,6 +77,8 @@ services:
       STEWARD_MCP_URL: ${STEWARD_MCP_URL:-http://127.0.0.1:8080/mcp}
       # 系统自带的技能和每条对话都要守的规矩：构建时已经装进镜像的这个位置（改了 skills/ 要重新构建 server）
       SKILLS_DIR: /app/skills
+      # 同事电脑连来的那根线：60 秒没回音才当断了（uvicorn 默认 20 秒，网慢、正在传大东西时会误断）
+      UVICORN_WS_PING_TIMEOUT: "60"
       # 只信界面（nginx）那张网上传来的来访地址。跑代码的容器在另一张网上，冒充不了
       FORWARDED_ALLOW_IPS: ${RTQEN_FRONT_SUBNET:-172.31.90.0/24}
       # 跑代码的容器、内置浏览器、别的工具那三张网来的请求，后端一概不接（只有后端找它们，没有它们找后端的道理）
@@ -90,6 +92,8 @@ services:
       - dwsim-files:/dwsim-files
       # PPT 模板（.pptx 不在 git 里，要自己拷到服务器的 deploy/ppt-templates，见 README 第 9 步）
       - ./ppt-templates:/app/ppt-templates:ro
+      # 给同事电脑下载的 goose 程序包（助手在他自己电脑上干活时用；用 goose-client/fetch_goose_client.py 取，见 README）
+      - ./goose-client:/app/goose-client:ro
     # 容器里要连服务器本机上的东西（公司模型 8000–8003、RAGFlow 9380）时，地址写 host.docker.internal
     extra_hosts:
       - "host.docker.internal:host-gateway"

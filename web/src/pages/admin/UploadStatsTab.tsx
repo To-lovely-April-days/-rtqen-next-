@@ -3,9 +3,10 @@ import { useQuery } from '@tanstack/react-query';
 import { get, ApiError } from '../../lib/api';
 import type { UploadStats, UploadTally } from '../../lib/types';
 import { ErrorBox, Spinner } from '../../components/Common';
+import { formatDate } from '../../lib/time';
 
 const size = (n: number) => (n >= 1073741824 ? `${(n / 1073741824).toFixed(1)} GB` : n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.ceil(n / 1024)} KB`);
-const day = (iso: string) => { const d = new Date(iso); return `${d.getFullYear()}/${String(d.getMonth() + 1).padStart(2, '0')}/${String(d.getDate()).padStart(2, '0')}`; };
+const day = (iso: string) => formatDate(iso).replace(/-/g, '/');
 
 /** 状态的分法和文档列表上面那排一样，六列加起来等于「份数」。 */
 const COLS: [keyof UploadTally, string][] = [['done', '已入库'], ['stored', '只存档'], ['working', '还没解析完'], ['failed', '没成功'], ['pending', '等审核'], ['rejected', '已驳回']];

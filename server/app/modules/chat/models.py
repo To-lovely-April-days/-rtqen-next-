@@ -3,7 +3,7 @@
 聊天内容以 goose 存的为准；这里记的是：对话是谁的、标题、归哪个项目、用的哪个智能体和技能、goose 会话编号，
 以及每一轮回答当时界面上看到的样子（payload），打开历史、点「有帮助 / 没帮上」、后台看回答质量都靠它。
 
-比老库多的三列（都可空，导老数据不受影响）：``goose_session_id``、``agent_code``、``skill_code``。
+比老库多的几列（都可空，导老数据不受影响）：``goose_session_id``、``agent_code``、``skill_code``、``local_*`` 三列。
 """
 from __future__ import annotations
 
@@ -37,6 +37,10 @@ class QaSession(Base):
     goose_session_id: Mapped[str | None] = mapped_column(Text)      # goose 那边的会话编号
     agent_code: Mapped[str | None] = mapped_column(Text)            # 从哪个智能体开的
     skill_code: Mapped[str | None] = mapped_column(Text)            # 最近一问点名用的技能
+    # 在同事自己电脑上跑的对话：哪台电脑、哪个文件夹。建的时候写好，以后不改；空 = 在服务器上跑
+    local_device_id: Mapped[str | None] = mapped_column(Text)
+    local_device_name: Mapped[str | None] = mapped_column(Text)
+    local_folder: Mapped[str | None] = mapped_column(Text)
 
     messages: Mapped[list["QaMessage"]] = relationship(
         back_populates="session", cascade="all, delete-orphan", passive_deletes=True, order_by="QaMessage.at")

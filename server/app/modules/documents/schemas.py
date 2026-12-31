@@ -31,6 +31,13 @@ class RejectBody(CamelModel):
     reason: str | None = None
 
 
+class ShareBody(CamelModel):
+    """谁能查：Company（全公司）/ Departments（shareDeptIds 里那几个部门，含它们下面的）。"""
+
+    visibility: str
+    share_dept_ids: list[uuid.UUID] = Field(default_factory=list)
+
+
 class ReparseBody(CamelModel):
     new_strategy: str | None = None
 

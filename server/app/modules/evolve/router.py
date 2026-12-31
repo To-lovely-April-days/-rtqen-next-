@@ -10,7 +10,8 @@ from fastapi import APIRouter, Depends, Query, Response
 from sqlalchemy.orm import Session
 
 from app.core.audit import write_audit
-from app.core.db import get_db, utcnow
+from app.core.beijing import beijing_now
+from app.core.db import get_db
 from app.core.deps import CurrentUser, require_permission
 from app.core.schemas import CamelModel
 from app.modules.accounts.permissions import PermissionKeys
@@ -113,7 +114,7 @@ def intent_export(me: CurrentUser = Depends(_manage)) -> Response:
     write_audit("evolve.intent_export", user=me, detail={"rows": 0})
     line = json.dumps({"examples": 0, "message": service.INTENT_GONE}, ensure_ascii=False) + "\n"
     return Response(content=line.encode("utf-8"), media_type="application/x-ndjson", headers={
-        "Content-Disposition": f'attachment; filename="intent-examples-{utcnow():%Y%m%d}.jsonl"'})
+        "Content-Disposition": f'attachment; filename="intent-examples-{beijing_now():%Y%m%d}.jsonl"'})
 
 
 # ── 启停 ────────────────────────────────────────────────

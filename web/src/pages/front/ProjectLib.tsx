@@ -12,17 +12,13 @@ import type { ProjectRow } from '../chat/composerUtil';
 import type { ProjectDetail, ProjectEdit, ProjectFile } from '../chat/ProjectHome';
 import { ProjectDialog, uploadToProject, usableFiles } from '../chat/ProjectDialog';
 import { ATTACH_ACCEPT } from '../chat/useAttachments';
+import { formatSeconds } from '../../lib/time';
 
 const STATUS: Record<ProjectFile['status'], string> = {
   Parsed: '已解析', Failed: '解析失败', NotParsed: '未解析', Queued: '排队中', Waiting: '排队中', Parsing: '解析中', Reparsing: '解析中',
 };
 const busy = (f: ProjectFile) => ['Queued', 'Waiting', 'Parsing', 'Reparsing'].includes(f.status);
-const stamp = (iso: string) => {
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return '';
-  const p = (n: number) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
-};
+const stamp = (iso: string) => formatSeconds(iso);
 
 export default function ProjectLibPage() {
   const qc = useQueryClient();

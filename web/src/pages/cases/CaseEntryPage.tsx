@@ -7,6 +7,7 @@ import { get, post, put, ApiError } from '../../lib/api';
 import type { CaseDetailData, CaseRow } from '../../lib/types';
 import { ErrorBox, Spinner } from '../../components/Common';
 import { Icon } from '../../components/Icons';
+import { formatDate } from '../../lib/time';
 
 interface Form {
   deviceModel: string; alarmCode: string; phenomenon: string; causeAnalysis: string;
@@ -185,7 +186,7 @@ export default function CaseEntryPage() {
                           <div style={{ display: 'flex', alignItems: 'center', gap: 7, marginBottom: 3 }}>
                             {r.alarmCode && <span className="m pill" style={{ background: 'var(--cls-conf-bg)', color: 'var(--cls-conf-fg)', border: '1px solid var(--cls-conf-line)' }}>{r.alarmCode}</span>}
                             <span style={{ fontSize: 11, color: 'var(--ink-3)' }}>
-                              {r.sourceCompany ? `共享库 · ${r.sourceCompany}` : '本公司'} · {r.updatedAt.slice(0, 10)}
+                              {r.sourceCompany ? `共享库 · ${r.sourceCompany}` : '本公司'} · {formatDate(r.updatedAt)}
                             </span>
                           </div>
                           <div style={{ fontSize: 12, lineHeight: 1.6 }}>{r.phenomenon}</div>

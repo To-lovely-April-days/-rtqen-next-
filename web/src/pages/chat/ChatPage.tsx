@@ -60,6 +60,10 @@ import type { PptLive } from './preview/PptLive';
 import type { WebTab } from './preview/WebBrowser';
 import { PreviewCtx, htmlBlocks, isModelFile } from '../../components/code/preview';
 import { PlusMenu } from './PlusMenu';
+import { LocalAskCard, LocalBarView, LocalChip, LocalIntro } from './LocalHere';
+import { useLocalHere } from './useLocalHere';
+import { ALLOW_LABEL, LINK_LOST, REJECT_LABEL, localView } from '../../lib/local';
+import type { LocalAction, LocalOption, SessionLocal } from '../../lib/local';
 import { PptPicker } from './PptTemplates';
 import { PPT_TEMPLATE_PICK, usePptTemplates } from './pptUtil';
 import type { PlusProps } from './PlusMenu';
@@ -96,7 +100,8 @@ interface Msg {
   /** 这一问模型一共写了多少个 token（想的加答的）。回答时服务器边写边报，答完随回答存着；模型服务不报用量时没有。 */
   tokens?: number | null;
   notice?: string;
-  ask?: AskSpec;                 // 助手停下来请你确认
+  ask?: AskSpec & { action?: LocalAction | null };   // 助手停下来请你确认；action = 要在你电脑上做的那件事
+  linkLost?: string;             // 答到一半和你的电脑断开了：那句话
   artifacts?: ToolArtifact[];    // 计算结果、化学品数据等卡片
   messageId?: string;            // 存下来的那条回答（反馈用）
   at?: string;                   // 什么时候答的（历史对话里带回来的）
@@ -124,10 +129,17 @@ const MsgCtx = createContext<{
   /** 深度档开着、员工能自己选时，回答下面有「深度再答」 */
   deepOk: boolean;
   deepAgain: (question: string) => void;
+  /** 在员工电脑上跑的对话：现在不能发（没连着、在别的电脑上） */
+  blocked: boolean;
+  away: boolean;
+  /** 已经作废的确认卡和原因 */
+  deadAsks: Record<string, string>;
+  answerLocal: (msgId: string, option: LocalOption) => void;
 }>({
   byId: new Map(), busy: false, focusSource: null, setFocusSource: () => {},
   correctIntent: () => {},
   refs: null, showRefs: () => {}, sendText: () => {}, openPreview: () => {}, deepOk: false, deepAgain: () => {},
+  blocked: false, away: false, deadAsks: {}, answerLocal: () => {},
 });
 
 /** 网页来源：同一个网址的几段依据合在一起，给浏览面板标黄用。 */
@@ -296,6 +308,21 @@ export default function ChatPage() {
     void qc.invalidateQueries({ queryKey: ['home-today'] });
   }, [mem.data, qc]);
   const sessions = useQuery({ queryKey: ['qa-sessions'], queryFn: () => get<QaSessionRow[]>('/api/qa-sessions') });
+  // 助手在这台电脑上干活（只在桌面客户端里有）。对话在哪跑以服务器说的为准：清单里带着，刚开的从 meta 里拿
+  const here = useLocalHere(profile?.id ?? '');
+  const [localSkip, setLocalSkip] = useState(false);          // 小标签点 × 去掉了：只管这条新对话
+  const [localIntro, setLocalIntro] = useState(false);
+  const [localOf, setLocalOf] = useState<Record<string, SessionLocal>>({});
+  const [deadAsks, setDeadAsks] = useState<Record<string, string>>({});
+  const sessLocal = qaSessionId
+    ? localOf[qaSessionId] ?? (sessions.data?.find((x) => x.id === qaSessionId) as { local?: SessionLocal | null } | undefined)?.local ?? null : null;
+  const loc = localView({ inClient: here.inClient, state: here.state, started: !!qaSessionId, sess: sessLocal, skip: localSkip, asking: here.asking });
+  const toggleLocal = () => {
+    if (loc.menu?.on) void here.run('disable');
+    else if (localSkip && here.state && here.state !== 'old' && here.state.enabled) setLocalSkip(false);
+    else if (here.seen()) { setLocalSkip(false); void here.run('enable'); }
+    else setLocalIntro(true);
+  };
   const [sideOpen, setSideOpen] = useState<'search' | null>(null);
   const [sideQuery, setSideQuery] = useState('');
 
@@ -313,10 +340,14 @@ export default function ChatPage() {
       ? { ...m, agentSteps: mergeAgentSteps(m.agentSteps, payload) }
       : m)));
 
+  const refreshLocal = () => qc.invalidateQueries({ queryKey: ['local-goose'] });
+
   // ── 问答一轮（SSE）：意图由服务端判，结果就地长出来 ──────────
   // 服务端出错、连接断了：不弹错、不让人点，等一下自己接着做（做完的步骤服务端存着，不重查）；
   // 连着断 AUTO_RETRIES 次还不行，才给「接着做」和出错提示。自己按的停止、没权限这类不会自动续。
-  const askQa = useCallback(async (question: string, forcedIntent?: string, attachmentIds?: string[], levelOverride?: Level) => {
+  // 带 answer：回答「在你电脑上做」的确认卡，走单独的接口，接着收后面的回答；服务器不认这张卡时把话抛出去，不自动重发。
+  const askQa = useCallback(async (question: string, forcedIntent?: string, attachmentIds?: string[], levelOverride?: Level,
+    answer?: { askId: string; optionId: LocalOption }) => {
     let q = question;
     let files = attachmentIds;
     let sid = qaSessionId;
@@ -330,8 +361,8 @@ export default function ChatPage() {
       let failMsg = '';
       let progressed = false;
       try {
-        let answer = '';
-        for await (const ev of sse('/api/chat/completions', {
+        let text = '';
+        for await (const ev of answer && attempt === 0 ? sse('/api/chat/answer', { sessionId: sid, ...answer }, ac.signal) : sse('/api/chat/completions', {
           sessionId: sid, question: q, forcedIntent: forcedIntent ?? null,
           attachmentIds: files && files.length > 0 ? files : null,
           filters: { query: q, kbIds: scope.kbId ? [scope.kbId] : null, docCategory: scope.docCategory },
@@ -345,6 +376,8 @@ export default function ChatPage() {
           drawing: pidEditRef.current?.draft ?? null,
           // 开在桌面端里、这台电脑能操作：助手多一个「在这台电脑上操作」的本事
           pc: pcReadyRef.current || undefined,
+          // 在员工电脑上跑：只在开新对话时说，开过的以服务器存的为准
+          local: !sid && loc.sendId ? { deviceId: loc.sendId } : undefined,
         }, ac.signal)) {
           const p = ev.payload as Record<string, unknown>;
           // 交给电脑助手的那一段（问允不允许、收小窗口、一步一步做、做完还原）
@@ -353,6 +386,7 @@ export default function ChatPage() {
           switch (ev.kind) {
             case 'meta':
               if (p.sessionId && !sid) { sid = p.sessionId as string; setQaSessionId(sid); }
+              if (sid && p.local) { const s = sid; setLocalOf((x) => ({ ...x, [s]: p.local as SessionLocal })); }
               patch(id, { intent: p.intent as string });
               break;
             case 'agent':
@@ -360,13 +394,13 @@ export default function ChatPage() {
               patchAgentSteps(id, ev.payload);
               break;
             case 'delta':
-              answer += p.text as string;
-              patch(id, { text: answer });
+              text += p.text as string;
+              patch(id, { text });
               break;
             case 'replace':
               // 模型说了一句「我先查一下」又去查了：那句不算答案，清掉
-              answer = (p.text as string) ?? '';
-              patch(id, { text: answer });
+              text = (p.text as string) ?? '';
+              patch(id, { text });
               break;
             case 'step':
               setMsgs((x) => x.map((m) => {
@@ -459,7 +493,7 @@ export default function ChatPage() {
             case 'done': {
               patch(id, { seconds: (Date.now() - started) / 1000, ...(typeof p.messageId === 'string' ? { messageId: p.messageId } : {}) });
               // 回答里写了网页：写完直接在右侧打开预览
-              const pages = htmlBlocks(answer);
+              const pages = htmlBlocks(text);
               if (pages.length > 0) setPanel({ kind: 'html', code: pages[pages.length - 1] });
               break;
             }
@@ -500,6 +534,7 @@ export default function ChatPage() {
             case 'error':
               // 服务端临时出错可以自己续；业务规则、权限这类错误照实说
               if (p.code === 'INTERNAL_ERROR') { failed = 'soft'; failMsg = p.message as string; }
+              else if (p.code === LINK_LOST) { failed = 'hard'; patch(id, { linkLost: p.message as string, interrupted: true }); void refreshLocal(); }
               else { failed = 'hard'; patch(id, { error: p.message as string, interrupted: true }); }
               break;
           }
@@ -510,7 +545,23 @@ export default function ChatPage() {
           patch(id, { streaming: false, interrupted: true });
           return;
         }
-        if (err instanceof ApiError && err.status > 0 && err.status < 500) { failed = 'hard'; patch(id, { interrupted: true, error: err.message }); }
+        // 确认卡没被接受（过期了、已经换了一张、线断了）：这一段不算，由 answerLocal 说清楚
+        if (answer && attempt === 0 && err instanceof ApiError && err.status >= 400 && err.status < 500) {
+          setMsgs((x) => x.filter((m) => m.id !== id));
+          throw err;
+        }
+        if (err instanceof ApiError && err.status > 0 && err.status < 500) {
+          failed = 'hard';
+          // 本机对话还没开始就被挡下（没连着、在别的电脑上、没挑文件夹）：什么都没做，没有「接着做」
+          const local = err.code.startsWith('LOCAL_');
+          if (local) void refreshLocal();
+          const d = err.detail as { deviceId?: unknown; deviceName?: unknown } | null;
+          if (local && sid && typeof d?.deviceId === 'string') {
+            const s = sid, at: SessionLocal = { deviceId: d.deviceId, deviceName: typeof d.deviceName === 'string' ? d.deviceName : '', folder: '' };
+            setLocalOf((x) => (x[s] ? x : { ...x, [s]: at }));
+          }
+          patch(id, { interrupted: !local, error: err.message });
+        }
         else { failed = 'soft'; failMsg = err instanceof ApiError ? err.message : '连接中断，本轮未完成'; }
       } finally {
         if (abortRef.current === ac) abortRef.current = null;
@@ -520,6 +571,8 @@ export default function ChatPage() {
         setMsgs((x) => x.map((m) => (m.id === id && m.artifacts?.some(isDraft) ? { ...m, artifacts: m.artifacts.filter((a) => !isDraft(a)) } : m)));
       }
       if (failed !== 'soft') { patch(id, { streaming: false }); return; }
+      // 回答确认卡那一次断在半路：不知道服务器收没收到，不替人再点一次
+      if (answer && !progressed && attempt === 0) { patch(id, { streaming: false, interrupted: true, error: failMsg }); return; }
       if (attempt >= AUTO_RETRIES) { patch(id, { streaming: false, interrupted: true, error: failMsg }); return; }
       // 断了：等一会儿自己接着做（等的时候按停止也能停）
       const wait = new AbortController();
@@ -541,10 +594,11 @@ export default function ChatPage() {
         patch(id, { text: '', error: undefined, interrupted: false });
       }
     }
-  }, [qaSessionId, scope, level, canPickLevel, panel, webTabs, webActive, openPreview, projectId, skill, ppt, off]);
+  }, [qaSessionId, scope, level, canPickLevel, panel, webTabs, webActive, openPreview, projectId, skill, ppt, off, loc.sendId]);
 
   const send = useCallback(async (text: string, levelOverride?: Level) => {
     if (!text.trim() || busy) return;
+    if (loc.blocked) { putInComposer(text); return; }     // 在你电脑上跑、现在没连着：话留在输入框里，不改到服务器上跑
     setBusy(true);
     const withFiles = canAttach && att.files.some((f) => f.state !== 'error');
     const picked = skill ? skill.name : undefined;
@@ -560,7 +614,27 @@ export default function ChatPage() {
       void qc.invalidateQueries({ queryKey: ['chat-files'] });
       if (projectId) { void qc.invalidateQueries({ queryKey: ['chat-projects'] }); void qc.invalidateQueries({ queryKey: ['chat-project', projectId] }); }
     } finally { setBusy(false); }
-  }, [busy, askQa, qc, mode, canAttach, att, skill, projectId]);
+  }, [busy, askQa, qc, mode, canAttach, att, skill, projectId, loc.blocked]);
+
+  /** 点了「在你电脑上做」的确认卡。 */
+  const answerLocal = useCallback(async (msgId: string, option: LocalOption) => {
+    const ask = msgs.find((m) => m.id === msgId)?.ask;
+    if (busy || !ask?.action || ask.answered || loc.blocked) return;
+    const { askId } = ask.action;
+    const label = option === 'allow_once' ? ALLOW_LABEL : REJECT_LABEL;
+    const uid = newId();
+    setBusy(true);
+    patch(msgId, { ask: { ...ask, answered: label } });
+    push({ id: uid, role: 'user', text: label });
+    try {
+      await askQa(label, undefined, undefined, undefined, { askId, optionId: option });
+      void qc.invalidateQueries({ queryKey: ['qa-sessions'] });
+    } catch (err) {
+      setMsgs((x) => x.filter((m) => m.id !== uid));
+      patch(msgId, { ask });
+      setDeadAsks((x) => ({ ...x, [askId]: `这张卡已经作废：${err instanceof ApiError ? err.message : '没有送到'}` }));
+    } finally { setBusy(false); }
+  }, [msgs, busy, loc.blocked, askQa, qc]);
 
   const correctIntent = useCallback((q: string) => { void askQa(q, 'knowledge'); }, [askQa]);
 
@@ -604,7 +678,7 @@ export default function ChatPage() {
         }
       });
       setQaSessionId(id);
-      setLevel(null); setSkill(null); setPpt(null);
+      setLevel(null); setSkill(null); setPpt(null); setLocalSkip(false);
       setProjectId(inProject !== undefined ? inProject : sessions.data?.find((x) => x.id === id)?.projectId ?? null);
       setFocusSource(null);
       setRefs(null);
@@ -618,7 +692,7 @@ export default function ChatPage() {
   const newChat = useCallback((inProject: string | null = null) => {
     if (busy) return;
     setMsgs([]); setQaSessionId(null); setFocusSource(null); setMode('auto'); setRefs(null); setLevel(null);
-    setSkill(null); setPpt(null); setProjectId(inProject);
+    setSkill(null); setPpt(null); setProjectId(inProject); setLocalSkip(false);
     setPanel(null); setWebTabs([]); setPidEdit(null); setPptLive(null);
     att.clear();
   }, [busy, att]);
@@ -683,6 +757,7 @@ export default function ChatPage() {
 
   const runtime = useExternalStoreRuntime<Msg>({
     isRunning: busy,
+    isSendDisabled: loc.blocked,
     messages: msgs,
     convertMessage: (m) => ({
       role: m.role,
@@ -701,7 +776,8 @@ export default function ChatPage() {
     byId, busy, focusSource, setFocusSource, correctIntent, refs, showRefs,
     sendText: (t: string) => void send(t), openPreview,
     deepOk, deepAgain: (q: string) => void send(q, 'deep'),
-  }), [byId, busy, focusSource, correctIntent, refs, showRefs, send, openPreview, deepOk]);
+    blocked: loc.blocked, away: loc.away, deadAsks, answerLocal: (id: string, o: LocalOption) => void answerLocal(id, o),
+  }), [byId, busy, focusSource, correctIntent, refs, showRefs, send, openPreview, deepOk, loc.blocked, loc.away, deadAsks, answerLocal]);
   // 文献任务的卡片要的：这条对话、做完后重新载入（结果是后台加的一条回答）、发一句话
   const litCtx = useMemo(() => ({
     sessionId: qaSessionId,
@@ -738,9 +814,12 @@ export default function ChatPage() {
     scope: canScope ? { value: scope, options: scopeOptions, onChange: setScope } : undefined,
     project: { list: projects.data ?? [], value: projectId, onChange: (pid) => void moveProject(pid), onNew: () => setProjectDlg('here') },
     ppt: PPT_TEMPLATE_PICK && pptList.data?.length ? { value: ppt?.name ?? null, onOpen: () => setPptPick(true) } : undefined,
+    local: loc.menu ? { ...loc.menu, onToggle: toggleLocal } : undefined,
   };
+  const localBar = <LocalBarView bar={loc.bar} error={here.error} pending={here.pending} onAct={(cmd) => void here.run(cmd)} onCloseError={here.clearError} />;
   const chips = (
     <>
+      {loc.chip && <LocalChip chip={loc.chip} pending={here.pending} onPick={() => void here.run('folder')} onRemove={() => setLocalSkip(true)} />}
       {pidEdit && (
         <span className="chipx dark"><i>画图中</i><span className="chipx-n">{pidEdit.title}</span>
           <button type="button" aria-label="关掉画图栏" onClick={() => setPidEdit(null)}><Icon name="x" size={12} stroke={2.2} /></button>
@@ -816,7 +895,7 @@ export default function ChatPage() {
           params.set(label, { label, value, kind: 'param' });
         }
       }
-      if (m.ask?.answered) answers.push({ label: m.ask.question.length > 18 ? m.ask.question.slice(0, 18) + '…' : m.ask.question, value: m.ask.answered, kind: 'answer', note: m.ask.question });
+      if (m.ask?.answered && !m.ask.action) answers.push({ label: m.ask.question.length > 18 ? m.ask.question.slice(0, 18) + '…' : m.ask.question, value: m.ask.answered, kind: 'answer', note: m.ask.question });
     }
     return [...said.values(), ...answers, ...params.values()];
   }, [msgs]);
@@ -873,19 +952,19 @@ export default function ChatPage() {
                     onEdit={(p) => setProjectDlg(p)} onGone={() => { newChat(); void qc.invalidateQueries({ queryKey: ['chat-projects'] }); }}
                     onPreview={(f) => openPreview({ kind: 'file', src: `/api/chat/attachments/${f.id}/file`, fileName: f.fileName })}
                     composer={(
-                      <Composer big busy={busy} attach={attachProps} plus={plus} chips={chips}
-                        placeholder={`在「${project?.name ?? '这个项目'}」里问点什么`}>{thinkPicker}</Composer>
+                      <>{localBar}<Composer big busy={busy} attach={attachProps} plus={plus} chips={chips}
+                        placeholder={`在「${project?.name ?? '这个项目'}」里问点什么`}>{thinkPicker}</Composer></>
                     )} />
                 ) : agent ? (
                   <AgentWelcome agent={agent} onAsk={putInComposer}
                     composer={(
-                      <Composer big attach={attachProps} plus={plus} chips={chips} placeholder={agent.placeholder}>{thinkPicker}</Composer>
+                      <>{localBar}<Composer big attach={attachProps} plus={plus} chips={chips} placeholder={agent.placeholder}>{thinkPicker}</Composer></>
                     )} />
                 ) : (
                   <Welcome name={profile?.displayName ?? ''}
                     composer={(
-                      <Composer big attach={attachProps} plus={plus} chips={chips}
-                        placeholder={attachProps ? '请输入新消息，也可以把文件拖进来' : '请输入新消息'}>{thinkPicker}</Composer>
+                      <>{localBar}<Composer big attach={attachProps} plus={plus} chips={chips}
+                        placeholder={attachProps ? '请输入新消息，也可以把文件拖进来' : '请输入新消息'}>{thinkPicker}</Composer></>
                     )}
                     skills={skills.data ?? []} onSkill={(s) => plus.skills?.onChange(s)}
                     onPick={(q) => void send(q)} />
@@ -908,6 +987,7 @@ export default function ChatPage() {
                   </div>
                 )}
                 {pc.allow && <PcAllowBar allow={pc.allow} onAnswer={(ok) => void pc.answerAllow(ok)} />}
+                {localBar}
                 <Composer busy={busy} placeholder="接着问，或说下一件要做的事" attach={attachProps} plus={plus} chips={chips}>
                   {thinkPicker}
                 </Composer>
@@ -935,6 +1015,7 @@ export default function ChatPage() {
           <UsedPanel sources={usedSources} conds={usedConds} lit={litTasks.data ?? []} onOpen={(msgId, n) => setRefs({ msgId, focus: n })} onClose={() => toggleUsed(false)} />
         )}
         {pptPick && <PptPicker value={ppt} onPick={setPpt} onClose={() => setPptPick(false)} skillName={skill?.ppt ? skill.name : undefined} />}
+        {localIntro && <LocalIntro onClose={() => setLocalIntro(false)} onOk={() => { here.markSeen(); setLocalIntro(false); setLocalSkip(false); void here.run('enable'); }} />}
         {projectDlg && (
           <ProjectDialog edit={typeof projectDlg === 'string' ? null : projectDlg} onClose={() => setProjectDlg(null)}
             onDone={(pid) => {
@@ -1085,7 +1166,7 @@ const OFF_KEY = 'htlab.plugins.off';
 /** 助手一条：正文按标记语法排版，后面挂这一轮长出来的结果件。 */
 function AssistantMessage() {
   const id = useAuiState((s) => s.message.id);
-  const { byId, busy, focusSource, setFocusSource, correctIntent, refs, showRefs, sendText, openPreview, deepOk, deepAgain } = useContext(MsgCtx);
+  const { byId, busy, focusSource, setFocusSource, correctIntent, refs, showRefs, sendText, openPreview, deepOk, deepAgain, blocked, away, deadAsks, answerLocal } = useContext(MsgCtx);
   const m = byId.get(id);
   // 对照原文（设计稿「回答怎么展示」D）：有出处的回答可以切到「一段话对一句原文」
   const [compare, setCompare] = useState(false);
@@ -1141,7 +1222,9 @@ function AssistantMessage() {
             在面板里按文档看（有目录，可导出 Word / PDF）
           </Btn>
         )}
-        {m.ask && <AskCard ask={m.ask} active={active && !m.ask.answered} onAnswer={sendText} />}
+        {m.ask?.action && <LocalAskCard key={m.ask.action.askId} ask={m.ask} action={m.ask.action} active={active && !m.ask.answered} blocked={blocked} away={away}
+          dead={deadAsks[m.ask.action.askId]} onAnswer={(o) => answerLocal(id, o)} />}
+        {m.ask && !m.ask.action && <AskCard ask={m.ask} active={active && !m.ask.answered} onAnswer={sendText} />}
         {m.verify && !m.streaming && <VerifyBar report={m.verify} onCite={(n) => showRefs(id, n)} />}
         {m.evidence && m.evidence.used.length > 0 && !m.streaming && refs?.msgId !== id && (
           <Btn kind="text" className="as-link" icon="book" iconRight="right" onClick={() => showRefs(id)}>
@@ -1151,13 +1234,13 @@ function AssistantMessage() {
         {m.wrap && !m.streaming && <WrapCard wrap={m.wrap} unfinished={m.unfinished} active={active} onSend={sendText} />}
         {!m.wrap && m.unfinished && m.unfinished.length > 0 && !m.streaming && (
           <Notice tone="info" icon="list" title={`计划还有 ${m.unfinished.length} 步没做完`} detail={m.unfinished.join('、')}
-            action={isLast ? '接着做' : null} actionIcon="play" primary disabled={busy}
+            action={isLast ? '接着做' : null} actionIcon="play" primary disabled={busy || blocked}
             onAction={() => sendText(`接着做没做完的步骤：${m.unfinished!.join('、')}。前面查到的直接用，不用重新查。`)} />
         )}
         {m.interrupted && !m.streaming && !m.ask && (
-          <Notice tone="warn" icon="pause" title="这一轮做到一半断了"
+          <Notice tone="warn" icon="pause" title={m.linkLost ?? '这一轮做到一半断了'}
             detail={m.steps && m.steps.length > 0 ? `做完的 ${m.steps.length} 步已经存下，接着做不用重新查` : '点「接着做」从断的地方继续'}
-            action={isLast ? '接着做' : null} actionIcon="play" primary disabled={busy}
+            action={isLast ? '接着做' : null} actionIcon="play" primary disabled={busy || blocked}
             onAction={() => sendText('接着做：从中断的地方继续，前面查到的直接用，不用重新查。')} />
         )}
         {m.truncated && !m.streaming && (

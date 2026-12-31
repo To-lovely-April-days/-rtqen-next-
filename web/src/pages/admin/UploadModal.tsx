@@ -6,6 +6,7 @@ import { get, upload, ApiError } from '../../lib/api';
 import { KB_TIER_LABEL } from '../../lib/types';
 import type { KbRow, MyFilesContext } from '../../lib/types';
 import { ErrorBox } from '../../components/Common';
+import { useAuth } from '../../lib/auth';
 import { KbMultiSelect } from '../../components/KbMultiSelect';
 import { chosenLevel } from '../../lib/uploadChoice';
 import type { KbChoice } from '../../components/KbMultiSelect';
@@ -24,6 +25,7 @@ export default function UploadModal({ kbs = [], onClose, onUploaded, mode = 'adm
   initialFiles?: File[];
 }) {
   const staff = mode === 'staff';
+  const hq = !!useAuth().profile?.isHeadquarters;   // 自己就是总部：共享库也在这里直接传
   const [files, setFiles] = useState<File[]>(() => (initialFiles ?? []).slice(0, MAX_FILES));
   const file = files[0] ?? null;
   const [progress, setProgress] = useState('');
@@ -40,14 +42,14 @@ export default function UploadModal({ kbs = [], onClose, onUploaded, mode = 'adm
   const ctxQ = useQuery({ queryKey: ['my-files-context'], queryFn: () => get<MyFilesContext>('/api/my-files/context') });
   const kbIds = kbPick ?? (staff && ctxQ.data?.kbs.length ? [ctxQ.data.kbs[0].id] : []);
   const pickedTiers = kbIds.map((id) => kbs.find((k) => k.id === id)?.tier);
-  // 后台：多选时只能都是内部库（公开库走审定发布）；选了公开库就只能选它一个
+  // 后台：多选时只能都是内部库（公开库走审定发布）；选了公开库、共享库就只能选它一个
   const kbChoices: KbChoice[] = staff
     ? (ctxQ.data?.kbs ?? []).map((k) => ({ id: k.id, name: k.name, note: k.description, count: `${k.docCount} 份` }))
-    : kbs.filter((k) => k.tier !== 'Shared').map((k) => ({
+    : kbs.filter((k) => hq || k.tier !== 'Shared').map((k) => ({
         id: k.id, name: `${k.name}（${KB_TIER_LABEL[k.tier]}）`, note: k.description,
         count: `${k.docCount} 份`,
         disabled: !kbIds.includes(k.id) && kbIds.length > 0 && (k.tier !== 'Private' || pickedTiers.some((t) => t !== 'Private'))
-          ? '公开库只能单独选：同时放进多个库时只能选内部库' : null,
+          ? hq ? '公开库、共享库只能单独选：同时放进多个库时只能选内部库' : '公开库只能单独选：同时放进多个库时只能选内部库' : null,
       }));
   // 默认密级由服务器给（系统设置里的「上传默认密级」）。员工只能选自己看得到的档，后台三档都能选。
   // 默认值还没拿到或拿不到时是空的：要自己选了才能传，不替人决定

@@ -1,6 +1,7 @@
 // 走查 · 别人写的脚本进不了页面：带脚本的 Excel、Word 在真页面里打开；回答里带脚本的图表、流程图、链接、网页。
 // 坏文件里的脚本都去调 hit('名字')，跑起来了就记一笔；最后一笔都不能有。
 // 用开发服务跑时没有内容安全策略，查的是界面自己挡没挡住；STACK_DIST=true 时再查一遍策略本身。
+import { createServer } from 'node:http';
 import JSZip from 'jszip';
 import XLSX from 'xlsx';
 import { ADMIN, BASE, open, uniq } from './lib.mjs';
@@ -140,6 +141,27 @@ export default async function run() {
     await p.locator('.prose').getByText('点我').first().click();
     await clean(); await shot('answer');
   });
+  await step('回答里引用的外站图片照常显示；指向这台电脑自己的不去取', async () => {
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
+    const got = [];
+    const site = createServer((q, r) => { got.push(q.url); r.setHeader('Content-Type', 'image/png'); r.end(png); });
+    await new Promise((r) => site.listen(0, '127.0.0.1', r));
+    // 假的外站：由浏览器自己答，不真的上网（内容安全策略照样管）
+    await p.route('http://pictures.example/**', (r) => r.fulfill({ contentType: 'image/png', body: png }));
+    const here = `127.0.0.1:${site.address().port}`;
+    try {
+      await say(`![外站的图](http://pictures.example/a.png)\n\n![本机的图](http://${here}/prose.png)\n\n`
+        + `\`\`\`mermaid\nflowchart LR\nA@{ img: "http://${here}/mermaid.png", label: "甲", w: 60, h: 60 }\n\`\`\`\n\n`
+        + `\`\`\`echarts\n${JSON.stringify({ xAxis: { data: ['甲'] }, yAxis: {}, series: [{ type: 'line', symbolSize: 20, symbol: `image://http://${here}/chart.png`, data: [5] }] })}\n\`\`\``);
+      await p.waitForFunction(() => document.querySelector('.prose img[alt="外站的图"]')?.naturalWidth > 0, null, { timeout: 8000 });
+      await p.locator('.rv-echart canvas').first().waitFor({ timeout: 15000 });
+      await p.locator('.prose').getByText('本机的图').first().waitFor();
+      await p.getByText('没有画，下面是源码').waitFor();
+      await p.waitForTimeout(800);
+      if (got.length) throw new Error('去取了这台电脑上别的端口：' + got.join('、'));
+      await shot('images');
+    } finally { site.close(); await p.unroute('http://pictures.example/**'); }
+  });
   await step('回答里带脚本的图表：移上去、点标题', async () => {
     await say('```echarts\n' + JSON.stringify({
       title: { text: '标题标题', link: 'javascript:hit(20)', target: 'self', left: 0, top: 0 },
@@ -200,7 +222,6 @@ export default async function run() {
       document.body.append(d); d.querySelector('a').click();
       const s = document.createElement('script'); s.textContent = 'hit(42)'; document.body.append(s);
       const f = document.createElement('script'); f.src = 'https://example.com/a.js'; document.body.append(f);
-      const i = document.createElement('img'); i.src = 'https://example.com/leak.png'; document.body.append(i);
       const fr = document.createElement('iframe'); fr.srcdoc = '<script>parent.hit(43)</scr' + 'ipt>'; document.body.append(fr);
       await new Promise((r) => setTimeout(r, 1500));
       return seen;
@@ -208,7 +229,7 @@ export default async function run() {
     await t.close();
     await clean();
     const n = (x) => blocked.filter((b) => b === x).length;
-    if (n('script-src-attr') < 1 || n('script-src-elem') < 3 || n('img-src') < 1) throw new Error('拦下来的不够：' + blocked.join('、'));
+    if (n('script-src-attr') < 1 || n('script-src-elem') < 3) throw new Error('拦下来的不够：' + blocked.join('、'));
     return '拦下 ' + blocked.join('、');
   });
   await settle();

@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 
 from app.core import runtime_config
 from app.core.audit import write_audit
+from app.core.beijing import to_beijing
 from app.core.config import settings
 from app.core.db import new_id, utcnow
 from app.core.deps import MSG_DISABLED, CurrentUser
@@ -21,7 +22,7 @@ from app.core.security import hash_password, issue_jwt, verify_password
 from app.modules.accounts import throttle
 from app.modules.accounts.models import AppUser, AuditLog, Role, UserTerminal
 from app.modules.accounts.permissions import (
-    ALL_PERMISSIONS, AuditResult, Classification, ConfigKeys, PermissionKeys, UserKind,
+    ALL_PERMISSIONS, RETIRED_PERMISSIONS, AuditResult, Classification, ConfigKeys, PermissionKeys, UserKind,
 )
 from app.modules.accounts.rules import avatar_path, drive_only_applies, drive_only_filter, password_problem
 
@@ -43,7 +44,7 @@ def profile_of(db: Session, user: AppUser) -> dict[str, Any]:
     assert role is not None
     on = runtime_config.get_str(db, ConfigKeys.DRIVE_ONLY, "off") == "on"
     drive_only = drive_only_applies(on, role.code, user.kind)
-    perms = list(role.permissions or [])
+    perms = _live_permissions(role.permissions)
     return {
         "id": user.id,
         "username": user.username,
@@ -57,6 +58,7 @@ def profile_of(db: Session, user: AppUser) -> dict[str, Any]:
         "customerNo": user.customer_no,
         "driveOnly": drive_only,
         "mustChangePassword": user.must_change_password,
+        "isHeadquarters": settings.is_headquarters,   # 网页据此不显示「从总部同步」这类只有分开装时才有的东西
         "avatar": avatar_path(user.id, user.avatar_url),
     }
 
@@ -199,9 +201,14 @@ def logout(db: Session, me: CurrentUser) -> None:
 _ROLE_CODE = re.compile(r"[a-z][a-z0-9_]{1,31}")
 
 
+def _live_permissions(keys: Any) -> list[str]:
+    """去掉已经没有对应功能的权限键。"""
+    return [p for p in keys or [] if p not in RETIRED_PERMISSIONS]
+
+
 def role_row(r: Role) -> dict[str, Any]:
     return {"id": r.id, "code": r.code, "name": r.name, "classifications": list(r.classifications or []),
-            "permissions": list(r.permissions or []), "isSystem": r.is_system}
+            "permissions": _live_permissions(r.permissions), "isSystem": r.is_system}
 
 
 def list_roles(db: Session) -> list[dict[str, Any]]:
@@ -213,7 +220,7 @@ def _validate_role(edit) -> None:  # noqa: ANN001
         raise ApiError.rule("ROLE_NAME_REQUIRED", "角色名称不能为空")
     if not (edit.code or "").strip() or not _ROLE_CODE.fullmatch(edit.code):
         raise ApiError.rule("ROLE_CODE_INVALID", "角色代码用小写字母开头，只含小写字母、数字、下划线，2–32 位")
-    unknown = [p for p in edit.permissions if p not in ALL_PERMISSIONS]
+    unknown = [p for p in edit.permissions if p not in ALL_PERMISSIONS | RETIRED_PERMISSIONS]
     if unknown:
         raise ApiError.rule("ROLE_PERMISSION_UNKNOWN", f"未知的功能权限：{'、'.join(unknown)}")
     bad = [c for c in edit.classifications if c not in Classification.ALL]
@@ -232,7 +239,7 @@ def create_role(db: Session, me: CurrentUser, edit) -> uuid.UUID:  # noqa: ANN00
     if db.scalar(select(Role.id).where(Role.code == edit.code)) is not None:
         raise ApiError.rule("ROLE_CODE_TAKEN", f"角色代码 {edit.code} 已存在")
     role = Role(id=new_id(), code=edit.code, name=edit.name,
-                classifications=list(edit.classifications), permissions=list(edit.permissions))
+                classifications=list(edit.classifications), permissions=_live_permissions(edit.permissions))
     db.add(role)
     db.commit()
     _log_role("role.create", me, role)
@@ -262,7 +269,7 @@ def update_role(db: Session, me: CurrentUser, role_id: uuid.UUID, edit) -> None:
     role.code = edit.code
     role.name = edit.name
     role.classifications = list(edit.classifications)
-    role.permissions = list(edit.permissions)
+    role.permissions = _live_permissions(edit.permissions)
     db.commit()
     _log_role("role.update", me, role)
 
@@ -446,11 +453,11 @@ def _csv_cell(v: str | None) -> str:
 
 
 def audit_csv(rows: list[AuditLog]) -> bytes:
-    """操作记录的 CSV（带 UTF-8 BOM）。"""
+    """操作记录的 CSV（带 UTF-8 BOM），时间是北京时间。"""
     lines = ["id,at,username,action,target_type,target_id,result,ip,terminal_id,detail"]
     for r in rows:
         lines.append(",".join([
-            str(r.id), r.at.isoformat(), _csv_cell(r.username), _csv_cell(r.action),
+            str(r.id), f"{to_beijing(r.at):%Y-%m-%d %H:%M:%S}", _csv_cell(r.username), _csv_cell(r.action),
             _csv_cell(r.target_type), _csv_cell(r.target_id), r.result, _csv_cell(r.ip),
             _csv_cell(r.terminal_id), _csv_cell(detail_text(r.detail)),
         ]))

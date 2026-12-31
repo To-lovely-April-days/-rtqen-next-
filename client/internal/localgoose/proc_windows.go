@@ -3,6 +3,7 @@ package localgoose
 import (
 	"os/exec"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -28,7 +29,8 @@ func (g *procGroup) start(cmd *exec.Cmd) error {
 		windows.CloseHandle(job)
 		return err
 	}
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: windows.CREATE_NO_WINDOW} // 不弹黑窗口
+	// 不弹黑窗口：goose 有一个看不见的控制台，它起的 PowerShell 用的也是这一个
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: windows.CREATE_NO_WINDOW}
 	if err := cmd.Start(); err != nil {
 		windows.CloseHandle(job)
 		return err
@@ -61,3 +63,20 @@ func (g *procGroup) kill() {
 
 // reapStale：作业会跟着本软件一起没，不会有留下来的。
 func reapStale(string, string, func(string, ...any)) {}
+
+// family：Windows 上命令都在同一个作业里，关作业就全关了，不用自己记。
+type family struct{}
+
+func watchFamily(int, <-chan struct{}) *family { return &family{} }
+
+func (*family) look() int { return 0 }
+
+// settle 给 goose 一点时间把命令停下来、把对话存好，再关作业。
+func (*family) settle(limit time.Duration, exited <-chan struct{}) {
+	select {
+	case <-exited:
+	case <-time.After(limit / 2):
+	}
+}
+
+func (*family) kill() {}

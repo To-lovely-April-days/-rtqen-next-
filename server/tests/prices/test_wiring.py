@@ -104,3 +104,15 @@ def test_startup_hook_registers_both(app):
     with TestClient(app):
         assert admin_home._price_overview is wiring.admin_overview
         assert wiring.home_candidates in home._candidate_providers
+
+
+def test_price_age_uses_beijing_day(monkeypatch):
+    """北京已经是 1 日、UTC 还是上月最后一天：价格的月龄按北京的日子算。"""
+    from datetime import date, datetime, timezone
+
+    from app.core import beijing
+    from app.modules.prices import service
+
+    monkeypatch.setattr(service, "beijing_now",
+                        lambda: beijing.to_beijing(datetime(2026, 12, 31, 16, 5, tzinfo=timezone.utc)))
+    assert service.age_months(date(2026, 1, 1)) == 12

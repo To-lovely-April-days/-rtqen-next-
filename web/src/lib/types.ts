@@ -18,6 +18,8 @@ export interface UserProfile {
   driveOnly?: boolean;
   /** 默认口令、被重置过：先改口令才能用 */
   mustChangePassword?: boolean;
+  /** 这一套就是总部（全集团只装一套时也是）：共享库在这里直接管，没有「从总部同步」 */
+  isHeadquarters?: boolean;
   /** 头像的地址（从钉钉同步来、服务器存着的）；没有头像是 null，显示默认的 */
   avatar?: string | null;
 }
@@ -135,7 +137,9 @@ export interface DocRow {
   uploadedById: string; review: ReviewStatus; reviewNote: string | null;
   uploaderName: string | null; uploaderRole: string | null; reviewHint: string | null; kbNames?: string[];
   /** 上传人定的分享范围（审核时只显示） */
-  visibility?: DocVisibility; shareDeptNames?: string[] | null;
+  visibility?: DocVisibility; shareDeptNames?: string[] | null; shareDepts?: ShareDept[] | null;
+  /** 在员工自己的资料夹里（谁能查由他自己定）；放在哪一层的库 */
+  inDrive?: boolean; kbTier?: string;
 }
 
 /** 上传统计里一个人（或合计）的数：六种状态加起来等于 count。 */
@@ -299,7 +303,7 @@ export const CLS_PILL: Record<Classification, string> = {
 
 export const Perm = {
   QaInternal: 'qa.internal', QaPublic: 'qa.public', ProjectSearch: 'project.search',
-  Generate: 'generate.doc', GenerateContract: 'generate.contract', Translate: 'translate',
+  Translate: 'translate',
   CaseRead: 'case.read', CaseWrite: 'case.write', CaseReview: 'case.review',
   TicketHandle: 'ticket.handle', CustomerSelf: 'customer.self',
   CorpusManage: 'corpus.manage', CorpusUpload: 'corpus.upload', KbManage: 'kb.manage', MetaManage: 'meta.manage',
@@ -505,6 +509,8 @@ export interface DriveFileRow {
   reviewedAt: string | null; reviewerName: string | null; parseStatus: ParseStatus; parseError: string | null;
   visibility: DocVisibility; classification: Classification; version: number; olderLive: boolean;
   deletedAt: string | null; folderPath: string | null; shareDepts?: ShareDept[] | null;
+  /** 只有「最近删除」里给：false 是直接传进资料库的，不在资料夹里 */
+  inDrive?: boolean;
 }
 export interface DriveListing { ownerId: string; ownerName: string; mine: boolean; folders: DriveFolderRow[]; files: DriveFileRow[] }
 

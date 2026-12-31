@@ -102,6 +102,14 @@ def test_imported_old_assistant_records_are_not_counted_twice():
     assert usage.module_of(xs[1]) is None
 
 
+def test_week_starts_on_beijing_monday():
+    """北京周一早上七点（UTC 还是周日）算这一周的。"""
+    from datetime import date, datetime, timezone
+
+    assert usage.start_of_week(datetime(2026, 12, 27, 23, 0, tzinfo=timezone.utc)) == date(2026, 12, 28)
+    assert usage.start_of_week(datetime(2026, 12, 27, 15, 0, tzinfo=timezone.utc)) == date(2026, 12, 21)
+
+
 def test_weekly_groups_by_monday_and_reports_rates():
     xs = [
         E("2026-11-16", 10, "qa.assistant.complete", A, {"answered": True}, as_text=False),     # 周一

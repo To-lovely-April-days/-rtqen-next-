@@ -32,13 +32,14 @@
 | `internal/shell` | 窗口：macOS（WKWebView，Objective-C）、Windows（WebView2） |
 | `internal/filesync` | 资料夹的本地同步（见下面「本地同步」） |
 | `internal/pc` | 电脑助手的手和眼：截屏、动鼠标、敲键盘（现在只有 Windows 版，见下面「电脑助手」） |
-| `internal/localgoose` | 自带的 goose：找到、起来、看着、关掉（本机助手的进程这一头，还没和公司服务器接上，见下面「本机助手」） |
+| `internal/localgoose` | 本机助手：下载、核对、起、关 goose，和后端的那根线（见下面「本机助手」） |
 | `internal/lan` | 人在公司时直连内网的公司服务器（先对暗号验明正身，见下面） |
 | `internal/store` | 存钥匙和设置 |
 | `internal/wgconf` | 读钥匙的配置（就是标准的 WireGuard 配置） |
 | `cmd/fakerelay` | 开发时用的假「中转 + 公司服务器」，没有真钥匙也能测 |
-| `tools/check-backend.py` | 拿真的客户端对着真的后端走一遍 |
-| `tools/fetch_goose.py` | 取打包要带的 goose |
+| `tools/check-backend.py` | 拿真的客户端对着真的后端走一遍：登录、同步、直连内网、收回钥匙 |
+| `tools/check-local.py` | 本机助手从头走到尾，包括真的界面 |
+| `tools/stack.py` | 上面两个共用的：起假中转、后端、客户端 |
 | `tools/keys.sh` | 处理钥匙包（生成云服务器上要跑的命令、解包） |
 | `tools/mkicon` | 把图标原图裁成各个尺寸 |
 
@@ -70,16 +71,31 @@
 - 进不去的地方：以管理员身份运行的软件（系统不让普通程序往里发键鼠）、锁屏、「是否允许此应用更改」的提示。
 - 发送、删除、提交这类要先问用户、密码不代填、最多做多少步，这些是公司服务器那头管的（`PcRules`）。
 
-## 本机助手（没做完，平时关着）
+## 本机助手
 
-让 goose 跑在同事自己的电脑上，直接用本机的文件。现在只有进程这一头，和公司服务器还没接上，方案在 [docs/桌面端方案.md](../docs/桌面端方案.md)。只有开发时设了 `RTQEN_LOCAL_GOOSE=1` 才打开；`RTQEN_GOOSE_BIN` 可以另指一个 goose。
+助手（goose）跑在同事自己的电脑上，直接用本机的文件；对话、权限、记录照旧由公司后端管。三边怎么说好的在 [docs/本机助手接口.md](../docs/本机助手接口.md)，代码在 `internal/localgoose`（每个文件管什么写在 `pins.go` 开头）。
 
-地址都在 `/__rtqen/goose/` 下面，只有软件自己的窗口叫得动，不会把端口和密钥给出去：
+- **平时是关的**，按账号记住开没开。打开以后，第一次要从公司服务器下 goose（压缩包约 57 MB，解开约 180 MB），能接着下；只取包里那一个程序，SHA-256 和写死在软件里的一致才用，**每次启动前再核对一次**。放在系统的缓存文件夹里（Windows 是 `%LocalAppData%\RTQEN\goose-bin`，macOS 是 `~/Library/Caches/RTQEN/goose-bin`）。
+- **一根线 = goose 的一次运行**：客户端经通道主动连后端，后端在这根线上指挥本机的 goose。线断了就关掉 goose 和它起的命令，重连以后起一份新的。
+- **跑命令、写文件、改文件每次都问**：goose 停下来等，问不问、卡片长什么样由后端定。客户端保证没有「一直允许」的旧记录（每次起之前删掉 goose 的整个设置文件夹），也保证 goose 的当前文件夹是我们自己的空文件夹（它会不问就执行当前文件夹里的插件）。
+- **真的模型地址和密钥不到这台电脑上**：goose 问模型、调公司工具都先到本机转发口（`127.0.0.1`，端口、路径、令牌每次都换），由它加上这根线的令牌再转给后端。
+- **工作文件夹只能由人在系统窗口里挑**；网页和后端给的路径不认。它只是助手默认待的地方，拦不住同意了的命令去碰别处。
+- 同事自己装的 goose、钥匙串都不碰。对话过程存在 `goose/<账号编号>/root/data`（在软件自己的设置文件夹里），不加密；日志是旁边的 `goose.log`。
+
+地址都在 `/__rtqen/goose/` 下面，只有软件自己的窗口叫得动。都不收参数，都回同一个状态（`phase`、`error`、`folder`、`download`……，见接口文档 5.1），里面没有端口、密钥、令牌：
 
 | 地址 | 做什么 |
 |---|---|
-| `status`（GET） | `supported` 能不能用，`phase` 是 off / starting / running / failed，`error` 是给用户看的话 |
-| `start`、`stop`（POST） | 开、关 |
+| `status`（GET） | 现在怎么样 |
+| `enable`、`disable`（POST） | 开、关；停着的时候 `enable` 就是「重试」 |
+| `download`、`download/cancel`（POST） | 下、接着下；取消（下了一半的留着） |
+| `folder`（POST） | 弹系统窗口挑工作文件夹；挑了不能用的回 400 和原因（整个盘、RTQEN 自己的文件夹和它的上级下级，所以个人文件夹本身不能选，要选里面的一个） |
+
+换 goose 版本：`pins.go` 里的版本、大小、校验值，和公司服务器上的（`deploy/goose-dist`、`deploy/goose-client`）一起换。
+
+关得干不干净：Windows 靠系统的作业对象，软件崩了也一起关。macOS 上 goose 起的命令各在各的进程组里，只杀 goose 它们会接着跑，所以软件每秒记一次 goose 起过哪些命令，关的时候一个个关；一秒之内就脱离父进程的可能漏掉。macOS 上软件崩了的话，留下的 goose 要等下次同一个账号再开本机助手时才清掉。
+
+**Windows 上一样都没有运行过**，只有交叉编译和 `go vet`。没签名的 `RTQEN.exe` 去下载、运行没签名的 `goose.exe`，杀毒软件可能会拦；拦了的话界面上会说是杀毒软件、怎么办，这几句话也没有在真机上见过。
 
 ## 打包
 
@@ -112,7 +128,9 @@ RTQEN_DEV_CONF=/tmp/rtqen-dev.conf RTQEN_DEBUG=1 dist/RTQEN.app/Contents/MacOS/R
 
 设了 `RTQEN_DIR` 时，钥匙和同步删掉的文件也放在那个文件夹里，不碰这台电脑的钥匙串和废纸篓。
 
-自动测试（不碰外面的网络；有真的 goose 时会顺便用它试一遍）：
+不开窗口时弹不了选文件夹的窗口：本机助手的 `folder` 用 `RTQEN_DEV_FOLDER` 指的那个（只在 `RTQEN_HEADLESS` 时有用）。
+
+自动测试（不碰外面的网络；仓库里 `spike/goose` 装了真的 goose 时会用它试一遍）：
 
 ```bash
 go test ./...
@@ -123,6 +141,14 @@ go test ./...
 ```bash
 python3 tools/check-backend.py
 ```
+
+本机助手从下载走到退出登录，约半分钟（还要有 `spike/goose` 里装的 goose、`web/node_modules`；界面的源码改过时会先打一次包）：
+
+```bash
+python3 tools/check-local.py
+```
+
+`NO_WEB=1` 不开浏览器，`SHOTS=某个文件夹` 留截图，`KEEP=1` 留日志。断线是在假中转的文件夹里放一个叫 `cut` 的空文件：它把经过的 WebSocket 都掐断。
 
 ## 帮助（使用教程）
 
@@ -209,7 +235,8 @@ python3 tools/check-backend.py
 | gVisor | Apache-2.0 | 通道上的网络连接（netstack） |
 | go-webview2（里面带微软的 WebView2 加载器，BSD-3-Clause） | MIT | Windows 的窗口 |
 | go-winloader | ISC | go-webview2 用的 |
-| golang.org/x/crypto、net、sys、time | BSD-3-Clause | |
+| golang.org/x/crypto、net、sys、time | BSD-3-Clause | 其中 net 里的 websocket 用来连后端和 goose |
+| goose（不打在软件里，第一次用本机助手时下载） | Apache-2.0 | 本机助手 |
 | google/btree | Apache-2.0 | gVisor 用的 |
 | golang.zx2c4.com/wintun（只是接口代码，驱动文件不带、不加载） | MIT | wireguard-go 在 Windows 上会编进来 |
 

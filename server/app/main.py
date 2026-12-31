@@ -183,7 +183,7 @@ def create_app() -> FastAPI:
     import_models()
     engine = core_db.get_engine()
     if settings.db_auto_create:
-        core_db.Base.metadata.create_all(engine)
+        core_db.create_tables(engine)
     run_seeds()
 
     @app.get("/healthz")

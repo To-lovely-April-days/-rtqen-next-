@@ -1444,7 +1444,6 @@ i.must { background: #c8102e; } i.should { border: 1.5px solid #b08a2e; } i.know
 
 /* 系统设置 · 思考档位 */
 .lv-card { padding: 14px 16px; margin-bottom: 16px; display: flex; flex-direction: column; gap: 10px; }
-.tl-pins { display: flex; flex-wrap: wrap; gap: 6px; }
 .lv-hd { display: flex; flex-direction: column; gap: 3px; }
 .lv-hd b { font-size: 12.5px; font-weight: 600; }
 .lv-t { border-collapse: collapse; width: 100%; font-size: 12.5px; }
@@ -2410,3 +2409,4 @@ ul.pkv .pkv-v .pcite { font-family: var(--font); }
 .cu-t { min-width: 0; overflow-wrap: anywhere; }
 .cu-t b { font-weight: 600; color: var(--ink); margin-right: 8px; }
 .cu .gbtn { flex-shrink: 0; height: 26px; background: var(--panel); }
+.cp-scope { display: inline-flex; align-items: center; gap: 8px; min-width: 0; }

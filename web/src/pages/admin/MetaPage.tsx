@@ -7,6 +7,7 @@ import { get, post, put, del, ApiError } from '../../lib/api';
 import { DELIVERY_LABEL } from '../../lib/types';
 import type { ProjectSearchResult, TermRow, VocabRow } from '../../lib/types';
 import { ErrorBox, InfoBox, Spinner } from '../../components/Common';
+import { today } from '../../lib/time';
 
 const VOCAB_KEYS: [string, string][] = [
   ['device_type', '设备类型'], ['doc_category', '文档类别'],
@@ -255,7 +256,7 @@ function ProjectEditPanel({ projectNo, existing, deviceOptions, onDone, onError 
   const isNew = projectNo === '';
   const [no, setNo] = useState(projectNo);
   const [customer, setCustomer] = useState(existing?.customerName ?? '');
-  const [year, setYear] = useState(String(existing?.year ?? new Date().getFullYear()));
+  const [year, setYear] = useState(String(existing?.year ?? today().slice(0, 4)));
   const [deviceType, setDeviceType] = useState(existing?.deviceType ?? '');
   const [model, setModel] = useState(existing?.deviceModel ?? '');
   const [spec, setSpec] = useState(existing?.specParams ?? '');

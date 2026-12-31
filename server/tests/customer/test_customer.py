@@ -5,7 +5,9 @@ import uuid
 
 import pytest
 
+from app.core import beijing
 from app.core import db as core_db
+from app.core.beijing import beijing_now
 from app.modules.customer import service
 
 
@@ -131,7 +133,7 @@ def test_customer_repair_and_own_tickets(admin_devices, customer, audit_rows, se
     r = mine.post("/api/customer/tickets", json={"deviceNo": "D-1", "description": " 搅拌有异响 ", "contact": " 13800001111 "})
     assert r.status_code == 200, r.text
     t = r.json()
-    year = core_db.utcnow().year
+    year = beijing_now().year
     assert t["ticketNo"] == f"RT-{year}-0001" and t["status"] == "Submitted" and t["customerNo"] == "C-001"
     assert t["description"] == "搅拌有异响" and t["contact"] == "13800001111" and t["assigneeId"] is None
     assert [(e["by"], e["status"], e["note"], e["forCustomer"]) for e in t["trail"]] == [
@@ -219,3 +221,14 @@ def test_trail_reads_old_and_new_key_styles(app):
     ]
     # 存的时候照老库的写法
     assert set(service.trail_entry("a", "Submitted", None)) == {"At", "By", "Status", "Note", "ForCustomer"}
+
+
+def test_ticket_number_uses_beijing_year(admin_devices, customer, monkeypatch):
+    """北京时间元旦零点多报修（UTC 还是去年）：单号用新的一年。"""
+    from datetime import datetime, timezone
+
+    admin_devices("C-001", "D-1")
+    monkeypatch.setattr(service, "beijing_now",
+                        lambda: beijing.to_beijing(datetime(2026, 12, 31, 16, 5, tzinfo=timezone.utc)))
+    r = customer("C-001").post("/api/customer/tickets", json={"deviceNo": "D-1", "description": "漏气", "contact": "1"})
+    assert r.json()["ticketNo"].startswith("RT-2027-")

@@ -2,6 +2,7 @@
 // 有内置浏览器时，打开网页直接进「可操作」：服务器上跑的真浏览器，助手和你都能点、能填；标签上的像素小人表示谁在操作。
 // 「阅读」：服务器去抓网页，只回正文、标题、表格、图片这些纯数据，这里按块排版，回答引用的句子标黄；
 // 没有内置浏览器（或打不开）时就用它。两种都不在用户电脑上跑网站的脚本，用户电脑上不了外网也能看。
+import { formatDateTime } from '../../../lib/time';
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -403,7 +404,7 @@ export function WebBrowser({ tabs, active, sessionId, onActivate, onCloseTab, on
         <Icon name="shield" size={12} />
         {mode === 'live'
           ? <span title="内置浏览器跑在公司服务器上：密码、验证码由你自己在画面上填；提交、确认这类按钮助手会先问你。">在公司服务器上运行 · 密码、验证码请自己填 · 提交前助手会先问你</span>
-          : <span>阅读模式 · 已去掉广告和脚本{data?.fetchedAt ? ` · 抓取于 ${new Date(data.fetchedAt).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })}` : ''} · 网上内容请自行核实</span>}
+          : <span>阅读模式 · 已去掉广告和脚本{data?.fetchedAt ? ` · 抓取于 ${formatDateTime(data.fetchedAt).slice(5)}` : ''} · 网上内容请自行核实</span>}
       </div>
       {saving && <UploadModal mode="staff" initialFiles={saving} onClose={() => setSaving(null)} onUploaded={() => { setSaving(null); flash('已提交，审核通过后入库'); }} />}
     </div>

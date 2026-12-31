@@ -167,10 +167,10 @@ def this_week(db: Session, me: CurrentUser, now: datetime | None = None) -> dict
 # ── 今天的内容 ───────────────────────────────────────────
 
 def _doc_candidates(db: Session, me: CurrentUser, hay: list[str], now: datetime) -> list[brief.Candidate]:
-    """资料库新入库：只算他检索得到的库和密级。"""
+    """资料库新入库：只算他检索得到的库和密级；只给别的部门看的，名字也不露。"""
     if not (me.has(PermissionKeys.QA_INTERNAL) or me.has(PermissionKeys.QA_PUBLIC)):
         return []
-    from app.modules.documents.access import tier_scope
+    from app.modules.documents.access import tier_scope, viewer_of, visible_clause
     from app.modules.documents.enums import KbTier, ParseStatus, ReviewStatus
     from app.modules.documents.models import DocMetadata, Document, KnowledgeBase
 
@@ -182,7 +182,7 @@ def _doc_candidates(db: Session, me: CurrentUser, hay: list[str], now: datetime)
         .where(Document.uploaded_at >= since, Document.is_withdrawn.is_(False), Document.deleted_at.is_(None),
                Document.parse_status == ParseStatus.PARSED, Document.review == ReviewStatus.APPROVED,
                Document.classification.in_(list(me.classifications)), KnowledgeBase.is_active.is_(True),
-               KnowledgeBase.tier.in_(tier_scope(me)),
+               KnowledgeBase.tier.in_(tier_scope(me)), visible_clause(viewer_of(db, me)),
                or_(KnowledgeBase.tier == KbTier.SHARED, KnowledgeBase.company_id == me.company_id))
         .order_by(Document.uploaded_at.desc()).limit(30)).all()
     out: list[brief.Candidate] = []

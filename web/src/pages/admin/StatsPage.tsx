@@ -4,6 +4,7 @@ import { useQuery } from '@tanstack/react-query';
 import { get } from '../../lib/api';
 import { Spinner } from '../../components/Common';
 import UsageTab from './UsageTab';
+import { formatDateTime } from '../../lib/time';
 
 interface AuditRow {
   id: number; at: string; username: string | null; action: string; targetType: string | null;
@@ -58,7 +59,7 @@ function AuditTab() {
           <tbody>
             {(q.data ?? []).map((a) => (
               <tr key={a.id}>
-                <td className="m" style={{ ...tdStat, width: 130, color: 'var(--ink-3)' }}>{a.at.slice(0, 16).replace('T', ' ')}</td>
+                <td className="m" style={{ ...tdStat, width: 130, color: 'var(--ink-3)' }}>{formatDateTime(a.at)}</td>
                 <td style={{ ...tdStat, width: 110 }}>{a.username ?? '—'}</td>
                 <td className="m" style={{ ...tdStat, width: 170 }}>{a.action}</td>
                 <td style={{ ...tdStat, width: 80 }}>

@@ -7,6 +7,7 @@ import { get, download, ApiError } from '../../lib/api';
 import { MemorySection } from './MemorySection';
 import { ClsBadge, Spinner } from '../../components/Common';
 import type { Classification } from '../../lib/types';
+import { formatDateTime } from '../../lib/time';
 
 interface ProfileData {
   username: string; displayName: string; employeeNo: string | null; department: string | null;
@@ -59,14 +60,14 @@ export default function ProfilePage() {
             <span style={{ marginLeft: 8 }}>忘记或需要更换口令，请联系系统管理员重置——重置动作本身会记入操作留痕。</span>
           </div>
           <div className="hint" style={{ marginTop: 6 }}>
-            上次重置：{p.password.passwordResetAt ? `${p.password.passwordResetAt.slice(0, 16).replace('T', ' ')} · 经手 ${p.password.passwordResetBy ?? '—'}` : '开户以来未重置过'}
+            上次重置：{p.password.passwordResetAt ? `${formatDateTime(p.password.passwordResetAt)} · 经手 ${p.password.passwordResetBy ?? '—'}` : '开户以来未重置过'}
           </div>
         </div>
 
         <div className="card" style={{ padding: '14px 16px', marginBottom: 12 }}>
           <div style={{ fontSize: 12.5, fontWeight: 600, marginBottom: 6 }}>登录与终端</div>
           <div className="hint" style={{ marginBottom: 8 }}>
-            同一账号同一时刻只允许一处在线；新登录会替代旧会话。上次登录 {p.lastLoginAt ? p.lastLoginAt.slice(0, 16).replace('T', ' ') : '—'}。
+            同一账号同一时刻只允许一处在线；新登录会替代旧会话。上次登录 {p.lastLoginAt ? formatDateTime(p.lastLoginAt) : '—'}。
           </div>
           {p.terminals.length === 0 && <div className="hint">未绑定终端——绑定后账号只允许从绑定终端接入，绑定找系统管理员。</div>}
           {p.terminals.map((t) => (
@@ -75,7 +76,7 @@ export default function ProfilePage() {
               <span className="hint">{t.name ?? ''}</span>
               {t.terminalId === p.currentTerminal && <span className="pill pill-accent">当前</span>}
               <div style={{ flexGrow: 1 }} />
-              <span className="m hint">{t.lastSeenAt ? t.lastSeenAt.slice(0, 16).replace('T', ' ') : ''}</span>
+              <span className="m hint">{t.lastSeenAt ? formatDateTime(t.lastSeenAt) : ''}</span>
             </div>
           ))}
         </div>
@@ -97,7 +98,7 @@ export default function ProfilePage() {
           {dlError && <div style={{ fontSize: 12, color: 'var(--cls-conf-fg)', marginBottom: 8 }}>{dlError}</div>}
           {(audit.data ?? []).map((a) => (
             <div key={a.id} style={{ display: 'flex', gap: 10, padding: '6px 0', borderBottom: '1px solid var(--line-soft)', fontSize: 12, alignItems: 'baseline' }}>
-              <span className="m" style={{ width: 118, flexShrink: 0, color: 'var(--ink-3)' }}>{a.at.slice(0, 16).replace('T', ' ')}</span>
+              <span className="m" style={{ width: 118, flexShrink: 0, color: 'var(--ink-3)' }}>{formatDateTime(a.at)}</span>
               <span className="m" style={{ width: 160, flexShrink: 0 }}>{a.action}</span>
               <span className="pill" style={{ flexShrink: 0, ...(a.result === 'Denied'
                 ? { background: 'var(--cls-conf-bg)', color: 'var(--cls-conf-fg)', border: '1px solid var(--cls-conf-line)' }

@@ -21,6 +21,7 @@ import contextlib
 import logging
 import os
 import secrets
+import shutil
 import socket
 import time
 import uuid
@@ -140,7 +141,29 @@ def _free_port() -> int:
 
 # 交给 goose 的环境变量：只带这几样系统的，后端自己的（数据库地址、登录密钥……）一个都不带，
 # 免得模型跑命令时读到
-_PASS_ENV = ("PATH", "HOME", "LANG", "LC_ALL", "LC_CTYPE", "TZ", "TMPDIR", "USER", "LOGNAME", "SHELL",
+# goose 每次都把「现在几点」告诉模型，助手写「今天」靠它。容器里默认是 UTC，早上 8 点以前会写成前一天，所以定成北京时间。
+# 写成 CST-8（比 UTC 早 8 小时），不写 Asia/Shanghai：小镜像里不一定装了时区数据，这种写法不用查数据
+GOOSE_TZ = "CST-8"
+
+
+
+def block_model_catalog(root_dir: Path) -> None:
+    """不让 goose 换模型清单，起它之前叫。
+
+    goose 1.64.0 一起来就去 models.dev 下一份模型清单，下完当场换上。换的那一刻要是正好第一次新开对话，它自己锁死
+    （同一把读锁拿了两次，中间排进一个要写的），这份 goose 从此开不了对话。没有开关能关掉这个下载；
+    在它放清单的地方占一个空文件，清单存不下，就走不到换的那一步。清单我们用不着：模型是公司自己的。
+    """
+    at = root_dir / "data" / "model_catalog"
+    if at.is_file():
+        return
+    if at.is_dir():                                     # 以前下过的，只是缓存
+        shutil.rmtree(at)
+    at.parent.mkdir(parents=True, exist_ok=True)
+    at.touch()
+
+
+_PASS_ENV = ("PATH", "HOME", "LANG", "LC_ALL", "LC_CTYPE", "TMPDIR", "USER", "LOGNAME", "SHELL",
              "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy",
              "SSL_CERT_FILE", "SSL_CERT_DIR")
 
@@ -169,6 +192,7 @@ class LocalProcessRunner(GooseRunner):
             "GOOSE_MODE": s.goose_mode,
             "GOOSE_CONTEXT_LIMIT": str(s.goose_context_limit),
             "GOOSE_DISABLE_KEYRING": "1",
+            "TZ": GOOSE_TZ,
             **model.name_env(), **model.endpoint_env(),
         }
 
@@ -213,6 +237,7 @@ class LocalProcessRunner(GooseRunner):
         root_dir, work_dir = base / "root", base / "work"
         root_dir.mkdir(parents=True, exist_ok=True)
         work_dir.mkdir(parents=True, exist_ok=True)
+        block_model_catalog(root_dir)
         last_error = ""
         for _ in range(2):                              # 端口被别人抢了就换一个再来一次
             port, secret = _free_port(), secrets.token_urlsafe(24)

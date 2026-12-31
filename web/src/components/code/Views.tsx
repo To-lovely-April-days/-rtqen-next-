@@ -3,6 +3,7 @@ import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { CodeBlock } from './CodeBlock';
 import { safeChartOption } from './chartOption';
+import { mentionsLoopback } from '../../lib/localUrl';
 import { downloadText, serializeSvg, svgToPng } from './text';
 
 /** 外框：标题、看源码 / 看图切换、下载。 */
@@ -49,6 +50,7 @@ export function MermaidView({ code }: { code: string }) {
   const [error, setError] = useState<string | null>(null);
   const [svg, setSvg] = useState<string | null>(null);
   useEffect(() => {
+    if (mentionsLoopback(code, location.href)) { setError('图里引用了这台电脑自己的地址，没有画，下面是源码'); return; }
     let alive = true;
     void loadMermaid().then(async (m) => {
       try {
@@ -85,7 +87,7 @@ export function SvgView({ code }: { code: string }) {
 export function EChartView({ code }: { code: string }) {
   const box = useRef<HTMLDivElement>(null);
   const chart = useRef<{ getDataURL: (o: object) => string; dispose: () => void; resize: () => void } | null>(null);
-  const option = useMemo(() => { try { return safeChartOption(JSON.parse(code)) as object; } catch { return null; } }, [code]);
+  const option = useMemo(() => { try { return safeChartOption(JSON.parse(code), location.href) as object; } catch { return null; } }, [code]);
   const [bad, setBad] = useState<string | null>(null);
   const error = option ? (bad === code ? '图的配置有误，下面是源码' : null) : '配置不是合法的 JSON，下面是源码';
   useEffect(() => {

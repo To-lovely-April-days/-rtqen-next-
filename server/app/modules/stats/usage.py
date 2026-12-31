@@ -23,6 +23,8 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
+from app.core.beijing import to_beijing
+
 # 动作 → 功能（界面文案不出现技术名称）。顺序有意义：先匹配的先算。
 _MAP: tuple[tuple[str, str], ...] = (
     ("qa.ask", "检索问答"), ("retrieve.query", "检索问答"),
@@ -260,8 +262,8 @@ WEEK_MODULES: tuple[str, ...] = ("检索问答", "项目查询", "方案生成",
 
 
 def start_of_week(t: datetime) -> date:
-    """这一周的周一（按 UTC 的日期算，和老接口一样）。"""
-    d = _utc(t).astimezone(timezone.utc).date()
+    """这一周的周一（按北京的日期算）。"""
+    d = to_beijing(t).date()
     return d - timedelta(days=d.weekday())
 
 

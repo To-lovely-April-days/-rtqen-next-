@@ -1,5 +1,6 @@
 // 管道仪表图（PID）：按 pidLayout 算好的位置画。设备、阀门图形取自 draw.io 的 P&ID 图形库（见 pidSymbols.ts），仪表按 HG/T 20505；
 // 图框、分区编号、标题栏、说明由系统补；图上中文用仿宋，位号用窄体。
+import { formatDate } from '../../../../lib/time';
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { createPortal } from 'react-dom';
@@ -199,8 +200,7 @@ function Frame({ lay, title, project, no, extra }: { lay: PidLayout; title: stri
   const cw = (W - 60) / cols, rh = (H - 60) / rows;
   const tw = 470, th = 170, tx = W - 30 - tw, ty = H - 30 - th;
   const rr = [ty + 34, ty + 76, ty + 106, ty + 138];
-  const now = new Date();
-  const date = `${now.getFullYear()}.${String(now.getMonth() + 1).padStart(2, '0')}`;
+  const date = formatDate(new Date().toISOString()).slice(0, 7).replace('-', '.');
   const notes = ['说明：', '1. 本图为方案阶段示意图，不作施工依据，正式图纸以设计出图为准。', '2. 管线号：介质代号-序号-公称直径；管道等级未注明。',
     '3. 仪表位号与图形符号参照 HG/T 20505；设备、阀门为通用图例。', '4. 未注明的阀门公称直径同所在管线。',
     ...extra.slice(0, 3).map((t, i) => `${5 + i}. ${t}`)];

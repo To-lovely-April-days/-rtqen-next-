@@ -1,5 +1,6 @@
 // 每条回答下面的一排小按钮：鼠标移到回答上才出来（最后一条一直显示）。
 // 复制、重新回答、朗读、有帮助 / 没帮上（没帮上选一下哪里不对，进后台「回答质量」）、深度再答、导出（Word / PDF / PPT / Excel），最后是什么时候答的。
+import { formatDate, formatDateTime, formatTime, parseTime } from '../../lib/time';
 import { useEffect, useRef, useState } from 'react';
 import { ApiError, post, postDownload } from '../../lib/api';
 import { Icon } from '../../components/Icons';
@@ -65,14 +66,14 @@ function useSpeaking(id: string) {
 // ── 什么时候答的 ──
 function ago(at: Date, now: number) {
   const s = Math.max(0, (now - at.getTime()) / 1000);
-  const hm = `${String(at.getHours()).padStart(2, '0')}:${String(at.getMinutes()).padStart(2, '0')}`;
   if (s < 60) return '刚刚';
   if (s < 3600) return `${Math.floor(s / 60)}分钟前`;
-  const d = new Date(now);
-  if (at.toDateString() === d.toDateString()) return hm;
-  d.setDate(d.getDate() - 1);
-  if (at.toDateString() === d.toDateString()) return `昨天 ${hm}`;
-  return at.getFullYear() === new Date(now).getFullYear() ? `${at.getMonth() + 1}月${at.getDate()}日 ${hm}` : `${at.getFullYear()}年${at.getMonth() + 1}月${at.getDate()}日`;
+  const iso = at.toISOString();
+  const hm = formatTime(iso), day = formatDate(iso), today = formatDate(new Date(now).toISOString());
+  if (day === today) return hm;
+  if (day === formatDate(new Date(now - 86_400_000).toISOString())) return `昨天 ${hm}`;
+  const [y, m, d] = day.split('-').map(Number);
+  return today.startsWith(`${y}-`) ? `${m}月${d}日 ${hm}` : `${y}年${m}月${d}日`;
 }
 
 function useNow(ms: number) {
@@ -93,7 +94,7 @@ export function MsgActions({ id, text, title, sources, messageId, helpful: initH
   onRetry?: () => void; onDeep?: () => void;
 }) {
   const seen = useRef(new Date());
-  const when = at ? new Date(at) : seen.current;
+  const when = parseTime(at) ?? seen.current;
   const now = useNow(30_000);
   const speaking = useSpeaking(id);
   const [copied, setCopied] = useState(false);
@@ -182,7 +183,7 @@ export function MsgActions({ id, text, title, sources, messageId, helpful: initH
             )}
           </div>
         )}
-        <span className="ma-time" title={when.toLocaleString('zh-CN', { hour12: false })}>{ago(when, now)}</span>
+        <span className="ma-time" title={formatDateTime(when.toISOString())}>{ago(when, now)}</span>
         {msg && <span className="ma-msg">{msg.endsWith('…') && <span className="comet" style={{ width: 10, height: 10 }} aria-hidden="true" />}{msg}</span>}
       </div>
       {open && (

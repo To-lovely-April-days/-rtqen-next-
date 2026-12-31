@@ -50,13 +50,14 @@ type saved struct {
 }
 
 type app struct {
-	mgr  *tunnel.Manager
-	srv  *local.Server
-	cfg  store.Config
+	mgr    *tunnel.Manager
+	srv    *local.Server
+	cfg    store.Config
 	auth   authBox
 	sync   *filesync.Engine
 	direct *lan.Direct
-	goose  *localgoose.Manager // 本机助手；没带、没打开时是空的
+	link   func() (filesync.Link, error) // 现在走哪条路：直连内网，还是经通道
+	goose  *localgoose.Service           // 本机助手
 
 	revoking atomic.Bool
 	noticeMu sync.Mutex
@@ -193,13 +194,11 @@ func main() {
 	a := &app{mgr: tunnel.NewManager(), cfg: cfg}
 	a.mgr.OnChange = a.onChange
 	a.sync = a.newSync()
-	a.goose = newGoose()
-	if a.goose != nil {
-		changed := a.auth.onChange
-		a.auth.onChange = func() {
-			changed()
-			go a.stopGoose() // 退出登录、换了人：上一个人的那份不能接着跑
-		}
+	a.goose = a.newGoose()
+	changed := a.auth.onChange
+	a.auth.onChange = func() {
+		changed()
+		a.goose.AuthChanged() // 退出登录、换了人：上一个人的那份马上关
 	}
 	srv, err := local.Listen(a.mgr, local.Hooks{
 		Activate:  a.activate,
@@ -241,6 +240,7 @@ func main() {
 	ctx, cancel := context.WithCancel(context.Background())
 	go a.mgr.Run(ctx)
 	go a.sync.Run(ctx)
+	go a.goose.Run()
 	go func() {
 		if err := srv.Serve(); err != nil {
 			log.Printf("本机入口停了：%v", err)
@@ -253,7 +253,7 @@ func main() {
 		sig := make(chan os.Signal, 1)
 		signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
 		<-sig
-		a.stopGoose()
+		a.goose.Stop()
 		return
 	}
 	shell.Run(shell.Options{
@@ -262,7 +262,7 @@ func main() {
 		Origin:  srv.Origin(),
 		DataDir: filepath.Join(store.Dir(), "webview"),
 		Debug:   os.Getenv("RTQEN_DEBUG") != "",
-		OnQuit:  a.stopGoose,
+		OnQuit:  a.goose.Stop,
 		OnMenu: func(id string) {
 			switch id {
 			case "retry":
@@ -282,7 +282,7 @@ func main() {
 			}
 		},
 	})
-	a.stopGoose()
+	a.goose.Stop()
 	cancel()
 	log.Printf("退出")
 }

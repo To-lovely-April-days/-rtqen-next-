@@ -66,7 +66,7 @@ start('server', join(root, 'server/.venv/bin/uvicorn'), ['app.main:create_app', 
     JWT_SIGNING_KEY: 'smoke-only-signing-key-0123456789abcdef',
     DATABASE_URL: `sqlite+pysqlite:///${join(dir, 'smoke.db')}`,
     FILES_ROOT: join(dir, 'files'),
-    SEED_CONFIG: '{"app.drive_only":"off"}',
+    SEED_CONFIG: JSON.stringify({ 'app.drive_only': 'off', 'ppt.template_dir': join(root, 'deploy/ppt-templates') }),   // 镜像里是 /app/ppt-templates
     GOOSE_ROOT: join(dir, 'goose'),
     GOOSE_BIN: process.env.GOOSE_BIN ?? join(root, 'spike/goose/node_modules/.bin/goose'),
     GOOSE_MODE: mode,

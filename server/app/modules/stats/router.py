@@ -13,6 +13,7 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
+from app.core.beijing import BEIJING
 from app.core.db import get_db, utcnow
 from app.core.deps import CurrentUser, require_permission
 from app.modules.accounts.models import AppUser, AuditLog, Role
@@ -41,7 +42,7 @@ def events_since(db: Session, me: CurrentUser, since: datetime, user_ids: list |
 def usage_weekly(weeks: int = Query(8), me: CurrentUser = Depends(_read), db: Session = Depends(get_db)):
     weeks = max(1, min(26, weeks))
     start = usage.start_of_week(utcnow()) - timedelta(days=7 * (weeks - 1))
-    since = datetime(start.year, start.month, start.day, tzinfo=timezone.utc)
+    since = datetime(start.year, start.month, start.day, tzinfo=BEIJING)
     return usage.weekly(events_since(db, me, since))
 
 

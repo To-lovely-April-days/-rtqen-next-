@@ -327,3 +327,32 @@ def test_audit_log_is_not_lost_when_request_fails(admin_client, audit_rows):
     admin_client.post("/api/users", json={"username": "admin", "displayName": "重名", "initialPassword": "x"})
     assert len(audit_rows()) == before      # 规则不满足：没建账号，也没有 user.create 记录
     assert isinstance(audit_rows()[0], AuditLog)
+
+
+def test_roles_with_retired_permissions_still_work(admin_client, db, make_user, login_as):
+    """老库的角色里可能还带着「出文档」「报价合同」：照样登录、照样能看能存，只是不再出现这两项。"""
+    assert "generate" not in " ".join(p for r in db.scalars(select(Role)).all() for p in r.permissions)
+    user = make_user("oldrole", permissions=["qa.internal", "generate.doc", "translate", "generate.contract"])
+    c = login_as("oldrole")
+    assert c.profile["permissions"] == ["qa.internal", "translate"]
+    assert c.get("/api/auth/me").json()["permissions"] == ["qa.internal", "translate"]
+    row = next(r for r in admin_client.get("/api/roles").json() if r["id"] == str(user.role_id))
+    assert row["permissions"] == ["qa.internal", "translate"]
+
+    # 开着旧页面的人把两个旧键一起存回来：不报错，存的时候丢掉
+    body = {"code": row["code"], "name": "改名", "classifications": row["classifications"],
+            "permissions": ["qa.internal", "generate.doc", "generate.contract"]}
+    assert admin_client.put(f"/api/roles/{row['id']}", json=body).status_code == 204
+    db.expire_all()
+    assert db.get(Role, user.role_id).permissions == ["qa.internal"]
+    assert admin_client.post("/api/roles", json={**body, "code": "copy_1"}).status_code == 200
+
+
+def test_audit_csv_is_in_beijing_time():
+    from datetime import datetime, timezone
+
+    from app.modules.accounts.service import audit_csv
+
+    row = AuditLog(id=7, at=datetime(2026, 12, 31, 16, 5, 9, tzinfo=timezone.utc), username="u", action="auth.login",
+                   result="Success")
+    assert audit_csv([row]).decode("utf-8-sig").splitlines()[1].startswith("7,2027-01-01 00:05:09,")

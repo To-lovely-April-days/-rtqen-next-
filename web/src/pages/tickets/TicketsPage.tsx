@@ -8,6 +8,7 @@ import { useAuth } from '../../lib/auth';
 import { TICKET_LABEL } from '../../lib/types';
 import type { TicketRow, TicketStatus } from '../../lib/types';
 import { Spinner } from '../../components/Common';
+import { formatDateTime, formatShort } from '../../lib/time';
 
 const STATUS_PILL: Record<TicketStatus, React.CSSProperties> = {
   Submitted: { background: 'var(--cls-int-bg)', color: 'var(--cls-int-fg)', border: '1px solid var(--cls-int-line)' },
@@ -51,7 +52,7 @@ export default function TicketsPage() {
                 <span className="m" style={{ fontSize: 12.5, fontWeight: 600 }}>{t.ticketNo}</span>
                 <span className="pill" style={STATUS_PILL[t.status]}>{TICKET_LABEL[t.status]}</span>
                 <div style={{ flexGrow: 1 }} />
-                <span className="m" style={{ fontSize: 11, color: 'var(--ink-3)' }}>{t.updatedAt.slice(5, 16).replace('T', ' ')}</span>
+                <span className="m" style={{ fontSize: 11, color: 'var(--ink-3)' }}>{formatShort(t.updatedAt)}</span>
               </div>
               <div style={{ fontSize: 12.5, lineHeight: 1.6, display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>{t.description}</div>
               <div className="hint" style={{ marginTop: 3 }}>
@@ -129,7 +130,7 @@ function TicketDetail({ ticket: t, onClose }: { ticket: TicketRow; onClose: () =
           <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--ink-2)', marginBottom: 8 }}>处理记录</div>
           {t.trail.map((e, i) => (
             <div key={i} style={{ display: 'flex', gap: 10, padding: '7px 0', borderBottom: '1px solid var(--line-soft)' }}>
-              <span className="m" style={{ fontSize: 11.5, color: 'var(--ink-3)', flexShrink: 0, width: 118 }}>{e.at.slice(0, 16).replace('T', ' ')}</span>
+              <span className="m" style={{ fontSize: 11.5, color: 'var(--ink-3)', flexShrink: 0, width: 118 }}>{formatDateTime(e.at)}</span>
               <span style={{ fontSize: 12, flexShrink: 0, width: 64, color: 'var(--ink-2)' }}>{TICKET_LABEL[e.status as TicketStatus] ?? e.status}</span>
               <span style={{ fontSize: 12.5, lineHeight: 1.6, flexGrow: 1, minWidth: 0 }}>
                 {e.note ?? '—'}

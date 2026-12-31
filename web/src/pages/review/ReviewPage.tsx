@@ -1,5 +1,5 @@
 // H1 待审列表 + H2 审核详情 + H4 驳回 + H3 同型对照。
-// 审核台不是管理后台的一个视角，是总部节点——各公司私有库不存在访问通道，
+// 总部、公司分开装时：审核台不是管理后台的一个视角，是总部节点——各公司私有库不存在访问通道，
 // 不是权限没给，是架构上就没有这条路（3.4）。
 // 查重：相关度是机器给的、重复是人判的——只有逐项对照，没有「判为重复」快捷按钮。
 import { useState } from 'react';
@@ -7,8 +7,11 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { get, post, ApiError } from '../../lib/api';
 import type { CaseDetailData, CaseRow } from '../../lib/types';
 import { ErrorBox, Spinner } from '../../components/Common';
+import { useAuth } from '../../lib/auth';
+import { formatDate } from '../../lib/time';
 
 export default function ReviewPage() {
+  const hq = !!useAuth().profile?.isHeadquarters;   // 全集团共用这一套：审过就能查到，没有「下发」
   const qc = useQueryClient();
   const [openId, setOpenId] = useState<string | null>(null);
   const pending = useQuery({ queryKey: ['review-pending'], queryFn: () => get<CaseRow[]>('/api/review/cases') });
@@ -40,14 +43,15 @@ export default function ReviewPage() {
                 {c.alarmCode && <span className="m pill" style={{ background: 'var(--cls-conf-bg)', color: 'var(--cls-conf-fg)', border: '1px solid var(--cls-conf-line)' }}>{c.alarmCode}</span>}
               </div>
               <div style={{ fontSize: 12.5, lineHeight: 1.55, display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>{c.phenomenon}</div>
-              <div className="hint" style={{ marginTop: 3 }}>来源 {c.sourceCompany ?? '—'} · {c.createdAt.slice(0, 10)}</div>
+              <div className="hint" style={{ marginTop: 3 }}>来源 {c.sourceCompany ?? '—'} · {formatDate(c.createdAt)}</div>
             </div>
           ))}
           {!pending.isLoading && rows.length === 0 && <div className="hint" style={{ padding: 20 }}>没有待审核的案例。</div>}
         </div>
         <div style={{ flexShrink: 0, padding: '11px 16px', borderTop: '1px solid var(--line)', background: 'var(--bg-soft)' }}>
           <span className="hint" style={{ lineHeight: 1.65 }}>
-            本节点只看得到各公司提交上来的案例与集团共享库。各公司私有库不存在访问通道——不是权限没给，是架构上就没有这条路。
+            {hq ? '这里只列提交上来的案例，没提交的不会出现在这里。'
+              : '本节点只看得到各公司提交上来的案例与集团共享库。各公司私有库不存在访问通道——不是权限没给，是架构上就没有这条路。'}
           </span>
         </div>
       </div>
@@ -63,6 +67,7 @@ export default function ReviewPage() {
 }
 
 function ReviewDetail({ caseId, onDone }: { caseId: string; onDone: () => void }) {
+  const hq = !!useAuth().profile?.isHeadquarters;
   const [mode, setMode] = useState<'view' | 'reject' | 'edit'>('view');
   const [reason, setReason] = useState('');
   const [busy, setBusy] = useState(false);
@@ -129,7 +134,7 @@ function ReviewDetail({ caseId, onDone }: { caseId: string; onDone: () => void }
             {c.alarmCode && <span className="m pill" style={{ background: 'var(--cls-conf-bg)', color: 'var(--cls-conf-fg)', border: '1px solid var(--cls-conf-line)' }}>{c.alarmCode}</span>}
             <span className="pill" style={{ background: '#e6f2ec', color: '#1c6b45', border: '1px solid #c2ded1' }}>{c.result}</span>
           </div>
-          <div className="hint" style={{ marginBottom: 16 }}>来源公司 {c.sourceCompany ?? '—'} · 录入 {c.createdAt.slice(0, 10)}</div>
+          <div className="hint" style={{ marginBottom: 16 }}>来源公司 {c.sourceCompany ?? '—'} · 录入 {formatDate(c.createdAt)}</div>
 
           {mode !== 'edit' && fields.map(([label, key]) => {
             const v = c[key] as string | null;
@@ -192,7 +197,7 @@ function ReviewDetail({ caseId, onDone }: { caseId: string; onDone: () => void }
             )}
           </div>
           <div className="hint" style={{ marginTop: 10, lineHeight: 1.65 }}>
-            通过后渲染入集团共享库并标注来源公司与录入时间，随下次同步下发各公司；通过或驳回都会回传提交方。
+            通过后渲染入集团共享库并标注来源公司与录入时间，{hq ? '各公司马上能查到' : '随下次同步下发各公司'}；通过或驳回都会回传提交方。
           </div>
         </div>
       </div>

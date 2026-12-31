@@ -19,6 +19,7 @@
 | ``GOOSE_TOOL_TIMEOUT`` | ``3600`` | 我们自己的工具一次最多跑几秒（goose 默认 300 秒一到就掐断，做 PPT、翻译文件不够用） |
 | ``STEWARD_MCP_URL`` | ``http://127.0.0.1:8290/mcp`` | 我们自己的工具（app/tools）对 goose 的地址。默认按本机开发的 8290 端口；后端听在别的端口（容器里是 8080）就必须配 |
 | ``SKILLS_DIR`` | 仓库根的 ``skills/`` | 系统自带的技能（``<代号>/SKILL.md``）和每条对话都要守的规矩（``_system/规矩.md``）放哪。镜像里是 ``/app/skills`` |
+| ``LOCAL_GOOSE_DIR`` | ``/app/goose-client`` | 给同事电脑下载的 goose 程序包放哪（``deploy/goose-client`` 里的脚本取来的） |
 | ``CHAT_MAX_RUNNING`` | ``6`` | 同时在答的对话最多几路（多的排队），免得把模型打满 |
 | ``CHAT_ASK_MINUTES`` | ``30`` | 助手停下来问「让不让用这个工具」，这么久没人答就当不同意、这一轮结束 |
 """
@@ -52,6 +53,7 @@ class GooseSettings(BaseSettings):
     goose_tool_timeout: int = 3600
     steward_mcp_url: str = "http://127.0.0.1:8290/mcp"
     skills_dir: str = ""
+    local_goose_dir: str = "/app/goose-client"
 
     chat_max_running: int = 6
     chat_ask_minutes: float = 30

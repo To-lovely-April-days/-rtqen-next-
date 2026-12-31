@@ -361,7 +361,7 @@ def test_list_rename_hide_delete(chat, chat_as, db):
     b = ask(chat, "你好")[0][1]["sessionId"]
     rows = chat.get("/api/qa-sessions").json()
     assert [r["id"] for r in rows] == [b, a]
-    assert set(rows[0]) == {"id", "title", "createdAt", "updatedAt", "projectId"}
+    assert set(rows[0]) == {"id", "title", "createdAt", "updatedAt", "projectId", "local"} and rows[0]["local"] is None
     assert len(rows[1]["title"]) == 40                                # 标题取问题的前 40 个字
 
     other = chat_as(permissions=["qa.internal"])

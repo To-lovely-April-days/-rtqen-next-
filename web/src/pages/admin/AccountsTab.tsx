@@ -11,6 +11,7 @@ import { ErrorBox, Spinner } from '../../components/Common';
 import { CLS_ORDER, CLS_TAG, permLabel } from './permCatalog';
 import { Icon } from '../../components/Icons';
 import { AvatarMark } from '../../components/AvatarMark';
+import { formatShort } from '../../lib/time';
 
 /** 部门树拍平成「销售中心 › 售前部 › 华东组」这样的选项，顺序按树。 */
 function deptOptions(depts: DeptRow[]): { id: string; path: string; depth: number }[] {
@@ -180,7 +181,7 @@ export default function AccountsTab() {
                       </td>
                       <td>{u.roleName ? <span className="acc-role">{u.roleName}</span> : <span style={{ color: 'var(--brand-fg)' }}>未指派</span>}</td>
                       <td>{r ? <ClsTags cls={r.classifications} /> : '—'}</td>
-                      <td style={{ color: 'var(--ink-3)' }}>{u.lastLoginAt ? u.lastLoginAt.slice(5, 16).replace('T', ' ') : '从未登录'}</td>
+                      <td style={{ color: 'var(--ink-3)' }}>{u.lastLoginAt ? formatShort(u.lastLoginAt) : '从未登录'}</td>
                       <td style={{ fontSize: 12, color: u.isActive ? '#1c6b45' : 'var(--ink-4)' }}><Icon name="dot" size={12} style={{ verticalAlign: '-2px' }} /> {u.isActive ? '正常' : '已停用'}</td>
                       <td style={{ position: 'relative', textAlign: 'right' }}>
                         <button type="button" className="acc-more" aria-label={`${u.displayName} 的更多操作`} aria-expanded={menu === u.id}

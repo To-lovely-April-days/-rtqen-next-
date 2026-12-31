@@ -24,6 +24,9 @@ function load(rel) {
 const { cleanHtml, isSafeLink, openExternal } = load('lib/safe.ts');
 const { sheetHtml } = load('lib/sheetHtml.ts');
 const { safeChartOption } = load('components/code/chartOption.ts');
+const { isLoopbackUrl, mentionsLoopback } = load('lib/localUrl.ts');
+const HERE = 'http://127.0.0.1:51234/chat';                     // 客户端里界面就开在这样的地址上
+const safeChart = (o) => safeChartOption(o, HERE);
 const plain = (x) => JSON.parse(JSON.stringify(x));
 const EVIL = '"><img src=x onerror=hit(1)>';
 
@@ -68,7 +71,7 @@ test('文件预览不再用 sheet_to_html', () => {
 });
 
 test('图表配置：提示框、工具栏里的 HTML 和 javascript: 链接去掉，别的不动', () => {
-  const o = plain(safeChartOption({
+  const o = plain(safeChart({
     title: { text: '<甲>', link: 'javascript:hit(1)', sublink: 'https://a.com/' },
     tooltip: { formatter: '{b}<br/><img src=x onerror=hit(1)>', borderColor: 'red"><img src=x onerror=hit(1)>' },
     toolbox: { feature: { dataView: { lang: ['<img src=x onerror=hit(1)>', '关', '刷新'] } } },
@@ -84,6 +87,23 @@ test('图表配置：提示框、工具栏里的 HTML 和 javascript: 链接去�
   });
 });
 
+const LOOPBACK = ['http://127.0.0.1:9999/a.png', 'https://127.0.0.1/a', '//127.0.0.1:9999/a', 'http://127.1:9/a', 'http://2130706433:9/a', 'http://0x7f.0.0.1:9/', 'http://127.8.8.8/',
+  'http://localhost:9999/a', 'HTTP://LocalHost.:9/a', 'http://a.localhost/', 'http://[::1]:9/a', 'http://[::ffff:127.0.0.1]:9/', 'http://0.0.0.0:9/', 'http:\\\\127.0.0.1:9\\a'];
+test('回答里的图片：指向这台电脑别的端口的不加载；外站的、界面自己的照旧', () => {
+  for (const u of LOOPBACK) assert.equal(isLoopbackUrl(u, HERE), true, u);
+  for (const u of ['https://a.com/x.png', 'http://a.com/127.0.0.1.png', 'http://127.0.0.1.a.com/', 'http://10.8.0.3:8080/a.png', '/api/files/1', 'a.png',
+    'http://127.0.0.1:51234/front/x.png', 'data:image/png;base64,AA', 'blob:http://127.0.0.1:51234/x', 'cite:1', '']) assert.equal(isLoopbackUrl(u, HERE), false, u);
+  assert.match(read('src/components/Prose.tsx'), /isLoopbackUrl\(src, location\.href\)/);
+});
+test('图表、流程图里的图片地址：同一条规矩', () => {
+  assert.deepEqual(plain(safeChart({ backgroundColor: { image: 'http://127.0.0.1:9/a' }, series: [{ symbol: 'image://http://localhost:9/a' }, { symbol: 'image://https://a.com/a.png' }], x: 'http://127.0.0.1:9 说明' }).series),
+    [{}, { symbol: 'image://https://a.com/a.png' }]);
+  assert.deepEqual(plain(safeChart({ graphic: [{ type: 'image', style: { image: 'http://127.0.0.1:9/a', width: 9 } }] })), { graphic: [{ type: 'image', style: { width: 9 } }] });
+  for (const u of [...LOOPBACK, '\\x68ttp://127.0.0.1:9/a', 'http&#58;//127.0.0.1:9/a', 'http:&sol;&sol;localhost:9/a', 'http:\\/\\/127.0.0.1:9/a'])
+    assert.equal(mentionsLoopback(`flowchart LR\nA@{ img: "${u}", label: "甲" }`, HERE), true, u);
+  for (const c of ['graph LR; A[甲]-->B[乙]', 'graph LR\nA@{ img: "https://a.com/a.png" }', 'sequenceDiagram\nA->>B: 装在本机 // 注']) assert.equal(mentionsLoopback(c, HERE), false, c);
+});
+
 test('内容安全策略：不许直接写的脚本和外站脚本；页面里自带的那两段对得上；自己写了 add_header 的地方没漏', () => {
   const conf = read('nginx.conf.template');
   const csp = /set \$csp "([^"]+)"/.exec(conf)[1];
@@ -91,8 +111,10 @@ test('内容安全策略：不许直接写的脚本和外站脚本；页面里�
   assert.doesNotMatch(script, /unsafe-inline|'unsafe-eval'|https?:|\*|data:|blob:/);
   const want = [...inlineHashes(read('index.html')), ...inlineHashes(read('public/guide.html'))];
   assert.deepEqual([...script.matchAll(/'sha256-[^']+'/g)].map((m) => m[0]).sort(), want.sort());
-  const icons = [...read('src/pages/admin/SettingsPage.tsx').matchAll(/iconUrl: '(https:\/\/[^/']+)/g)].map((m) => m[1]);
-  assert.deepEqual([...new Set(icons)].sort(), csp.split('; ').find((d) => d.startsWith('img-src ')).match(/https:\/\/\S+/g).sort());   // 设置页的图标都放行，别的外站图片一个不放
+  const only = (name) => csp.split('; ').find((d) => d.startsWith(name + ' '));
+  assert.equal(only('img-src'), "img-src 'self' data: blob: https: http:");      // 外站图片照常显示（公司定的）
+  for (const d of csp.split('; ').filter((x) => !x.startsWith('img-src '))) assert.doesNotMatch(d, /https?:/, d);   // 除了图片，别的都不许去外站
+  assert.equal(only('connect-src'), "connect-src 'self' data: blob:");
   for (const c of [conf, read('../portal/nginx.conf.template')]) {
     assert.match(c, /\n {4}add_header Content-Security-Policy \$csp always;/);
     assert.match(/location = \/index\.html \{([^}]*)\}/.exec(c)[1], /add_header Content-Security-Policy \$csp always;/);
@@ -105,4 +127,12 @@ test('从门户进来的标记：门户写上，内网去掉浏览器自己带�
   assert.match(read('nginx.conf.template'), /location \/api\/ \{[^}]*(?:\$\{API_TARGET\}[^}]*)proxy_set_header X-Rtqen-Entry "";/);
   // 门户的 location 里写了一条 proxy_set_header，外面那几条就全不继承
   for (const m of read('../portal/nginx.conf.template').matchAll(/\n {4}location [^{]*\{([\s\S]*?)\n {4}\}/g)) assert.doesNotMatch(m[1], /^\s*proxy_set_header/m);
+});
+
+test('门户放行的接口：匿名的、登录、改口令、客户自助，别的一律 404', () => {
+  const conf = read('../portal/nginx.conf.template');
+  const open = [...conf.matchAll(/\n {4}location ([^{]*?) \{([\s\S]*?)\n {4}\}/g)].filter((m) => /proxy_pass/.test(m[2]));
+  assert.deepEqual(open.map((m) => m[1]), ['^~ /api/portal/', '= /api/auth/login', '= /api/auth/change-password', '^~ /api/customer/']);
+  for (const m of open) assert.match(m[2], /limit_req zone=portal burst=20 nodelay;/);   // 每个都限速
+  assert.match(conf, /\n {4}location \/api\/ \{\s*return 404;\s*\}/);
 });

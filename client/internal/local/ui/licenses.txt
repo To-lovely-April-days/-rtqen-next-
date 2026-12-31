@@ -674,3 +674,5 @@ Some files carry the following license, noted at the top of each file:
    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
    OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
    THE SOFTWARE.
+======== goose（https://github.com/aaif-goose/goose，第一次用本机助手时下载）========
+Apache License 2.0。许可全文和上面 gVisor 那一份里的 Apache License 2.0 相同。

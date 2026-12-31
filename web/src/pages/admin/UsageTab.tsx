@@ -6,6 +6,7 @@ import { useQuery } from '@tanstack/react-query';
 import { get } from '../../lib/api';
 import { Spinner } from '../../components/Common';
 import { Icon } from '../../components/Icons';
+import { formatMonthDay, relativeTime, weekday } from '../../lib/time';
 
 interface DayRow { date: string; total: number; modules: Record<string, number> }
 interface ModuleRow { name: string; n: number; prev: number }
@@ -42,7 +43,7 @@ function pct(cur: number, prev: number) {
 export default function UsageTab() {
   const [days, setDays] = useState(30);
   const [only, setOnly] = useState('');
-  const tz = -new Date().getTimezoneOffset();
+  const tz = 480;   // 一律按北京时间分天（比 UTC 早 480 分钟）
   const q = useQuery({
     queryKey: ['stats-daily', days, tz],
     queryFn: () => get<Daily>(`/api/stats/daily?days=${days}&tz=${tz}&year=true`),
@@ -184,7 +185,7 @@ function DailyChart({ rows, only }: { rows: DayRow[]; only: string }) {
   const every = Math.ceil(bars.length / 8);
   const label = (iso: string) => { const [, m, dd] = iso.split('-'); return `${+m}/${+dd}`; };
   const h = hover != null ? bars[hover] : null;
-  const dow = (iso: string) => WEEKDAY[new Date(`${iso}T00:00:00`).getDay()];
+  const dow = (iso: string) => WEEKDAY[weekday(iso)];
 
   return (
     <div style={{ flex: '999 1 720px', minWidth: 0, display: 'flex', flexDirection: 'column', gap: 12 }}>
@@ -261,8 +262,7 @@ function Breakdown({ rows }: { rows: ModuleRow[] }) {
 // ─── 一年活跃热力图（GitHub 式，周日起一列）──────────────────
 function Heatmap({ y }: { y: YearData }) {
   const { cols, months, level } = useMemo(() => {
-    const first = new Date(`${y.days[0].date}T00:00:00`);
-    const pad = first.getDay(); // 第一列前面空出的格
+    const pad = weekday(y.days[0].date); // 第一列前面空出的格
     const cells: ({ date: string; n: number } | null)[] = [...Array(pad).fill(null), ...y.days];
     const cols: (typeof cells)[] = [];
     for (let i = 0; i < cells.length; i += 7) cols.push(cells.slice(i, i + 7));
@@ -324,14 +324,7 @@ function Heatmap({ y }: { y: YearData }) {
 // ─── 按人员 ──────────────────────────────────────────────
 function People({ rows, active, total }: { rows: PersonRow[]; active: number; total: number }) {
   const max = Math.max(1, ...rows.map((r) => r.n));
-  const last = (iso: string) => {
-    const t = new Date(iso);
-    const now = new Date();
-    const day = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
-    const diff = Math.round((day(now) - day(t)) / 86400000);
-    const hm = `${String(t.getHours()).padStart(2, '0')}:${String(t.getMinutes()).padStart(2, '0')}`;
-    return diff === 0 ? `今天 ${hm}` : diff === 1 ? '昨天' : `${t.getMonth() + 1}/${t.getDate()}`;
-  };
+  const last = (iso: string) => relativeTime(iso, (t) => formatMonthDay(t, '/').split('/').map(Number).join('/')).replace(/^昨天.*/, '昨天');
   return (
     <section className="dash-card" style={{ flex: '3 1 640px', padding: '20px 24px', display: 'flex', flexDirection: 'column', gap: 8 }}>
       <div className="dash-sec-hd">

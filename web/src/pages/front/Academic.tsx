@@ -5,6 +5,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient, type InfiniteData, type UseInfiniteQueryResult } from '@tanstack/react-query';
 import { ApiError, del, fetchBlobUrl, get, post, put } from '../../lib/api';
 import { Icon } from '../../components/Icons';
+import { formatCnDay, today } from '../../lib/time';
 
 interface Sub { id: string; kind: 'journal' | 'author' | 'keyword'; lang: 'en' | 'zh'; key: string; name: string }
 interface Card {
@@ -270,7 +271,6 @@ function AddAuthor({ onDone }: { onDone: () => void }) {
 // ── AI 速览 ──────────────────────────────────────────
 
 function BriefBanner({ brief, setBrief, hasSubs }: { brief: Brief | null; setBrief: (b: Brief) => void; hasSubs: boolean }) {
-  const now = new Date();
   const gen = useMutation({
     mutationFn: (force: boolean) => post<Brief>('/api/academic/brief', { force }),
     onSuccess: setBrief,
@@ -298,7 +298,7 @@ function BriefBanner({ brief, setBrief, hasSubs }: { brief: Brief | null; setBri
       <img className="aca-brief-art" src="/front/academic/brief.png" alt="" aria-hidden="true" />
       <div className="aca-brief-h">
         <Icon name="list" size={28} stroke={2.2} />
-        <b>AI 速览</b><span className="aca-brief-bar">｜</span><span>{now.getMonth() + 1}月{now.getDate()}日</span>
+        <b>AI 速览</b><span className="aca-brief-bar">｜</span><span>{formatCnDay(today(), '')}</span>
       </div>
       {brief ? (
         <div className="aca-brief-txt">

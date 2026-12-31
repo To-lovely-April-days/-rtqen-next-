@@ -8,10 +8,11 @@ import type { DocRow } from '../../lib/types';
 import { ErrorBox, Spinner } from '../../components/Common';
 import { ADMIN_REVIEW_API } from './reviewApi';
 import type { ReviewApi } from './reviewApi';
+import { formatShort } from '../../lib/time';
 
 const REASONS = ['内容重复', '非公司资料', '含价格/敏感信息', '文件打不开', '资料信息填写不全'];
 const fmtSize = (n: number) => (n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
-const when = (iso: string) => iso.slice(5, 16).replace('T', ' ');
+const when = (iso: string) => formatShort(iso);
 
 export default function CorpusReviewTab({ onChanged, api = ADMIN_REVIEW_API, title = '待审核', sub: subtitle, extra }: {
   onChanged: () => void; api?: ReviewApi; title?: string; sub?: string; extra?: React.ReactNode;

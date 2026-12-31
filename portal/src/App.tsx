@@ -1,9 +1,10 @@
-// K 组客户门户：K1 自助查询 / K2 结果 / K4 报修 / K5 进度 / K6 登录 / K3 我的设备。
+// K 组客户门户：K1 自助查询 / K2 结果 / K4 报修 / K5 进度 / K6 登录 / K3 我的设备；口令被重置过的，登录后先改口令。
 // 登录不是前置门——前四项匿名可用；报修单号是提交到开户之间唯一的凭据。
 import { useEffect, useState } from 'react';
 import {
   api, ApiError, getToken, setToken, STATUS_LABEL,
 } from './api';
+import { beijingTime } from './time';
 import type { DeviceRow, PortalHit, PortalTicketCreated, PortalTicketView, TicketRow } from './api';
 
 type View = 'home' | 'result' | 'report' | 'track' | 'signin' | 'mine';
@@ -15,7 +16,12 @@ export default function App() {
   const [query, setQuery] = useState('');
   const [signedIn, setSignedIn] = useState(!!getToken());
 
+  // 售后刚重置过口令：要先改掉，改完才看得了设备和报修
+  const [mustChange, setMustChange] = useState(false);
+
   const go = (v: View) => { window.scrollTo(0, 0); setView(v); };
+  const entered = (first: boolean) => { setSignedIn(true); setMustChange(first); go('mine'); };
+  const signOut = () => { setToken(null); setSignedIn(false); setMustChange(false); go('home'); };
 
   return (
     <>
@@ -34,10 +40,10 @@ export default function App() {
         {view === 'result' && <Result query={query} setQuery={setQuery} onGo={go} />}
         {view === 'report' && <Report onGo={go} />}
         {view === 'track' && <Track />}
-        {view === 'signin' && <SignIn onDone={() => { setSignedIn(true); go('mine'); }} />}
-        {view === 'mine' && (signedIn
-          ? <Mine onSignOut={() => { setToken(null); setSignedIn(false); go('home'); }} />
-          : <SignIn onDone={() => { setSignedIn(true); go('mine'); }} />)}
+        {view === 'signin' && <SignIn onDone={entered} />}
+        {view === 'mine' && (!signedIn ? <SignIn onDone={entered} />
+          : mustChange ? <ChangePassword onDone={() => { setMustChange(false); go('mine'); }} onSignOut={signOut} />
+          : <Mine onSignOut={signOut} onMustChange={() => setMustChange(true)} />)}
       </div>
     </>
   );
@@ -262,7 +268,7 @@ function TicketTimeline({ ticketNo, status, nodes }: { ticketNo: string; status:
           </div>
           <div style={{ paddingBottom: i < nodes.length - 1 ? 14 : 0 }}>
             <div style={{ fontSize: 14, fontWeight: 600 }}>{STATUS_LABEL[n.status] ?? n.status}</div>
-            <div className="hint mono">{n.at.slice(0, 16).replace('T', ' ')}</div>
+            <div className="hint mono">{beijingTime(n.at)}</div>
             {n.message && <div style={{ fontSize: 14, marginTop: 4, padding: '8px 11px', background: 'var(--accent-bg)', borderRadius: 6 }}>{n.message}</div>}
           </div>
         </div>
@@ -272,7 +278,7 @@ function TicketTimeline({ ticketNo, status, nodes }: { ticketNo: string; status:
 }
 
 // ── K6 客户登录 ──────────────────────────────────────────
-function SignIn({ onDone }: { onDone: () => void }) {
+function SignIn({ onDone }: { onDone: (mustChange: boolean) => void }) {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
@@ -283,12 +289,12 @@ function SignIn({ onDone }: { onDone: () => void }) {
     setBusy(true);
     setError(null);
     try {
-      const r = await api<{ token: string }>('/api/auth/login', {
+      const r = await api<{ token: string; profile?: { mustChangePassword?: boolean } }>('/api/auth/login', {
         body: { username: username.trim(), password, terminalName: '客户门户' },
         auth: true,
       });
       setToken(r.token);
-      onDone();
+      onDone(!!r.profile?.mustChangePassword);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : '登录失败，请稍后重试');
     } finally {
@@ -308,8 +314,46 @@ function SignIn({ onDone }: { onDone: () => void }) {
   );
 }
 
+// ── 改口令（售后重置过口令，登录后先到这里）─────────────────
+function ChangePassword({ onDone, onSignOut }: { onDone: () => void; onSignOut: () => void }) {
+  const [old, setOld] = useState('');
+  const [next, setNext] = useState('');
+  const [again, setAgain] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    if (next !== again) { setError('两次输的新口令不一样'); return; }
+    setBusy(true);
+    try {
+      await api('/api/auth/change-password', { body: { oldPassword: old, newPassword: next }, auth: true });
+      onDone();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : '没有改成，请稍后重试');
+      if (err instanceof ApiError && err.status === 401) onSignOut();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <form onSubmit={submit} style={{ marginTop: 22, display: 'flex', flexDirection: 'column', gap: 12 }}>
+      <div style={{ fontSize: 16, fontWeight: 700 }}>改口令</div>
+      <div className="hint">现在用的是售后告诉你的口令，请先换成自己的，换好就能看设备和报修。新口令至少 8 位，字母和数字都要有，不要带账号名。</div>
+      <input className="inp" type="password" value={old} onChange={(e) => setOld(e.target.value)} placeholder="现在的口令" aria-label="现在的口令" autoComplete="current-password" />
+      <input className="inp" type="password" value={next} onChange={(e) => setNext(e.target.value)} placeholder="新口令" aria-label="新口令" autoComplete="new-password" />
+      <input className="inp" type="password" value={again} onChange={(e) => setAgain(e.target.value)} placeholder="再输一次新口令" aria-label="再输一次新口令" autoComplete="new-password" />
+      {error && <div className="card" style={{ borderColor: '#f5cdc9', color: '#b3261e' }}>{error}</div>}
+      <button className="btn" disabled={busy || !old || !next || !again}>{busy ? '提交中…' : '改好了，进入'}</button>
+      <button type="button" className="btn-ghost" onClick={onSignOut}>退出登录</button>
+    </form>
+  );
+}
+
 // ── K3 我的设备 + 我的报修（登录后）───────────────────────
-function Mine({ onSignOut }: { onSignOut: () => void }) {
+function Mine({ onSignOut, onMustChange }: { onSignOut: () => void; onMustChange: () => void }) {
   const [devices, setDevices] = useState<DeviceRow[] | null>(null);
   const [tickets, setTickets] = useState<TicketRow[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -320,10 +364,13 @@ function Mine({ onSignOut }: { onSignOut: () => void }) {
       api<TicketRow[]>('/api/customer/tickets', { auth: true }),
     ]).then(([d, t]) => { setDevices(d); setTickets(t); })
       .catch((e) => {
+        // 登录以后没改口令就刷新了页面，也回到改口令那一步
+        if (e instanceof ApiError && e.code === 'PASSWORD_CHANGE_REQUIRED') { onMustChange(); return; }
         setError(e instanceof ApiError ? e.message : '载入失败，请稍后重试');
         if (e instanceof ApiError && e.status === 401) onSignOut();
       });
-  }, [onSignOut]);
+    // 只在进来时取一次
+  }, []);
 
   return (
     <>

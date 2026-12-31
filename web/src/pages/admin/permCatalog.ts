@@ -16,9 +16,7 @@ export const PERM_GROUPS: PermGroup[] = [
     { key: 'kb.manage', label: '知识库管理', desc: '建库、发布到公开库', admin: true },
     { key: 'meta.manage', label: '元数据与词表', desc: '客户名单、设备类型、台账', admin: true },
   ] },
-  { title: '文档与翻译', items: [
-    { key: 'generate.doc', label: '出文档', desc: '按模板生成技术协议等（暂停中）' },
-    { key: 'generate.contract', label: '报价合同', desc: '组装合同条款' },
+  { title: '翻译与模板', items: [
     { key: 'translate', label: '翻译', desc: '整篇或段落中英互译' },
     { key: 'template.manage', label: '模板管理', desc: '上传、启停模板', admin: true },
   ] },

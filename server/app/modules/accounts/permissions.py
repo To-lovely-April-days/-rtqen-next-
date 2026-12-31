@@ -6,8 +6,6 @@ class PermissionKeys:
     QA_INTERNAL = "qa.internal"            # 检索问答（内部库，按角色密级过滤）
     QA_PUBLIC = "qa.public"                # 检索问答（公开库）
     PROJECT_SEARCH = "project.search"      # 历史项目检索
-    GENERATE = "generate.doc"              # 方案与投标书生成
-    GENERATE_CONTRACT = "generate.contract"  # 报价与合同拼装
     TRANSLATE = "translate"                # 中英翻译
     CASE_WRITE = "case.write"              # 故障案例录入
     CASE_READ = "case.read"                # 故障案例检索
@@ -29,6 +27,9 @@ class PermissionKeys:
 ALL_PERMISSIONS: frozenset[str] = frozenset(
     v for k, v in vars(PermissionKeys).items() if k.isupper() and isinstance(v, str)
 )
+
+# 功能已经去掉的权限（按模板出文档、拼报价合同）。老库的角色里可能还带着：读出来时不给看，存回来时丢掉，不报错
+RETIRED_PERMISSIONS: frozenset[str] = frozenset({"generate.doc", "generate.contract"})
 
 
 class RoleCodes:

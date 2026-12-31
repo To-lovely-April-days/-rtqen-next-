@@ -9,7 +9,7 @@ import httpx
 import pytest
 
 from app.goose.acp import AcpClient, AcpClosed, AcpError, MessageChunk, PromptDone, ThoughtChunk
-from app.goose.runner import DockerRunner, GooseUnavailable, LocalProcessRunner, get_runner, set_runner
+from app.goose.runner import DockerRunner, GooseUnavailable, LocalProcessRunner, block_model_catalog, get_runner, set_runner
 from app.goose.settings import goose_settings, resolve_goose_bin
 
 
@@ -21,12 +21,13 @@ def test_env_for_goose_has_the_model_but_none_of_our_secrets(tmp_path, monkeypat
     monkeypatch.setattr(goose_settings, "goose_model", "company-model")
     monkeypatch.setattr(goose_settings, "goose_context_limit", 1_000_000)
     monkeypatch.setattr(goose_settings, "goose_mode", "auto")
+    monkeypatch.setenv("TZ", "UTC")                                        # 容器里常是 UTC：goose 那份照样是北京时间
     env = LocalProcessRunner(root=tmp_path).build_env(tmp_path / "u" / "root", "s3cret")
     assert env["GOOSE_PROVIDER"] == "openai" and env["OPENAI_HOST"] == "http://model.internal:8000"
     assert env["OPENAI_API_KEY"] == "sk-company" and env["GOOSE_MODEL"] == "company-model"
     assert env["GOOSE_CONTEXT_LIMIT"] == "1000000" and env["GOOSE_MODE"] == "auto"
     assert env["GOOSE_DISABLE_KEYRING"] == "1" and env["GOOSE_PATH_ROOT"] == str(tmp_path / "u" / "root")
-    assert env["GOOSE_SERVER__SECRET_KEY"] == "s3cret"
+    assert env["GOOSE_SERVER__SECRET_KEY"] == "s3cret" and env["TZ"] == "CST-8"
     assert "JWT_SIGNING_KEY" not in env and "DATABASE_URL" not in env      # 后端自己的密钥不能让模型跑命令时读到
 
 
@@ -43,6 +44,20 @@ async def test_clear_errors_when_goose_cannot_start(tmp_path, monkeypatch):
     monkeypatch.setattr(goose_settings, "openai_host", "http://127.0.0.1:1")
     with pytest.raises(GooseUnavailable, match="没能起来"):
         await LocalProcessRunner(root=tmp_path, goose_bin=str(fake_bin), start_timeout=3).ensure("u1")
+
+
+def test_model_catalog_cannot_be_stored(tmp_path):
+    """goose 换模型清单时会把自己锁死，所以清单要存不下。以前下过的也清掉，别的数据不动。"""
+    at = tmp_path / "data" / "model_catalog"
+    block_model_catalog(tmp_path)
+    assert at.is_file()
+    at.unlink()
+    at.mkdir()
+    (at / "models_dev_api.json").write_text("{}")
+    (tmp_path / "data" / "sessions").mkdir()
+    block_model_catalog(tmp_path)
+    block_model_catalog(tmp_path)
+    assert at.is_file() and (tmp_path / "data" / "sessions").is_dir()
 
 
 def test_runner_choice_follows_settings(monkeypatch):

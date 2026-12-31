@@ -4,7 +4,7 @@
 // 改了文件当新版本重新审（通过前旧版照常能查）；删了进「最近删除」，库里同时下架，30 天内能找回（找回要重新审）。
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { ApiError, del, download, get, patch, post } from '../../lib/api';
+import { del, download, get, patch, post } from '../../lib/api';
 import type { DocRow, DocVisibility, DriveDept, DriveFileRow, DriveFolderRow, DriveListing, DrivePeople, MyFilesContext, SharedFileRow, SignupRow, VocabRow } from '../../lib/types';
 import { isEncrypted } from '../../lib/types';
 import { useInClient } from '../../lib/rtqen';
@@ -13,10 +13,13 @@ import { Icon } from '../../components/Icons';
 import { FileTile } from '../../components/FileTypeIcon';
 import { DocPreviewModal } from '../chat/ResultCards';
 import { FileView } from '../../components/FileView';
+import { DeptPicker, Dialog, ScopeDialog, ScopeTag } from './ScopeDialog';
+import { SCOPE_ICON, errText, scopeText, type Share } from './scope';
 import { pickedFromDrop, uploadOne, type Picked } from './driveUpload';
 import { chosenLevel } from '../../lib/uploadChoice';
 import { SyncMark, SyncView, confirmUnsync, syncCall, syncTone, topStatus, useSyncStatus } from './SyncView';
 import '../../styles/drive.css';
+import { formatDate, formatSeconds, relativeTime, today } from '../../lib/time';
 
 // ── 小工具 ───────────────────────────────────────────
 type Stage = 'pending' | 'rejected' | 'parsing' | 'failed' | 'stored' | 'done';
@@ -39,30 +42,14 @@ const CHIPS: { key: 'all' | Stage; label: string }[] = [
   { key: 'parsing', label: '解析中' }, { key: 'done', label: '已入库' },
   { key: 'stored', label: '只存档' },
 ];
-const VIS: Record<DocVisibility, [string, string]> = {
-  Owner: ['本人和主管', '只有上传的人和他的主管'],
-  Department: ['本部门', '上传人所在部门的人都能查'],
-  Departments: ['指定部门', '选的几个部门（含它们下面的部门）都能查'],
-  Company: ['全公司', '所有员工按密级都能查（客户门户看不到）'],
-};
 const fmtSize = (n: number) => (n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
-function stamp(iso: string) {
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return '';
-  const z = (n: number) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${z(d.getMonth() + 1)}-${z(d.getDate())} ${z(d.getHours())}:${z(d.getMinutes())}:${z(d.getSeconds())}`;
-}
+const stamp = (iso: string) => formatSeconds(iso);
 
-function when(iso: string) {
-  const t = new Date(iso);
-  const day = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
-  const diff = Math.round((day(new Date()) - day(t)) / 86400000);
-  const hm = `${String(t.getHours()).padStart(2, '0')}:${String(t.getMinutes()).padStart(2, '0')}`;
-  if (diff === 0) return `今天 ${hm}`;
-  if (diff === 1) return `昨天 ${hm}`;
-  return t.getFullYear() === new Date().getFullYear() ? `${t.getMonth() + 1}-${String(t.getDate()).padStart(2, '0')}` : `${t.getFullYear()}-${t.getMonth() + 1}-${t.getDate()}`;
-}
-const errText = (e: unknown, fallback: string) => (e instanceof ApiError ? e.message : fallback);
+/** 今天、昨天写钟点；今年的写「3-05」；更早的带上年份。 */
+const when = (iso: string) => relativeTime(iso, (t) => {
+  const day = formatDate(t);
+  return day.slice(0, 4) === today().slice(0, 4) ? day.slice(5).replace(/^0/, '') : day.split('-').map(Number).join('-');
+});
 
 /** 文件图标：折角的纸 + 类型色带（和对话里一样）。 */
 function ExtBadge({ name, size = 30 }: { name: string; size?: number }) {
@@ -72,26 +59,6 @@ function StatusPill({ r }: { r: { review: string; parseStatus: string; parseErro
   const st = stageOf(r);
   const locked = st === 'failed' && isEncrypted(r);
   return <span className={'dv-pill ' + STAGE[st][1]}><Icon name={locked ? 'lock' : STAGE[st][2]} size={13} stroke={2} />{locked ? '文件加密了' : STAGE[st][0]}</span>;
-}
-
-/** 弹窗：标题、内容、按钮。Esc、点外面关。 */
-function Dialog({ title, children, actions, onClose, width = 380 }: {
-  title: string; children: React.ReactNode; actions: React.ReactNode; onClose: () => void; width?: number;
-}) {
-  useEffect(() => {
-    const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
-    window.addEventListener('keydown', esc);
-    return () => window.removeEventListener('keydown', esc);
-  }, [onClose]);
-  return (
-    <div className="modal-mask" onClick={onClose}>
-      <div className="dv-dlg" style={{ width }} onClick={(e) => e.stopPropagation()} role="dialog" aria-label={title}>
-        <b className="dv-dlg-t">{title}</b>
-        <div className="dv-dlg-b">{children}</div>
-        <div className="dv-dlg-a">{actions}</div>
-      </div>
-    </div>
-  );
 }
 
 /** 填一个名字的弹窗（新建文件夹、改名）。 */
@@ -316,13 +283,7 @@ function FileDetail({ f, mine, approver, categories, folders, depts, myDeptId, m
   );
 }
 
-// ── 分享范围（上传人自己定，不用审，改了立刻生效） ─────────
-const SCOPE_ICON: Record<DocVisibility, string> = { Owner: 'lock', Department: 'users', Departments: 'share', Company: 'globe' };
-function scopeText(v: DocVisibility, names: string[] = []) {
-  if (v !== 'Departments') return VIS[v][0];
-  if (names.length === 0) return '指定部门';
-  return names.length <= 2 ? names.join('、') : `${names[0]} 等 ${names.length} 个部门`;
-}
+// ── 分享范围（上传人自己定，不用审，改了立刻生效；弹窗在 ScopeDialog.tsx） ─────────
 /** 一句话说谁能查到（上传进度里用）。 */
 function scopeSentence(v: DocVisibility, names: string[], myDept: string | null) {
   if (v === 'Owner') return '只有你和你的部门主管';
@@ -330,116 +291,6 @@ function scopeSentence(v: DocVisibility, names: string[], myDept: string | null)
   if (v === 'Departments') return `${names.join('、') || '选的部门'}的人和你们部门主管`;
   return '全公司';
 }
-function ScopeTag({ v, names }: { v: DocVisibility; names?: string[] }) {
-  return <span className="dv-scope"><Icon name={SCOPE_ICON[v]} size={13} /><span className="dv-ell">{scopeText(v, names)}</span></span>;
-}
-interface Share { v: DocVisibility; ids: string[]; names: string[] }
-
-/** 选部门：按组织架构勾；勾了上级就含下面所有部门（下面的自动勾上、不能单独去掉）。 */
-function DeptPicker({ depts, value, myDeptId, onOk, onClose }: {
-  depts: DriveDept[]; value: string[]; myDeptId: string | null; onOk: (ids: string[]) => void; onClose: () => void;
-}) {
-  const [sel, setSel] = useState<Set<string>>(() => new Set(value));
-  const [q, setQ] = useState('');
-  const byId = useMemo(() => new Map(depts.map((d) => [d.id, d])), [depts]);
-  const kids = useMemo(() => {
-    const m = new Map<string | null, DriveDept[]>();
-    for (const d of depts) { const k = d.parentId && byId.has(d.parentId) ? d.parentId : null; m.set(k, [...(m.get(k) ?? []), d]); }
-    return m;
-  }, [depts, byId]);
-  const covered = (id: string) => { for (let p = byId.get(id)?.parentId ?? null; p; p = byId.get(p)?.parentId ?? null) if (sel.has(p)) return true; return false; };
-  const toggle = (id: string) => setSel((s) => {
-    const n = new Set(s);
-    if (n.has(id)) n.delete(id);
-    else {
-      n.add(id);
-      const stack = [...(kids.get(id) ?? [])];   // 勾了上级，下面单独勾的就不用记了
-      while (stack.length) { const c = stack.pop()!; n.delete(c.id); stack.push(...(kids.get(c.id) ?? [])); }
-    }
-    return n;
-  });
-  const total = (id: string): number => (byId.get(id)?.members ?? 0) + (kids.get(id) ?? []).reduce((n, c) => n + total(c.id), 0);
-  const line = (d: DriveDept, depth: number) => {
-    const cov = covered(d.id);
-    const on = sel.has(d.id) || cov;
-    return (
-      <label key={d.id} className={'dv-dp-r' + (on ? ' on' : '')} style={{ paddingLeft: 8 + depth * 18 }}>
-        <input type="checkbox" checked={on} disabled={cov} onChange={() => toggle(d.id)} />
-        <span className="dv-ell">{d.name}</span>{d.id === myDeptId && <small>你所在的部门</small>}<em>{total(d.id)} 人</em>
-      </label>
-    );
-  };
-  const rows: React.ReactNode[] = [];
-  const key = q.trim();
-  if (key) depts.filter((d) => d.name.includes(key)).forEach((d) => rows.push(line(d, 0)));
-  else { const walk = (parent: string | null, depth: number) => { for (const d of kids.get(parent) ?? []) { rows.push(line(d, depth)); walk(d.id, depth + 1); } }; walk(null, 0); }
-  const chosen = [...sel].map((id) => byId.get(id)).filter((d): d is DriveDept => !!d);
-  return (
-    <Dialog title="分享给哪些部门" width={480} onClose={onClose} actions={<>
-      <button type="button" className="gbtn dv-b" onClick={onClose}>取消</button>
-      <button type="button" className="pbtn dv-b" disabled={sel.size === 0} onClick={() => onOk([...sel])}>确定</button>
-    </>}>
-      <label className="dv-search wide"><Icon name="search" size={15} /><input placeholder="找部门" value={q} onChange={(e) => setQ(e.target.value)} autoFocus /></label>
-      <div className="dv-dp">{rows.length > 0 ? rows : <div className="dv-empty" style={{ padding: '24px 0' }}>没找到这个部门</div>}</div>
-      <div className="dv-chips-row"><span className="dv-muted">已选 {chosen.length} 个部门：</span>
-        {chosen.map((d) => <span key={d.id} className="dv-chip">{d.name}<button type="button" aria-label={`去掉${d.name}`} onClick={() => toggle(d.id)}><Icon name="x" size={12} /></button></span>)}
-      </div>
-      <div className="dv-hintline">勾上级部门就是它下面所有部门。你和你的部门主管始终能查到。</div>
-    </Dialog>
-  );
-}
-
-/** 选谁能查到：本人和主管 / 本部门 / 指定部门 / 全公司。 */
-function ScopeDialog({ title, value, depts, myDeptId, myDeptName, onOk, onClose }: {
-  title: string; value: Share; depts: DriveDept[]; myDeptId: string | null; myDeptName: string | null;
-  onOk: (s: Share) => Promise<void> | void; onClose: () => void;
-}) {
-  const [v, setV] = useState<DocVisibility>(value.v);
-  const [ids, setIds] = useState<string[]>(value.ids);
-  const [picking, setPicking] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState<string | null>(null);
-  const names = ids.map((id) => depts.find((d) => d.id === id)?.name ?? '').filter((n) => n);
-  const opts: [DocVisibility, string, string][] = [
-    ['Owner', '本人和主管', '只有你和你的部门主管'],
-    ['Department', '本部门', `${myDeptName ?? '你所在部门'}的人都能查`],
-    ['Departments', '指定部门', '选几个部门（含它们下面的部门）'],
-    ['Company', '全公司', '所有员工都能查（客户门户看不到）'],
-  ];
-  const ok = async () => {
-    if (v === 'Departments' && ids.length === 0) { setPicking(true); return; }
-    setBusy(true); setErr(null);
-    try { await onOk({ v, ids: v === 'Departments' ? ids : [], names: v === 'Departments' ? names : [] }); onClose(); }
-    catch (e) { setErr(errText(e, '没改成')); } finally { setBusy(false); }
-  };
-  return (
-    <>
-      <Dialog title={title} width={430} onClose={onClose} actions={<>
-        <button type="button" className="gbtn dv-b" onClick={onClose}>取消</button>
-        <button type="button" className="pbtn dv-b" disabled={busy} onClick={() => void ok()}>确定</button>
-      </>}>
-        <div className="dv-radios">
-          {opts.map(([k, t, sub]) => (
-            <button key={k} type="button" className={'dv-radio' + (v === k ? ' on' : '')} onClick={() => { setV(k); if (k === 'Departments' && ids.length === 0) setPicking(true); }}>
-              <i /><span><b className="dv-radio-t"><Icon name={SCOPE_ICON[k]} size={14} />{t}</b><em>{sub}</em></span>
-            </button>
-          ))}
-        </div>
-        {v === 'Departments' && (
-          <div className="dv-chips-row" style={{ marginTop: 10 }}>
-            {names.map((n) => <span key={n} className="dv-chip">{n}</span>)}
-            <button type="button" className="dv-link u" onClick={() => setPicking(true)}>{ids.length > 0 ? '改选部门' : '选部门'}</button>
-          </div>
-        )}
-        <div className="dv-hintline">文件入库后就按这个范围能查到；以后随时能改，改了立刻生效，不用再审。</div>
-        {err && <div className="dv-err">{err}</div>}
-      </Dialog>
-      {picking && <DeptPicker depts={depts} value={ids} myDeptId={myDeptId} onClose={() => setPicking(false)}
-        onOk={(x) => { setIds(x); setV('Departments'); setPicking(false); }} />}
-    </>
-  );
-}
-
 /** 上传时除了文件还要定的两样：放进哪个资料库、密级。空着就是用默认的。 */
 interface UpTarget { kbId?: string; classification?: string }
 
@@ -1198,7 +1049,7 @@ export default function FilesPage() {
             {rows.map((f) => (
               <div key={f.id} className="dv-row trash">
                 <div className="dv-c-name"><ExtBadge name={f.fileName} /><div className="dv-c-t"><span className="dv-c-n"><span className="dv-ell">{f.fileName}</span></span>
-                  <span className="dv-sub">{f.deletedAt ? `${when(f.deletedAt)} 删的` : ''}</span></div></div>
+                  <span className="dv-sub">{f.deletedAt ? `${when(f.deletedAt)} 删的` : ''}{f.inDrive === false ? ' · 直接传进资料库的，找回后还在资料库里' : ''}</span></div></div>
                 <span className="dv-m">{f.docCategory ?? '—'}</span>
                 <span className="dv-m">{fmtSize(f.fileSize)}</span>
                 <span className="dv-trash-a">

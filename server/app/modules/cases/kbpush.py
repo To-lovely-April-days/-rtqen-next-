@@ -24,6 +24,7 @@ from typing import Any
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
+from app.core.beijing import to_beijing
 from app.core.kb_gateway import KbGateway
 from app.modules.accounts.models import Company
 from app.modules.cases import rules
@@ -52,7 +53,7 @@ def text_of(case: FaultCase) -> str:
 
 def shared_text_of(case: FaultCase, source_company: str | None) -> str:
     """进共享库的正文：末尾标上是哪家公司的、哪天录的。"""
-    return text_of(case) + f"\n来源公司：{source_company or '-'}　录入时间：{case.created_at:%Y-%m-%d}"
+    return text_of(case) + f"\n来源公司：{source_company or '-'}　录入时间：{to_beijing(case.created_at):%Y-%m-%d}"
 
 
 _BAD_NAME = re.compile(r'[\\/:*?"<>|\s]+')

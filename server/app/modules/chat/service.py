@@ -146,13 +146,14 @@ class WorkdirNotReady(Exception):
     """这条对话的工作文件夹没备好（技能、规矩没放进去）：这一问不能交给 goose。"""
 
 
-def prepare_workdir(me: CurrentUser, session_id: uuid.UUID, body: dict[str, Any], inst: Any) -> None:
+def prepare_workdir(me: CurrentUser, session_id: uuid.UUID, body: dict[str, Any], inst: Any) -> Any:
     """让登记过的各块把这条对话的工作文件夹备好（技能、规矩）。``inst`` 是这个人的那份 goose。
 
     工作文件夹可能在后端这台机器上，也可能在这个人的容器里，所以给各块的是 ``app.goose.workdir`` 的工作文件夹对象。
-    有一块没办成就抛 ``WorkdirNotReady``：没带上公司规矩的助手不作答。"""
+    有一块没办成就抛 ``WorkdirNotReady``：没带上公司规矩的助手不作答。返回那个对象（没有要放的返回 None）：
+    本机助手的只是收在内存里，还要调的人送过去。"""
     if not _workdir_preps:
-        return
+        return None
     from app.goose.workdir import workdir_of
 
     try:
@@ -163,13 +164,14 @@ def prepare_workdir(me: CurrentUser, session_id: uuid.UUID, body: dict[str, Any]
     with session_scope() as db:
         s = db.get(QaSession, session_id)
         if s is None:
-            return
+            return None
         for fn in _workdir_preps:
             try:
                 fn(db, me, s, body, wd)
             except Exception as e:  # noqa: BLE001
                 log.exception("备工作文件夹时出错：%s（%r）", getattr(fn, "__name__", fn), wd)
                 raise WorkdirNotReady(str(e)) from e
+    return wd
 
 
 def _tools_registry() -> Any | None:
@@ -368,9 +370,17 @@ def require_session(db: Session, me: CurrentUser, session_id: uuid.UUID) -> QaSe
     return s
 
 
+def local_of(s: QaSession | None) -> dict[str, str] | None:
+    """这条对话在哪台同事电脑上跑；在服务器上跑的是 None。"""
+    if s is None or not s.local_device_id:
+        return None
+    return {"deviceId": s.local_device_id, "deviceName": s.local_device_name or "", "folder": s.local_folder or ""}
+
+
 def session_row(s: QaSession) -> dict[str, Any]:
     return {"id": str(s.id), "title": s.title, "createdAt": s.created_at.isoformat(),
-            "updatedAt": s.updated_at.isoformat(), "projectId": str(s.project_id) if s.project_id else None}
+            "updatedAt": s.updated_at.isoformat(), "projectId": str(s.project_id) if s.project_id else None,
+            "local": local_of(s)}
 
 
 def list_sessions(db: Session, me: CurrentUser) -> list[dict[str, Any]]:
@@ -420,9 +430,9 @@ def set_project(db: Session, me: CurrentUser, session_id: uuid.UUID, project_id:
 
 def open_session(me: CurrentUser, session_id: uuid.UUID | None, question: str, *,
                  project_id: uuid.UUID | None = None, agent: str | None = None,
-                 skill: str | None = None) -> dict[str, Any]:
+                 skill: str | None = None, local: dict[str, str] | None = None) -> dict[str, Any]:
     """这一问落在哪条对话上：给了自己的老对话就接着用，否则新建一条（标题取问题的前 40 个字）。
-    返回 {id, goose_session_id, created}。"""
+    ``local``：新建的在哪台同事电脑上跑（老对话以存着的为准）。返回 {id, goose_session_id, created, local}。"""
     with session_scope() as db:
         s = owned_session(db, me, session_id) if session_id else None
         created = s is None
@@ -431,6 +441,9 @@ def open_session(me: CurrentUser, session_id: uuid.UUID | None, question: str, *
             # 在项目首页里开的新对话：归进那个项目（只认自己的项目）
             if project_id is not None and project_allowed(db, me, project_id):
                 s.project_id = project_id
+            if local is not None:
+                s.local_device_id, s.local_device_name = local["deviceId"], local["deviceName"]
+                s.local_folder = local["folder"]
             db.add(s)
         if agent:
             s.agent_code = agent[:80]
@@ -438,7 +451,14 @@ def open_session(me: CurrentUser, session_id: uuid.UUID | None, question: str, *
             s.skill_code = skill[:80]
         s.updated_at = utcnow()
         db.flush()
-        return {"id": s.id, "goose_session_id": s.goose_session_id, "created": created}
+        return {"id": s.id, "goose_session_id": s.goose_session_id, "created": created, "local": local_of(s)}
+
+
+def stored_local(me: CurrentUser, session_id: uuid.UUID | None) -> tuple[bool, dict[str, str] | None]:
+    """（这是不是本人的老对话, 它在哪台同事电脑上跑）。"""
+    with session_scope() as db:
+        s = owned_session(db, me, session_id) if session_id else None
+        return s is not None, local_of(s)
 
 
 def turn_start(session_id: uuid.UUID) -> tuple[int, str | None]:
@@ -494,7 +514,8 @@ def prompt_blocks(question: str, context: str) -> list[dict[str, Any]]:
 
 # ── goose 会话开哪些工具 ────────────────────────────────────
 
-def steward_server(user: CurrentUser | uuid.UUID, session_id: uuid.UUID) -> tuple[dict[str, Any] | None, float]:
+def steward_server(user: CurrentUser | uuid.UUID, session_id: uuid.UUID,
+                   url: str | None = None) -> tuple[dict[str, Any] | None, float]:
     """我们自己的工具在 goose 里的登记，带着这个人的身份令牌。返回（登记, 令牌到期的时间）。
 
     令牌里记的会话编号是 **我们这边的对话编号**（qa_session.id）：新建 goose 会话之前还不知道 goose 的编号，
@@ -502,8 +523,9 @@ def steward_server(user: CurrentUser | uuid.UUID, session_id: uuid.UUID) -> tupl
     给登录着的 CurrentUser 时，令牌跟着那次登录走：退出、被顶下线以后就不能再用工具（见 core/identity.py）。
 
     ``_meta.timeout``：goose 重开老会话（session/load）时只从这里认工具一次最多跑几秒，不写就退回它自己的 300 秒
-    （1.64.0 实测）；新建会话时不看这里，看 ``enabled_extensions`` 里那一份。"""
-    url = (goose_settings.steward_mcp_url or "").strip()
+    （1.64.0 实测）；新建会话时不看这里，看 ``enabled_extensions`` 里那一份。
+    ``url``：本机助手的工具地址是那台电脑上的转发口，由它报上来；不给就用配置的。"""
+    url = (url or goose_settings.steward_mcp_url or "").strip()
     if not url:
         return None, 0.0
     token = issue_tool_token(user, str(session_id))
@@ -514,14 +536,16 @@ def steward_server(user: CurrentUser | uuid.UUID, session_id: uuid.UUID) -> tupl
 
 
 def enabled_extensions(user: CurrentUser | uuid.UUID, session_id: uuid.UUID, *,
-                       developer: bool = True) -> tuple[list[dict[str, Any]], float]:
+                       developer: bool = True, tools: list[str] | None = None,
+                       url: str | None = None) -> tuple[list[dict[str, Any]], float]:
     """新建 goose 会话时点名的工具：我们的工具；配置允许时再加 goose 自带的「跑命令、写文件」里点名的那几个。
-    没点名的 goose 一样都不带（「加载技能」除外，它关不掉）。"""
+    没点名的 goose 一样都不带（「加载技能」除外，它关不掉）。``tools``、``url`` 给了就盖过配置（本机助手用）。"""
     exts: list[dict[str, Any]] = []
-    tools = goose_settings.developer_tools if developer else []
+    if tools is None:
+        tools = goose_settings.developer_tools if developer else []
     if tools:
         exts.append({"type": "platform", "name": "developer", "available_tools": tools})
-    server, expires = steward_server(user, session_id)
+    server, expires = steward_server(user, session_id, url)
     if server is not None:
         exts.append({"type": "mcp", "server": server, "timeout": goose_settings.goose_tool_timeout})
     return exts, expires
@@ -589,6 +613,9 @@ def mark_answered(message_id: uuid.UUID, text: str) -> None:
             m.payload = {**m.payload, "answered": text}
 
 
+MSG_NOT_AGREED = "（没有点同意，这一步没有做）"
+
+
 def answer_open_ask(session_id: uuid.UUID, text: str) -> bool:
     """这条对话最后一轮是一张还没答的问题卡（工具停下来问用户的那种）：记下用户答了什么。返回记了没有。"""
     with session_scope() as db:
@@ -596,8 +623,18 @@ def answer_open_ask(session_id: uuid.UUID, text: str) -> bool:
                       .order_by(QaMessage.at.desc()).limit(1))
         if m is None or not isinstance(m.payload, dict) or "ask" not in m.payload or m.payload.get("answered"):
             return False
-        m.payload = {**m.payload, "answered": text}
+        # 本机助手的确认卡只认点按钮：后来发的话不是对它的回答，哪怕正好写的是「允许这一次」
+        action = isinstance(m.payload["ask"], dict) and m.payload["ask"].get("action")
+        m.payload = {**m.payload, "answered": MSG_NOT_AGREED if action else text}
         return True
+
+
+def save_steps(message_id: uuid.UUID, steps: list[dict[str, Any]]) -> None:
+    """只换掉一条回答里的步骤（等确认的时候别的步骤做完了，后来又没有下一段可放）。"""
+    with session_scope() as db:
+        m = db.get(QaMessage, message_id)
+        if m is not None and isinstance(m.payload, dict):
+            m.payload = {**m.payload, "steps": steps}
 
 
 # ── 历史 ────────────────────────────────────────────────
@@ -737,7 +774,8 @@ def timeline_inputs(me: CurrentUser, session_id: uuid.UUID) -> dict[str, Any]:
         s = require_session(db, me, session_id)
         rows = message_rows(db, session_id)
         db.expunge_all()
-        return {"goose_session_id": s.goose_session_id, "created_at": s.created_at.isoformat(), "rows": rows}
+        return {"goose_session_id": s.goose_session_id, "created_at": s.created_at.isoformat(), "rows": rows,
+                "local": local_of(s)}
 
 
 # ── 反馈 ────────────────────────────────────────────────

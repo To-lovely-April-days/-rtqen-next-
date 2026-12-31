@@ -19,9 +19,7 @@ const GROUPS: { title: string; note: string; tools: ToolDef[] }[] = [
   { title: '公司内部', note: '始终按权限、密级过滤', tools: [
     { key: 'search_documents', name: '搜资料 · 打开原文', ic: '资', tone: 'in', desc: '在知识库里搜、读原文，回答带编号引用', fixed: true },
     { key: 'query_projects', name: '查项目台账', ic: '台', tone: 'in', desc: '做过的项目；金额只给有「机密」密级的人', fixed: true },
-    { key: 'search_standards', name: '查标准规范', ic: '标', tone: 'in', desc: '只在「标准规范」类资料里搜，回答写清标准号和条款；上传规范时类别选「标准规范」', fixed: true },
     { key: 'ask_user', name: '请用户确认', ic: '选', tone: 'in', desc: '有歧义或查到多个候选时，给选项让人点' },
-    { key: 'plan', name: '列计划（任务清单）', ic: '划', tone: 'in', tag: '免费', desc: '要好几步的任务先列计划，做完一步打勾、正在做的转圈，每步下面挂着调过的工具；答完收成一行。简单问题不列' },
     { key: 'inquiry_form', name: '询价缺项单', ic: '单', tone: 'in', desc: '需求不全时列出已知项和缺的项，可当场填、导出发给客户' },
     { key: 'search_prices', name: '查价格 · 材料成本估算', ic: '价', tone: 'in', desc: '在价格库里查采购价，按用量估材料成本（不含人工和利润）；还要有「查看采购价格」权限' },
     { key: 'hazard_lookup', name: '查危险工艺和危化品', ic: '监', tone: 'in', tag: '本地数据', desc: '国家公布的重点监管危险化工工艺（18 类）、危险化学品目录（2015 版）及分类信息表、易制爆、易制毒；引用原文。数据在「国家目录」里看和改' },
@@ -49,8 +47,6 @@ const GROUPS: { title: string; note: string; tools: ToolDef[] }[] = [
     { key: 'browser', name: '内置浏览器', ic: '浏', tone: 'ext', tag: '免费', desc: '服务器上的真浏览器：助手能打开网页、读、点、填，员工在右边画面上看得到、也能自己点；密码验证码员工自己填，提交类按钮先问员工', settings: 'browser' },
     { key: 'web_search', name: '联网搜索', ic: '搜', tone: 'ext', tag: '试用', desc: '自建 SearXNG 聚合必应、百度、搜狗；偶尔会搜不到', settings: 'search' },
     { key: 'chemical_info', name: '化学品安全数据', ic: '化', tone: 'ext', tag: '免费', desc: 'PubChem 查 GHS 危险性、闪点等；对照本地《危险化学品目录》判断是否危化品' },
-    { key: 'dingtalk_org', name: '钉钉通讯录（MCP）', ic: '钉', tone: 'ext', tag: 'MCP', desc: '通过 MCP 实时读钉钉通讯录：公司有哪些岗位、在哪个部门、各有几人（不给人名）；钉钉连不上时用最近一次同步的数据。要先在服务器上配好钉钉应用的密钥' },
-    { key: 'erp_materials', name: 'ERP 物料价格（MCP · 演示数据）', ic: 'E', tone: 'ext', tag: '演示', desc: '通过 MCP 查物料价格和库存。公司还没有接真实 ERP，现在回的是一组演示数据，回答里会写明；演示时打开，平时关着。以后有了 ERP，把它的 MCP 地址填进配置 assistant.mcp.url.erp 就换成真的', defOff: true },
     { key: 'search_literature', name: '专利 / 论文检索', ic: '献', tone: 'ext', tag: '免费', desc: '论文用 OpenAlex（不用注册）；专利用欧洲专利局 OPS（含中国专利，需填免费密钥）', settings: 'epo' },
   ] },
 ];
@@ -88,7 +84,7 @@ export default function ToolsTab() {
     const h = health.data;
     if (!h) return ['检查中…', 'off'];
     if (t.key === 'memory') return [`${h.memory.users} 人记了 ${h.memory.total} 条（这里只显示条数）`, 'ok'];
-    if (t.key === 'view_image') return h.vision ? ['看图模型已开启', 'ok'] : ['看图模型没开启（参数里打开「看图」并配好模型）', 'warn'];
+    if (t.key === 'view_image') return h.vision ? ['看图模型已开启', 'ok'] : ['看图没开（在「系统设置」的「图片理解」里打开）', 'warn'];
     if (t.key === 'export_pdf') return h.office ? ['转换服务正常', 'ok'] : ['PDF 转换服务连不上（office 容器没起来？）· PPT 不受影响', 'warn'];
     if (t.key === 'search_literature') return h.epo ? ['论文 · 专利都可查', 'ok'] : ['只能查论文 · 专利还没填密钥', 'warn'];
     if (t.file) return !h.sandbox ? ['代码解释器连不上（sandbox 容器没起来？）', 'warn']

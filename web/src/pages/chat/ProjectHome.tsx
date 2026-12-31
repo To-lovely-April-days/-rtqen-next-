@@ -1,5 +1,6 @@
 // 项目首页：在项目里直接提问；左边是这个项目的对话，右边是项目说明、项目资料、关联的台账。
 // 项目里的每次提问，助手都先看项目说明和台账信息，项目资料当附件一起读。第一版只有建项目的人自己能看。
+import { formatDate, formatTime, parseTime } from '../../lib/time';
 import { useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -24,13 +25,11 @@ export interface ProjectDetail {
 const busyFile = (f: ProjectFile) => f.status !== 'Parsed' && f.status !== 'Failed' && f.status !== 'NotParsed';
 
 function when(iso: string): string {
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return '';
-  const today = new Date();
-  if (d.toDateString() === today.toDateString()) return `今天 ${d.toTimeString().slice(0, 5)}`;
-  const y = new Date(today.getTime() - 86_400_000);
-  if (d.toDateString() === y.toDateString()) return '昨天';
-  return iso.slice(5, 10).replace('-', '/');
+  if (!parseTime(iso)) return '';
+  const day = formatDate(iso);
+  if (day === formatDate(new Date().toISOString())) return `今天 ${formatTime(iso)}`;
+  if (day === formatDate(new Date(Date.now() - 86_400_000).toISOString())) return '昨天';
+  return day.slice(5).replace('-', '/');
 }
 
 export function ProjectHome({ id, composer, busy, onOpenSession, onEdit, onGone, onPreview }: {

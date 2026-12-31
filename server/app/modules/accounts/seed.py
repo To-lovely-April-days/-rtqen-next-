@@ -58,8 +58,8 @@ def seed(db: Session) -> None:
     )
     db.add_all([
         Role(id=new_id(), code=RoleCodes.PRESALES, name="售前工程师", is_system=True, classifications=all_levels,
-             permissions=[P.QA_INTERNAL, P.QA_PUBLIC, P.PROJECT_SEARCH, P.GENERATE, P.GENERATE_CONTRACT,
-                          P.TRANSLATE, P.CASE_READ, P.CORPUS_UPLOAD]),
+             permissions=[P.QA_INTERNAL, P.QA_PUBLIC, P.PROJECT_SEARCH, P.TRANSLATE,
+                          P.CASE_READ, P.CORPUS_UPLOAD]),
         Role(id=new_id(), code=RoleCodes.AFTERSALES, name="售后工程师", is_system=True,
              classifications=[C.INTERNAL, C.PUBLIC],
              permissions=[P.QA_INTERNAL, P.QA_PUBLIC, P.PROJECT_SEARCH, P.TRANSLATE, P.CASE_READ, P.CASE_WRITE,

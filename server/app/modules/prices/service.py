@@ -12,7 +12,7 @@ import threading
 import time
 import unicodedata
 import uuid
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
@@ -21,6 +21,7 @@ from sqlalchemy.orm import Session
 
 from app.core import runtime_config
 from app.core.audit import write_audit
+from app.core.beijing import beijing_now
 from app.core.db import new_id, utcnow
 from app.core.deps import CurrentUser
 from app.core.errors import ApiError
@@ -72,7 +73,7 @@ def tax_rate(db: Session) -> Decimal:
 
 
 def age_months(d: date, today: date | None = None) -> int:
-    today = today or datetime.now(timezone.utc).date()
+    today = today or beijing_now().date()
     return max(0, (today.year - d.year) * 12 + today.month - d.month - (1 if today.day < d.day else 0))
 
 
@@ -321,7 +322,7 @@ def preview(db: Session, me: CurrentUser, *, file_key: str, file_name: str, tabl
     if table is not None and table.current_version_id is not None:
         d = sheet.diff(_current_keys(db, table), _diff_rows(items))
     dates = [i.date for i in items if i.date is not None]
-    suggested = (max(dates) if dates else None) or sheet.date_in_name(file_name) or datetime.now(timezone.utc).date()
+    suggested = (max(dates) if dates else None) or sheet.date_in_name(file_name) or beijing_now().date()
     return {
         "sheets": [s.name for s in sheets if s.rows], "sheet": raw.name, "includedSheets": included,
         "headerRowNo": header_row, "map": [m.to_dict() for m in cols], "sample": [i.to_dict() for i in items[:8]],

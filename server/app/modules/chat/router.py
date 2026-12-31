@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import uuid
 from collections.abc import AsyncIterator
@@ -16,6 +17,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, Query, Response
 from fastapi.responses import StreamingResponse
+from pydantic import Field
 from sqlalchemy.orm import Session
 
 from app.core.audit import write_audit
@@ -25,7 +27,9 @@ from app.core.errors import ApiError
 from app.core.schemas import CamelModel
 from app.goose.translate import OPTION_LABELS, match_option, replay_turns
 from app.modules.chat import service
-from app.modules.chat.turns import _END, Segment, TurnRun, manager
+from app.modules.chat.turns import _END, AskGone, Segment, TurnRun, manager
+from app.modules.local_goose import gate
+from app.modules.local_goose.service import check_local
 
 router = APIRouter()
 
@@ -34,6 +38,10 @@ PING_SECONDS = 15.0
 
 
 # ── 问一句（SSE）────────────────────────────────────────────
+
+class LocalBody(CamelModel):
+    device_id: str = Field(max_length=64)
+
 
 class AskBody(CamelModel):
     """聊天页发来的一问。除了 question 都可以不给；用不上的字段也照收（界面是沿用的）。"""
@@ -53,6 +61,7 @@ class AskBody(CamelModel):
     drawing: str | None = None
     pc: bool | None = False
     agent: str | None = None
+    local: LocalBody | None = None                  # 新对话在哪台电脑上跑；老对话以存着的为准，不看这里
 
 
 def sse_frame(kind: str, payload: Any) -> str:
@@ -97,14 +106,24 @@ async def completions(body: AskBody, me: CurrentUser = Depends(current_user)) ->
     if not question:
         raise ApiError.rule("QUESTION_REQUIRED", "请输入问题")
     data = body.model_dump(by_alias=True, mode="json")
+    if body.local is not None and me.is_customer:
+        raise ApiError(403, "FORBIDDEN", "客户账号不能用本机助手")
+    old, local = await service.in_thread(service.stored_local, me, body.session_id)
+    if local is not None or (not old and body.local is not None):
+        # 在同事电脑上跑的：那台电脑现在能用才往下走，不行就什么都不动
+        local = await check_local(me, local, body.local.device_id if body.local else None)
     session = await service.in_thread(service.open_session, me, body.session_id, question,
-                                      project_id=body.project_id, agent=body.agent, skill=body.skill)
+                                      project_id=body.project_id, agent=body.agent, skill=body.skill, local=local)
     run = manager.run_of(session["id"])
     if run is not None and run.state == "asking" and run.pending is not None:
-        option = match_option(question, run.pending)
+        # 本机助手的确认卡只认 /api/chat/answer：这里发来的字不当同意，哪怕正好是「允许这一次」
+        action = run.action_id is not None
+        option = None if action else match_option(question, run.pending)
         if option is not None:                       # 点了确认卡上的选项：接着刚才那一问做
-            return _stream(run, await run.answer(option, question))
-        await run.abandon_ask(question)              # 回了别的话：刚才那一步当不同意，这句当新的一问
+            with contextlib.suppress(AskGone):
+                return _stream(run, await run.answer(option, question))
+        # 回了别的话：刚才那一步当不同意，这句当新的一问
+        await run.abandon_ask(service.MSG_NOT_AGREED if action else question)
     run = await manager.begin(me, session, question, data)
     return _stream(run, run.segment)
 
@@ -131,6 +150,7 @@ class AnswerBody(CamelModel):
     session_id: uuid.UUID
     option_id: str | None = None        # goose 给的选项编号（allow_once / allow_always / reject_once / reject_always）
     answer: str | None = None           # 或者选项上的字
+    ask_id: str | None = None           # 本机助手的确认卡：正在显示的那张的编号，必须对上
 
 
 async def _own(me: CurrentUser, session_id: uuid.UUID) -> None:
@@ -167,7 +187,7 @@ async def pending(session_id: uuid.UUID = Query(alias="sessionId"), me: CurrentU
     return {"running": True, "ask": run.ask,
             "options": [{"optionId": o.option_id, "kind": o.kind,
                          "label": OPTION_LABELS.get(o.kind, (o.name or o.option_id, None))[0]}
-                        for o in run.pending.options]}
+                        for o in run.pending.options if run.action_id is None or o.kind in gate.ANSWERS]}
 
 
 @router.post("/api/chat/answer")
@@ -178,14 +198,24 @@ async def answer(body: AnswerBody, me: CurrentUser = Depends(current_user)) -> S
     run = manager.run_of(body.session_id)
     if run is None or run.state != "asking" or run.pending is None:
         raise ApiError(409, "NO_PENDING_ASK", "现在没有在等你确认的事")
-    req = run.pending
+    req, action_id = run.pending, run.action_id
+    if action_id is not None:
+        if body.option_id not in gate.ANSWERS:
+            raise ApiError.rule("BAD_OPTION", "没有这个选项")
+        if body.ask_id != action_id:
+            raise ApiError(409, "ASK_CHANGED", "要确认的已经不是这一件了，请看最新的那张卡片")
     option = next((o for o in req.options if body.option_id and body.option_id in (o.option_id, o.kind)), None)
     option_id = option.option_id if option else match_option(body.answer or "", req)
     if option_id is None:
         raise ApiError.rule("BAD_OPTION", "没有这个选项")
     chosen = next(o for o in req.options if o.option_id == option_id)
     text = (body.answer or "").strip() or OPTION_LABELS.get(chosen.kind, (chosen.name or option_id, None))[0]
-    return _stream(run, await run.answer(option_id, text))
+    if action_id is not None:
+        text = OPTION_LABELS[chosen.kind][0]
+    try:
+        return _stream(run, await run.answer(option_id, text, action_id))
+    except AskGone:
+        raise ApiError(409, "ASK_CHANGED", "要确认的已经不是这一件了，请看最新的那张卡片") from None
 
 
 # ── 对话清单和历史 ──────────────────────────────────────────
@@ -281,11 +311,13 @@ async def timeline(session_id: uuid.UUID, source: str | None = None,
     编号、反馈、用时用我们存的。goose 这会儿用不了就全按我们存的。``?source=saved`` 只按我们存的。"""
     data = await service.in_thread(service.timeline_inputs, me, session_id)
     replay = None
-    if data["goose_session_id"] and source != "saved":
+    # 在同事电脑上跑的一律按我们存的给：在哪都能看，不去问那台电脑
+    if data["goose_session_id"] and source != "saved" and data["local"] is None:
         events = await manager.load_history(me, session_id, data["goose_session_id"])
         if events is not None:
             replay = replay_turns(events)
-    return {"turns": service.build_timeline(data["rows"], replay, data["created_at"]), "resume": None}
+    return {"turns": service.build_timeline(data["rows"], replay, data["created_at"]), "resume": None,
+            "local": data["local"]}
 
 
 @router.put("/api/qa-sessions/{session_id:uuid}/blocks/{draft}")

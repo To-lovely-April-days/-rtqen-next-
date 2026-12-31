@@ -5,8 +5,9 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ApiError, get, post } from '../../lib/api';
 import type { SignupRow } from '../../lib/types';
 import { ErrorBox, Spinner } from '../../components/Common';
+import { formatShort } from '../../lib/time';
 
-const when = (iso: string) => { const t = new Date(iso); return `${t.getMonth() + 1}-${String(t.getDate()).padStart(2, '0')} ${String(t.getHours()).padStart(2, '0')}:${String(t.getMinutes()).padStart(2, '0')}`; };
+const when = (iso: string) => formatShort(iso).replace(/^0/, '');
 
 export default function SignupsTab() {
   const qc = useQueryClient();

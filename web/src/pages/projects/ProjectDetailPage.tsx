@@ -11,6 +11,7 @@ import { ErrorBox, Spinner } from '../../components/Common';
 import { Icon } from '../../components/Icons';
 import { FileTile } from '../../components/FileTypeIcon';
 import { DocPreviewModal } from '../chat/ResultCards';
+import { formatDate, formatMonthDay } from '../../lib/time';
 
 export default function ProjectDetailPage() {
   const { projectNo = '' } = useParams();
@@ -76,7 +77,7 @@ export default function ProjectDetailPage() {
           )}
           <Kv k="交付状态">{status ?? '—'}</Kv>
           <Kv k="负责人">{row.ownerName ?? '—'}</Kv>
-          <Kv k="更新"><span className="m">{row.updatedAt.slice(0, 10)}</span></Kv>
+          <Kv k="更新"><span className="m">{formatDate(row.updatedAt)}</span></Kv>
           <p className="pd-note">
             {confidentialOk
               ? '合同金额是机密字段，按角色给；文档仍按整份定密级。'
@@ -94,7 +95,7 @@ export default function ProjectDetailPage() {
                 {d.title.includes('.') ? <FileTile name={d.title} size={24} /> : <span className="pd-doc-i"><Icon name="file" size={16} /></span>}
                 <span className="pd-doc-t"><b>{d.title}</b><small>{d.docCategory}</small></span>
                 <span className={CLS_PILL[d.classification]}>{CLS_LABEL[d.classification]}</span>
-                <span className="m pj-mute">{d.uploadedAt.slice(5, 10).replace('-', '/')}</span>
+                <span className="m pj-mute">{formatMonthDay(d.uploadedAt, '/')}</span>
                 <button type="button" className="dv-x" title="下载原件" aria-label="下载原件"
                   onClick={(e) => { e.stopPropagation(); void download(`/api/files/${d.docId}`, d.title).catch((err) => alert(err instanceof ApiError ? err.message : '下载失败')); }}>
                   <Icon name="download" size={14} />

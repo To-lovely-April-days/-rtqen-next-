@@ -11,6 +11,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ApiError, get, post, put } from '../../lib/api';
 import { Icon } from '../../components/Icons';
 import '../../styles/leads.css';
+import { daysAgo, formatCnDay, formatTime } from '../../lib/time';
 
 type LeadType = 'tender' | 'plan' | 'award' | 'eia';
 interface Lead {
@@ -40,16 +41,12 @@ const LABEL = Object.fromEntries(TYPES.map((t) => [t.code, t.label])) as Record<
 const DAY = 24 * 3600 * 1000;
 
 /** 公告日期离今天几天（今天是 0）。没认出公告日期的返回 null：不拿「找到它的那天」顶替，那样十年前的旧公告会被当成今天的。 */
-const daysAgo = (l: Lead, now: number) => (l.date ? Math.max(0, Math.floor((now - new Date(l.date + 'T00:00:00').getTime()) / DAY)) : null);
+const leadAge = (l: Lead) => (l.date ? Math.max(0, daysAgo(l.date)) : null);
 const agoText = (n: number) => (n === 0 ? '今天' : n === 1 ? '昨天' : `${n} 天前`);
 /** 公告日期是从哪认的，给人看的说法。 */
 const DATE_BY: Record<string, string> = { url: '按网址里的日期', text: '按标题和摘要里写的', page: '按原文里的发布时间' };
-const dayText = (iso: string) => { const t = new Date(iso); return `${t.getMonth() + 1} 月 ${t.getDate()} 日`; };
-const whenText = (iso: string | null) => {
-  if (!iso) return '';
-  const t = new Date(iso);
-  return `${t.getMonth() + 1} 月 ${t.getDate()} 日 ${String(t.getHours()).padStart(2, '0')}:${String(t.getMinutes()).padStart(2, '0')}`;
-};
+const dayText = (iso: string) => formatCnDay(iso);
+const whenText = (iso: string | null) => (iso ? `${formatCnDay(iso)} ${formatTime(iso)}` : '');
 
 export default function LeadsPage() {
   const qc = useQueryClient();
@@ -87,7 +84,7 @@ export default function LeadsPage() {
   const pool = useMemo(() => {
     const k = q.trim().toLowerCase();
     const inRange = (l: Lead) => {
-      const ago = daysAgo(l, now);
+      const ago = leadAge(l);
       return range === 0 || (range === -1 ? ago === null : ago !== null && ago < range);
     };
     const rows = (d?.leads ?? []).filter((l) => inRange(l)
@@ -100,7 +97,7 @@ export default function LeadsPage() {
   }, [d, range, src, kw, q]);
   const shown = useMemo(() => (tab === 'all' ? pool : pool.filter((l) => l.type === tab)), [pool, tab]);
   const usedWords = useMemo(() => Array.from(new Set((d?.leads ?? []).map((l) => l.keyword))).filter(Boolean), [d]);
-  const week = (d?.leads ?? []).filter((l) => (daysAgo(l, now) ?? 99) < 7).length;
+  const week = (d?.leads ?? []).filter((l) => (leadAge(l) ?? 99) < 7).length;
   const undated = (d?.leads ?? []).filter((l) => !l.date).length;
 
   const copy = (text: string) => {
@@ -229,7 +226,7 @@ export default function LeadsPage() {
                 <span /><span>公告</span><span>种类</span><span>买方 / 建设单位</span><span className="ldp-c-item">要买的 / 项目</span><span className="ldp-c-region">地区</span><span>公告日期</span>
               </div>
               {shown.map((l) => {
-                const ago = daysAgo(l, now);
+                const ago = leadAge(l);
                 const isOpen = open === l.id;
                 return (
                   <div key={l.id} className={'ldp-row' + (isOpen ? ' open' : '')}>

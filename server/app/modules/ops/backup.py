@@ -34,6 +34,7 @@ from sqlalchemy.orm import Session
 
 from app.core import runtime_config
 from app.core.audit import write_audit
+from app.core.beijing import beijing_now
 from app.core.config import settings
 from app.core.db import new_id, session_scope, utcnow
 from app.core.errors import ApiError
@@ -78,7 +79,7 @@ def is_postgres() -> bool:
 
 
 def _stamp() -> str:
-    return utcnow().strftime("%Y%m%d-%H%M%S")
+    return beijing_now().strftime("%Y%m%d-%H%M%S")
 
 
 def _short(text: str, limit: int = 300) -> str:

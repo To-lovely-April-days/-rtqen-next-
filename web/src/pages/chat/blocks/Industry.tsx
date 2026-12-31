@@ -1,4 +1,5 @@
 // 行业专用组件：设备数据表、技术偏离表、操作窗口、故障诊断树、风险矩阵、BOM 结构、物性数据、规范条款、选型匹配、跟进事项、交付计划。
+import { formatDate } from '../../../lib/time';
 import { useState } from 'react';
 import type { ReactNode } from 'react';
 import type { D } from './util';
@@ -276,7 +277,7 @@ export function Match({ d }: { d: D }) {
 // ── 跟进事项 ─────────────────────────────────────
 const FU: Record<string, 'queue' | 'run' | 'ok' | 'wait'> = { 待办: 'queue', 进行中: 'run', 已完成: 'ok', 客户方: 'wait' };
 export function Followups({ d }: { d: D }) {
-  const today = new Date().toISOString().slice(0, 10);
+  const today = formatDate(new Date().toISOString());
   const year = today.slice(0, 4);
   const late = (due: string, st: string) => {
     if (st === '已完成' || !due) return false;

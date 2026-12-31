@@ -260,6 +260,7 @@ async def test_container_is_locked_down(model):
     assert o["nano_cpus"] == 1_500_000_000 and o["pids_limit"] == 256
     assert "/tmp" in o["tmpfs"] and o["restart_policy"] == {"Name": "no"}
     assert o["labels"] == {"rtqen.goose": "1", "rtqen.goose.user": "u-1"}
+    assert o["environment"]["TZ"] == "CST-8"                       # 助手说的「今天」按北京时间
     # 连它用容器在那张网上的地址，带着这个容器自己的密钥
     secret = o["environment"]["GOOSE_SERVER__SECRET_KEY"]
     assert len(secret) >= 24

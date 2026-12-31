@@ -41,6 +41,50 @@ export default async function run() {
     await shot('doc-preview');
   });
 
+  await step('资料管理：自己传的移到最近删除，在资料夹里找回', async () => {
+    const name = `走查删库文件-${tag}.txt`;
+    const kb = (await call('GET', '/api/kbs', { token })).find((k) => k.tier === 'Private');
+    await call('POST', '/api/documents', { token, multipart: { file: textFile(name, '删了还能找回。'), kbIds: kb.id, classification: 'Internal' } });
+    await go('/admin/corpus');
+    await page.getByText(name.replace('.txt', '')).first().click();
+    await shot('corpus-detail');
+    await clickFor(page.locator('.cp-side').getByRole('button', { name: '移到最近删除' }), 'DELETE', '/api/drive/files/');
+    await page.locator('.cp-table').getByText(name.replace('.txt', '')).waitFor({ state: 'detached' });
+    await go('/files');
+    await page.locator('.dv-tr-b', { hasText: '最近删除' }).click();
+    const row = page.locator('.dv-row.trash', { hasText: name });
+    await row.getByText('直接传进资料库的').waitFor(); await shot('corpus-trash');
+    await clickFor(row.getByRole('button', { name: '找回' }), 'POST', '/restore');
+    await row.waitFor({ state: 'detached' });
+    await go('/admin/corpus');
+    await page.getByText(name.replace('.txt', '')).first().waitFor();
+  });
+
+  await step('资料管理：把一份设成只给某个部门，再改回全公司', async () => {
+    const dept = '走查分公司' + tag, name = `走查限部门-${tag}`;
+    await call('POST', '/api/departments', { token, json: { name: dept } });
+    const kb = (await call('GET', '/api/kbs', { token })).find((k) => k.tier === 'Private');
+    await call('POST', '/api/documents', { token, multipart: { file: textFile(name + '.txt', '只给分公司看。'), kbIds: kb.id, classification: 'Internal' } });
+    await go('/admin/corpus');
+    await page.getByText(name).first().click();
+    const row = page.locator('.cp-scope');
+    await row.getByText('全公司').waitFor();                      // 默认全公司
+    await row.getByRole('button', { name: '改' }).click();
+    const dlg = page.getByRole('dialog', { name: '谁能查到' });
+    await dlg.waitFor();
+    if (await dlg.locator('.dv-radio').count() !== 2) throw new Error('资料库里的只该有「全公司」「指定部门」两种');
+    await dlg.getByText('指定部门').click();
+    const pick = page.getByRole('dialog', { name: '分享给哪些部门' });
+    await pick.locator('.dv-dp-r', { hasText: dept }).click(); await shot('corpus-scope-depts');
+    await pick.getByRole('button', { name: '确定' }).click(); await shot('corpus-scope');
+    await clickFor(dlg.getByRole('button', { name: '确定' }), 'PUT', '/share');
+    await row.getByText(dept).waitFor(); await shot('corpus-scope-done');
+    await row.getByRole('button', { name: '改' }).click();
+    await dlg.getByText('全公司').click();
+    await clickFor(dlg.getByRole('button', { name: '确定' }), 'PUT', '/share');
+    await row.getByText('全公司').waitFor();
+  });
+
   await step('知识库：新建', async () => {
     await go('/admin/kbs');
     await page.getByRole('button', { name: '新建知识库' }).click();
@@ -51,10 +95,17 @@ export default async function run() {
     await shot('kbs');
   });
   await step('知识库：共享库同步、公开库发布和撤回', async () => {
-    await page.getByText('共享库同步', { exact: true }).click();
-    await page.getByRole('button', { name: '增量同步' }).click();
-    await settle();
-    await shot('kbs-sync');
+    // 全集团共用一套（STACK_HQ=true，自己就是总部）时没有「共享库同步」
+    const hq = (await call('GET', '/api/auth/me', { token })).isHeadquarters;
+    await page.getByText('公开库发布', { exact: true }).waitFor();
+    const sync = page.getByText('共享库同步', { exact: true });
+    if ((await sync.count() > 0) === !!hq) throw new Error(hq ? '自己就是总部，不该有「共享库同步」' : '没有「共享库同步」');
+    if (!hq) {
+      await sync.click();
+      await page.getByRole('button', { name: '增量同步' }).click();
+      await settle();
+      await shot('kbs-sync');
+    }
     await page.getByText('公开库发布', { exact: true }).click();
     await page.getByRole('button', { name: '发布文档到公开库' }).click();
     await clickFor(page.getByRole('button', { name: '建发布草稿' }).first(), 'POST', '/api/publish');
@@ -252,6 +303,9 @@ export default async function run() {
   });
   await step('PPT 模板', async () => { await go('/admin/ppt-templates'); await noError();
     const sw = page.getByRole('switch').first();
+    // 自带的模板在后端启动一分半以后才自己导入：单跑这一部分时还没到，就点「现在导入」
+    if (!await sw.count()) await page.getByRole('button', { name: '现在导入' }).click();
+    for (let i = 0; i < 15 && !await sw.count(); i++) { await page.waitForTimeout(1000); await go('/admin/ppt-templates'); }
     await clickFor(sw, 'PATCH', '/api/ppt-templates/admin/');
     await settle();
     await clickFor(sw, 'PATCH', '/api/ppt-templates/admin/');
@@ -332,6 +386,8 @@ export default async function run() {
     const tabs = page.getByRole('navigation', { name: '设置分区' }).getByRole('button');
     const names = await tabs.allInnerTexts();
     if (names.length < 5) throw new Error('左边只有 ' + names.length + ' 个分区');
+    // 用户定的：不起作用的设置不摆
+    for (const gone of ['向量、重排与解析', '切分与解析']) if (names.includes(gone)) throw new Error('「' + gone + '」不该还在');
     for (const [i, n] of names.entries()) { await tabs.nth(i).click(); await settle(); await page.getByText(/^载入/).first().waitFor({ state: 'hidden', timeout: 15000 }); await noError(); await shot('settings-' + (i + 1)); }
     return names.join('、');
   });

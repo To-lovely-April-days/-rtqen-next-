@@ -3,6 +3,7 @@
 比老库多的列（都是记知识库那边的编号和状态用的）：
 - knowledge_base.kb_dataset_id
 - document.kb_dataset_id / kb_doc_id / kb_enabled / chunk_count
+另外多一列 document.withdrawn_before_trash：进「最近删除」之前是不是已经下架了。
 """
 from __future__ import annotations
 
@@ -74,6 +75,8 @@ class Document(Base):
     folder_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     visibility: Mapped[str] = mapped_column(Text, default=DocVisibility.COMPANY)
     deleted_at: Mapped[datetime | None] = mapped_column(UtcDateTime)      # 进了「最近删除」，30 天后彻底删
+    # 进「最近删除」之前就已经被资料管理员下架了：找回时照样下架着
+    withdrawn_before_trash: Mapped[bool] = mapped_column(Boolean, default=False)
     replaces_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)           # 这是哪份文件的新版本
     version: Mapped[int] = mapped_column(Integer, default=1)
     superseded_at: Mapped[datetime | None] = mapped_column(UtcDateTime)   # 被新版本换下来的时间

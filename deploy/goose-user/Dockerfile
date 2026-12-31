@@ -14,7 +14,10 @@ FROM ${BASE_IMAGE}
 # 用户编号固定成 10001：后端起容器时给 /home/goose 挂的临时盘按这个编号设主人（app/goose/docker_runner.py）
 RUN groupadd -g 10001 goose \
  && useradd -u 10001 -g goose -m -d /home/goose -s /usr/sbin/nologin goose \
- && mkdir -p /work/sessions /work/.goose && chown -R goose:goose /work
+ && mkdir -p /work/sessions /work/.goose/data \
+ && touch /work/.goose/data/model_catalog \
+ && chown -R goose:goose /work
+# 上面那个空文件 model_catalog 占着 goose 放模型清单的地方，不让它换清单：换的时候会把自己锁死（app/goose/runner.py 的 block_model_catalog）
 COPY --from=src /usr/local/bin/goose /usr/local/bin/goose
 RUN /usr/local/bin/goose --version
 

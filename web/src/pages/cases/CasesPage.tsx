@@ -10,6 +10,7 @@ import { Perm } from '../../lib/types';
 import type { CaseDetailData, CaseModelGroup, CaseRow, CaseSyncStatus } from '../../lib/types';
 import { ErrorBox, Spinner } from '../../components/Common';
 import { Icon } from '../../components/Icons';
+import { formatDate } from '../../lib/time';
 
 interface Filters { deviceModel: string; alarmCode: string; keyword: string; }
 const EMPTY: Filters = { deviceModel: '', alarmCode: '', keyword: '' };
@@ -17,7 +18,7 @@ const EMPTY: Filters = { deviceModel: '', alarmCode: '', keyword: '' };
 const SYNC: Record<CaseSyncStatus, [string, string]> = {
   Local: ['只在本公司', 'var(--ink-4)'], Pending: ['待总部审核', 'var(--cls-int)'], Shared: ['已共享', 'var(--ok)'], Rejected: ['总部驳回', 'var(--brand)'],
 };
-const day = (iso: string) => iso.slice(0, 10);
+const day = (iso: string) => formatDate(iso);
 
 export default function CasesPage() {
   const nav = useNavigate();

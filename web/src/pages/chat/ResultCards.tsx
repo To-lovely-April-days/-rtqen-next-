@@ -1,5 +1,6 @@
 // 对话里各类意图的结果卡。全部就地展示，不跳页——
 // 用户说什么，结果就在同一条对话流里长出来。
+import { formatDateTime } from '../../lib/time';
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { download } from '../../lib/api';
@@ -372,7 +373,7 @@ export function TicketsCard({ rows, status, note }: {
               <div style={{ marginBottom: 5 }}>联系方式：{t.contact}　·　客户号：<span className="m">{t.customerNo}</span></div>
               {t.trail.length === 0 ? <div className="hint">还没有流转记录。</div> : t.trail.map((e, i) => (
                 <div key={i} style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 3 }}>
-                  <span className="m" style={{ flex: '0 0 auto', color: 'var(--ink-3)' }}>{e.at.slice(0, 16).replace('T', ' ')}</span>
+                  <span className="m" style={{ flex: '0 0 auto', color: 'var(--ink-3)' }}>{formatDateTime(e.at)}</span>
                   <Tag>{TICKET_LABEL[e.status as TicketStatus] ?? e.status}</Tag>
                   <span style={{ minWidth: 0 }}>{e.by}{e.note ? `：${e.note}` : ''}</span>
                 </div>
