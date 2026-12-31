@@ -28,6 +28,7 @@ import asyncio
 import copy
 import json
 import logging
+import re
 import time
 import uuid
 from collections.abc import Callable
@@ -501,6 +502,27 @@ def prompt_context(me: CurrentUser, session_id: uuid.UUID, body: dict[str, Any])
                     if text and text.strip():
                         parts.append(text.strip())
     return "\n\n".join(parts)
+
+
+_EARLIER_TURNS, _EARLIER_QUESTION, _EARLIER_ANSWER = 6, 800, 1500
+_CITE = re.compile(r"\s?\[\d+(?:\s*[,，、]\s*\d+)*\]")
+
+
+def earlier_turns(session_id: uuid.UUID) -> str:
+    """goose 那边是新开的会话、这条对话以前聊过（老系统搬过来的、goose 的记录丢了的）：把最近几轮写给它看。
+
+    以前的引用编号去掉：那些依据它手里没有，不能接着引。"""
+    with session_scope() as db:
+        rows = db.execute(select(QaMessage.question, QaMessage.answer).where(QaMessage.session_id == session_id)
+                          .order_by(QaMessage.at.desc(), QaMessage.id.desc()).limit(_EARLIER_TURNS)).all()
+
+    def cut(text: str | None, limit: int) -> str:
+        t = _CITE.sub("", (text or "").replace("rtqen-context>", "")).strip()
+        return t if len(t) <= limit else t[:limit] + "……"
+
+    parts = [f"用户：{cut(q, _EARLIER_QUESTION) or '（后台任务做完了，下面是结果）'}\n助手：{cut(a, _EARLIER_ANSWER) or '（没有答完）'}"
+             for q, a in reversed(rows)]
+    return "这条对话前面聊过的（最近几轮，太长的截短了；要用到具体数据时重新查）：\n\n" + "\n\n".join(parts) if parts else ""
 
 
 def prompt_blocks(question: str, context: str) -> list[dict[str, Any]]:

@@ -305,9 +305,27 @@ def test_lost_goose_session_starts_fresh_with_a_notice(chat, fake_goose, db):
     fake_goose.instances[str(chat.user.id)].opened.clear()          # 像是 goose 重启过
     fake_goose.acp.lost = True
     events = ask(chat, "你好", sid)
-    assert of_kind(events, "notice") == [{"message": "这条对话之前的上下文找不到了，这一问从头开始。"}]
+    assert of_kind(events, "notice") == [{"message": "这条对话助手那边的记录找不到了，已经把最近几轮重新告诉它，更早的它不记得。"}]
+    assert "用户：你好" in str(fake_goose.acp.prompts[-1][1][0])
     db.expire_all()
     assert db.get(QaSession, uuid.UUID(sid)).goose_session_id == "g-2"
+
+
+def test_chat_moved_from_the_old_system_goes_on_with_what_was_said(chat, fake_goose, db):
+    """老系统搬过来的对话没有 goose 的会话编号：接着问时把最近几轮告诉助手，旧的引用编号去掉；下一问就不用再带。"""
+    s = QaSession(user_id=chat.user.id, company_id=chat.user.company_id, title="老对话")
+    db.add(s)
+    db.flush()
+    db.add(QaMessage(session_id=s.id, question="反应釜多大", answer="50L [1][2]，设计压力 10 MPa [3]。"))
+    db.commit()
+    events = ask(chat, "你好", str(s.id))
+    assert "done" in kinds(events) and of_kind(events, "notice") == []
+    sent = str(fake_goose.acp.prompts[0][1])
+    assert "反应釜多大" in sent and "50L，设计压力 10 MPa。" in sent and "[1]" not in sent
+    ask(chat, "你好", str(s.id))
+    assert "反应釜多大" not in str(fake_goose.acp.prompts[1][1])
+    turns = chat.get(f"/api/qa-sessions/{s.id}/timeline").json()
+    assert "反应釜多大" in str(turns) and "rtqen-context" not in str(turns)
 
 
 def test_reopening_session_after_goose_restart_refreshes_identity(chat, fake_goose, monkeypatch):

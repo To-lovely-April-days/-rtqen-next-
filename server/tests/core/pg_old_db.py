@@ -20,7 +20,7 @@ def build_old_on_pg(url: str, base: Any) -> None:
     ids, now = base.IDS, base.NOW
     eng = create_engine(url)
     meta = MetaData()
-    meta.reflect(bind=eng, only=base.m.TABLES)
+    meta.reflect(bind=eng, only=[*base.m.TABLES, "backup_run"])
     # 老库里非空又没有默认值的列，没写的按类型补一个
     fill = {"UUID": uuid.uuid4, "TEXT": str, "VARCHAR": str, "BOOLEAN": bool, "INTEGER": int, "BIGINT": int,
             "JSONB": list, "TIMESTAMP": lambda: now}

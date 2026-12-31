@@ -45,6 +45,7 @@ log = logging.getLogger("rtqen.chat.turns")
 MSG_INTERNAL = "服务处理出错，这一轮中断了。可以点「接着做」从断的地方继续，或稍后重试。"
 MSG_MODEL_DOWN = "连不上公司的模型，这一轮没有做完。请稍后再试；一直不行请联系管理员。"
 MSG_LOST = "这条对话之前的上下文找不到了，这一问从头开始。"
+MSG_PARTLY = "这条对话助手那边的记录找不到了，已经把最近几轮重新告诉它，更早的它不记得。"
 MSG_WORKDIR = "助手这一轮要用的公司规矩和技能没有备好，所以没有作答。请稍后再试；一直不行请联系管理员。"
 MSG_NO_TOOLS = "公司的工具这次没有连上，助手只能直接回答。"
 MSG_ASK_EXPIRED = "（过了时间没有回答，这一步没有做）"
@@ -340,7 +341,13 @@ class TurnRun:
                 await self._prepare_files(inst)
                 acp = await inst.acp()
                 self._acp = acp
+                before = self.goose_session_id
                 notice = await self.manager.open_goose_session(inst, acp, self)
+                if self.goose_session_id != before:      # goose 那边是新开的：前面聊过的要告诉它
+                    earlier = await service.in_thread(service.earlier_turns, self.session_id)
+                    if earlier:
+                        context = "\n\n".join(p for p in (earlier, context) if p)
+                        notice = MSG_PARTLY if notice == MSG_LOST else notice
                 if notice:
                     self.segment.emit("notice", {"message": notice})
                 effort, applied = await apply_level(acp, self.goose_session_id, settings.effort)

@@ -95,7 +95,7 @@ def build_old(url: str) -> None:
         c.execute(text("ALTER TABLE knowledge_base DROP COLUMN kb_dataset_id"))
         c.execute(text("CREATE TABLE chunk (id INTEGER PRIMARY KEY, doc_id CHAR(32), text TEXT)"))
         c.execute(text("INSERT INTO chunk (doc_id, text) VALUES ('x', '老分块')"))
-        c.execute(text("DROP TABLE backup_run"))
+        c.execute(text("DROP TABLE ticket"))
     eng.dispose()
 
 
@@ -139,8 +139,8 @@ def test_dry_run_reports_but_writes_nothing(dbs):
     assert report.applied is False
     by = {t.name: t for t in report.tables}
     assert by["app_user"].source_rows == 2 and by["app_user"].inserted == 2
-    assert by["document"].inserted == 5 and by["audit_log"].inserted == 7
-    assert by["backup_run"].in_source is False
+    assert by["document"].inserted == 4 and by["audit_log"].inserted == 7
+    assert by["ticket"].in_source is False and "backup_run" not in by
     assert by["document"].dropped_columns == ["old_vector_model"]
     assert by["document"].defaulted_columns == ["chunk_count", "kb_dataset_id", "kb_doc_id", "kb_enabled"]
     assert report.files_total == 4 and report.files_copied == 4
@@ -196,7 +196,7 @@ def test_documents_are_marked_to_be_resent(dbs):
     assert docs[IDS["d_failed"]]["parse_status"] == "Waiting" and docs[IDS["d_failed"]]["parse_error"] is None
     assert docs[IDS["d_pending"]]["parse_status"] == "NotParsed"          # 没审过的不送
     assert docs[IDS["d_stored"]]["parse_status"] == "StoredOnly"          # 只存档的不动
-    assert docs[IDS["d_virtual"]]["parse_status"] == "Parsed"             # 业务模块自己维护的不动
+    assert IDS["d_virtual"] not in docs                                  # 没有原件的空壳条目不搬
     assert report.documents_to_resend == 2
     assert rows(new, "knowledge_base")[0]["kb_dataset_id"] is None
 
@@ -322,3 +322,246 @@ def test_second_run_does_not_bring_back_removed_shares(dbs):
     assert rows(new, "doc_share") == []
     m.migrate(old, new, apply=True, merge=True, only=["doc_share"])      # 单独点名搬这张表的，照搬
     assert len(rows(new, "doc_share")) == 1
+
+
+# ── 其余的业务数据 ─────────────────────────────────────────
+
+def add_rest(url: str, now: datetime = NOW) -> dict[str, uuid.UUID]:
+    """往老库里再放：对话、项目、价格、案例、技能……各一两行，挑的都是要换算的。用老库自己的表结构，SQLite、PostgreSQL 都能用。"""
+    import json as js
+    from datetime import timedelta
+
+    from sqlalchemy import MetaData
+
+    i = {k: uuid.uuid4() for k in ("chat", "chat2", "m1", "m2", "m3", "att", "made", "case", "case_got", "skill", "ver", "pt", "pv",
+                                   "issue", "imp", "imp_old", "eq", "run", "lit", "pub_kb", "pub", "boss", "pr", "tpl", "gen", "mark")}
+    eng = create_engine(url)
+    meta = MetaData()
+    want = ["app_user", "role", "sys_config", "knowledge_base", "document", "publish_record", "chat_project", "qa_session", "qa_message",
+            "answer_issue", "chat_attachment", "made_file", "project", "price_table", "price_version", "price_item", "fault_case",
+            "assistant_skill", "assistant_skill_version", "skill_use", "improvement", "eval_question", "eval_run", "eval_result",
+            "paper_mark", "lit_task", "vocab_term", "chunk", "audit_log", "template", "generation_session", "gen_chat_message"]
+    with eng.connect() as c:
+        from sqlalchemy import inspect
+        have = set(inspect(c).get_table_names())
+        import warnings
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            meta.reflect(bind=c, only=[t for t in want if t in have], resolve_fks=False)
+    sqlite = url.startswith("sqlite")
+
+    with eng.begin() as c:
+        def put(table: str, **row):
+            t = meta.tables[table]
+            for col in t.columns:
+                if col.name in row or col.nullable or col.server_default is not None or col.identity is not None or (
+                        col.name == "id" and "INT" in str(col.type)):
+                    continue
+                kind = str(col.type).upper()
+                row[col.name] = (now if "TIME" in kind else now.date() if kind == "DATE" else uuid.uuid4() if "UUID" in kind or "CHAR(32)" in kind else [] if "JSON" in kind
+                                 else False if "BOOL" in kind else 0 if any(k in kind for k in ("INT", "NUM", "FLOAT", "DOUBLE")) else "")
+            if sqlite:                                 # SQLite 反射出来的列认不出编号
+                row = {k: v.hex if isinstance(v, uuid.UUID) else v for k, v in row.items()}
+            c.execute(t.insert(), [row])
+
+        put("app_user", id=i["boss"], username="boss", display_name="主管", password_hash=HASH, kind="Employee",
+            role_id=IDS["sales_role"], company_id=IDS["company"], is_active=True, created_at=now)
+        for k, v in (("sync.hq_url", "http://server-hq:8080"), ("sync.token", "very-secret-token-value"),
+                     ("model.chat.name", "老模型"), ("backup.remote_dir", "/mnt/nas"), ("retrieval.score_threshold", "0.4"),
+                     ("retrieval.rerank_top_n", "8")):
+            put("sys_config", key=k, value=v, updated_at=now)
+        put("knowledge_base", id=i["pub_kb"], name="对外公开库", tier="Public", company_id=IDS["company"], is_active=True, created_at=now)
+        put("document", id=i["pub"], kb_id=i["pub_kb"], file_name="样本.pdf", title="公开样本", file_key="2026/05/样本.pdf", file_size=3,
+            classification="Public", parse_status="Parsed", review="Approved", uploaded_by_id=IDS["zhang"], visibility="Company",
+            version=1, parse_version=1)
+        put("publish_record", id=i["pr"], source_doc_id=IDS["d_parsed"], public_doc_id=i["pub"], operator_id=IDS["zhang"],
+            snapshot_key="x", published_at=now, confirmed_at=now)
+        if "is_active" in meta.tables["chunk"].c:
+            put("chunk", doc_id=i["pub"], kb_id=i["pub_kb"], text="删掉的底价", search_text="", parse_version=1, is_active=False)
+        # 对话：主管问过下属没分享的文件
+        put("qa_session", id=i["chat"], user_id=i["boss"], company_id=IDS["company"], title="老对话", created_at=now, updated_at=now)
+        private = {"kind": "doc", "docId": str(IDS["d_pending"]), "title": "d_pending", "text": "机密正文", "n": 1}
+        put("qa_message", id=i["m1"], session_id=i["chat"], question="多少钱", answer="五万 [1]", intent="assistant", at=now,
+            payload={"kind": "assistant", "evidence": {"used": [private], "other": []}, "checkpoint": {"messages": ["机密正文"]},
+                     "pending": {"run": 1}, "ask": {"question": "哪台"}, "searches": [{"query": "价", "hints": ["d_pending"]}],
+                     "artifacts": [{"kind": "calc"}, {"kind": "table"}]})
+        put("qa_message", id=i["m2"], session_id=i["chat"], question="手册在哪", answer="在这", intent="knowledge", at=now + timedelta(minutes=1),
+            no_result_hints="d_pending", sources=[{"docId": str(IDS["d_parsed"]), "docTitle": "d_parsed", "excerpt": "正文",
+                                                   "images": [{"id": 1}]}])
+        put("answer_issue", id=i["issue"], message_id=i["m1"], source="feedback", created_at=now)
+        put("chat_attachment", id=i["att"], uploader_id=i["boss"], company_id=IDS["company"], qa_session_id=i["chat"], file_name="a.pdf",
+            file_key="2026/05/a.pdf", status="Queued", created_at=now)
+        put("made_file", id=i["made"], company_id=IDS["company"], user_id=i["boss"], session_id=i["chat"], file_name="方案.pptx",
+            kind="pptx", size=9, file_key="made/x.pptx", ok=True, info={"spec": {"pages": [1]}}, created_at=now,
+            expires_at=datetime(2099, 1, 1, tzinfo=timezone.utc))
+        put("project", project_no="HT-001", customer_name="某客户")
+        put("price_table", id=i["pt"], company_id=IDS["company"], name="阀门")
+        put("price_version", id=i["pv"], table_id=i["pt"])
+        put("price_item", id=41, version_id=i["pv"], name="球阀")
+        for k, who, status in (("case", IDS["zhang"], "Shared"), ("case_got", uuid.UUID(int=0), "Pending")):
+            put("fault_case", id=i[k], case_no=k, company_id=IDS["company"], created_by_id=who, sync_status=status, created_at=now, updated_at=now)
+        put("assistant_skill", id=i["skill"], company_id=IDS["company"], code="my-skill", name="自己写的", body="先 search_documents 再说\n加的一行",
+            description="用 fetch_url", status="Enabled", version=1, updated_by_id=IDS["admin"], roles=[], ref_doc_ids=[])
+        put("assistant_skill_version", id=71, skill_id=i["skill"], version=1, name="自己写的", body="先 search_documents 再说")
+        put("skill_use", id=81, skill_id=i["skill"], company_id=IDS["company"], message_id=i["m1"], user_id=i["boss"], version=1, at=now)
+        ids = [str(i["issue"])] if sqlite else [i["issue"]]       # PostgreSQL 上老库这一列是编号数组
+        put("improvement", id=i["imp"], company_id=IDS["company"], code="E1", type="skill", title="t", change={"add": "用 search_documents"},
+            issue_ids=ids, status="Ready", test={"better": 1, "rows": []}, created_at=now)
+        put("eval_question", id=i["eq"], company_id=IDS["company"], code="Q1", question="?")
+        put("eval_run", id=i["run"], company_id=IDS["company"], status="Done")
+        put("eval_result", id=91, run_id=i["run"], question_id=i["eq"], missing_points=[], found_docs=["d_pending"], answer="照着没分享的写的")
+        card = js.dumps({"WorkId": "W1", "Title": "论文", "ZhTitle": "中文"}, ensure_ascii=False)
+        put("paper_mark", id=i["mark"], user_id=i["boss"], company_id=IDS["company"], work_id="W1", kind="fav", title="论文",
+            card=card)
+        put("lit_task", id=i["lit"], company_id=IDS["company"], user_id=i["boss"], session_id=i["chat"], title="查文献", status="Queued",
+            spec={}, created_at=now)
+        put("vocab_term", id=uuid.uuid4(), vocab_key="customer_name", value="某客户", is_active=True)
+        if "gen_chat_message" in meta.tables:
+            put("template", id=i["tpl"], name="合同")
+            put("generation_session", id=i["gen"], template_id=i["tpl"], created_by_id=i["boss"], company_id=IDS["company"], qa_session_id=i["chat"])
+            for role, text_ in (("user", "做份合同"), ("user", "给某客户"), ("assistant", "做好了")):
+                put("gen_chat_message", session_id=i["gen"], role=role, content=text_, at=now)
+        c.execute(meta.tables["document"].update().where(meta.tables["document"].c.id == (
+            IDS["d_pending"].hex if sqlite else IDS["d_pending"])).values(visibility="Owner"))
+    eng.dispose()
+    return i
+
+
+def check_rest(new: str, i: dict[str, uuid.UUID], report) -> None:
+    import json as js
+
+    by = {t.name: t for t in report.tables}
+    settings = {r["key"] for r in rows(new, "sys_config")}
+    assert "retrieval.rerank_top_n" in settings and not settings & {"sync.hq_url", "sync.token", "model.chat.name", "backup.remote_dir",
+                                                                    "retrieval.score_threshold"}
+    said = report.text()
+    assert "very-secret" not in said and "老模型" in said and "/mnt/nas" in said and "hq" in said
+    msgs = {r["id"]: r for r in rows(new, "qa_message")}
+    one, two = msgs[i["m1"]], msgs[i["m2"]]
+    assert "机密正文" not in js.dumps(one["payload"], ensure_ascii=False) and one["answer"] == "五万 [1]"
+    assert one["payload"]["evidence"]["used"][0]["title"] == m.PRIVATE_NAME and one["payload"]["answered"]
+    assert one["payload"]["searches"] == [{"query": "价"}]
+    assert one["payload"]["artifacts"] == [{"kind": "calc", "fromFiles": True}, {"kind": "table"}]
+    assert two["sources"][0]["images"] == [] and two["sources"][0]["excerpt"] == "正文"
+    assert two["payload"]["evidence"]["used"][0]["docId"] == str(IDS["d_parsed"]) and js.loads(two["no_result_hints"]) == ["手册在哪"]
+    assert "1 条老回答用到了别人没分享的文件" in said
+    att = rows(new, "chat_attachment")[0]
+    assert att["status"] == "Failed" and "重新上传" in att["error"]
+    tool = rows(new, "tool_made_file")
+    assert [(t["file_id"], t["session_id"], t["info"]) for t in tool] == [(str(i["made"]), str(i["chat"]), {"spec": {"pages": [1]}})]
+    cases = {r["id"]: (r["kb_dirty"], r["shared_kb_dirty"]) for r in rows(new, "fault_case")}
+    assert cases == {i["case"]: (True, True), i["case_got"]: (False, False)}
+    skill = rows(new, "assistant_skill")[0]
+    assert skill["body"].startswith("先 steward__search_knowledge") and "steward__open_webpage" in skill["description"]
+    assert "steward__search_knowledge" in rows(new, "assistant_skill_version")[0]["body"]
+    imp = rows(new, "improvement")[0]
+    assert imp["issue_ids"] == [str(i["issue"])] and imp["status"] == "Failed" and imp["test"] is None
+    assert imp["change"] == {"add": "用 steward__search_knowledge"}
+    assert rows(new, "eval_result")[0]["doc_ids"] == [str(IDS["d_pending"])]
+    assert rows(new, "paper_mark")[0]["card"] == {"workId": "W1", "title": "论文", "zhTitle": "中文"}
+    assert rows(new, "lit_task")[0]["status"] == "Failed"
+    assert rows(new, "project")[0]["project_no"] == "HT-001" and rows(new, "price_item")[0]["id"] == 41
+    assert by["vocab_term"].inserted == 1 and by["skill_use"].inserted == 1
+
+
+def test_everything_else_comes_over_and_is_converted(dbs):
+    old, new, files, new_files = dbs
+    i = add_rest(old)
+    report = m.migrate(old, new, apply=True)
+    check_rest(new, i, report)
+    again = m.migrate(old, new, apply=True, merge=True)
+    assert all(t.inserted == 0 for t in again.tables if t.in_source)
+    assert len(rows(new, "tool_made_file")) == 1 and len(rows(new, "price_item")) == 1
+
+
+def test_second_database_with_the_same_numbers_loses_nothing(dbs, tmp_path):
+    """公司、总部两个老库：各自往后排的编号会撞，不能当成同一条丢掉。同一条案例总部审过了，以总部的为准。"""
+    old, new, *_ = dbs
+    m.migrate(old, new, apply=True)
+    other = f"sqlite+pysqlite:///{tmp_path / 'hq.db'}"
+    build_old(other)
+    i = add_rest(other)
+    eng = create_engine(other)
+    with eng.begin() as c:
+        c.execute(text("UPDATE audit_log SET username = 'hq', detail = '{}'"))
+    eng.dispose()
+    case = {"id": i["case"], "case_no": "case", "company_id": IDS["company"], "device_model": "", "phenomenon": "", "cause_analysis": "",
+            "steps": "", "result": "", "sync_status": "Pending", "created_by_id": IDS["zhang"], "created_at": NOW, "updated_at": NOW}
+    eng = create_engine(new)
+    with eng.begin() as c:
+        c.execute(m._target_tables()["fault_case"].insert(), [{**case, "phenomenon": "没改过的原稿"}])
+    eng.dispose()
+    m.migrate(other, new, apply=True, merge=True)
+    assert count(new, "audit_log") == 14 and len({r["id"] for r in rows(new, "audit_log")}) == 14
+    got = {r["id"]: r for r in rows(new, "fault_case")}[i["case"]]
+    assert (got["sync_status"], got["phenomenon"], got["shared_kb_dirty"]) == ("Shared", "", True)      # 文字以总部审定的为准
+    m.migrate(other, new, apply=True, merge=True)
+    assert count(new, "audit_log") == 14
+
+
+def test_files_already_there_are_not_overwritten(dbs):
+    old, new, files, new_files = dbs
+    (new_files / "2026" / "05").mkdir(parents=True)
+    (new_files / "2026" / "05" / "a_手册.pdf").write_bytes(b"new")
+    (files / "made").mkdir()
+    (files / "made" / "x-mesh4.json").write_bytes(b"{}")
+    report = m.migrate(old, new, apply=True, files_from=files, files_to=new_files)
+    assert (new_files / "2026" / "05" / "a_手册.pdf").read_bytes() == b"new" and report.kept_files == ["2026/05/a_手册.pdf"]
+    assert not (new_files / "made").exists() and not list(new_files.rglob("*.part"))
+    assert report.free_bytes and "没有覆盖" in report.text()
+
+
+def test_headquarters_ids_and_withdrawals_follow(dbs, tmp_path):
+    """总部那个库里编号不一样的公司、技能、资料库：几列合起来当主键的、写在 JSON 里的也要换；总部撤下的共享文件跟着撤下。"""
+    old, new, *_ = dbs
+    other = f"sqlite+pysqlite:///{tmp_path / 'hq.db'}"
+    build_old(other)
+    t = m._target_tables()
+    kb2, hq_kb2, skill, hq_skill, imp = (uuid.uuid4() for _ in range(5))
+    for url, kid, sid in ((old, kb2, skill), (other, hq_kb2, hq_skill)):
+        eng = create_engine(url)
+        with eng.begin() as c:
+            c.execute(text("UPDATE knowledge_base SET tier = 'Shared'"))
+            c.execute(text("INSERT INTO knowledge_base (id, name, tier, company_id, is_active, default_chunk_strategy, created_at) "
+                           "VALUES (:i, '二号库', 'Private', :c, 1, 'General', :n)"), {"i": kid.hex, "c": IDS["company"].hex, "n": NOW})
+            c.execute(t["assistant_skill"].insert(), [{"id": sid, "company_id": IDS["company"], "code": "s", "name": "s", "category": "",
+                                                       "description": "", "body": "", "source": "", "status": "Enabled", "version": 1,
+                                                       "in_menu": True, "roles": [], "ref_doc_ids": [], "created_at": NOW, "updated_at": NOW}])
+        eng.dispose()
+    eng = create_engine(other)
+    with eng.begin() as c:
+        c.execute(text("UPDATE document SET is_withdrawn = 1 WHERE id = :i"), {"i": IDS["d_parsed"].hex})
+        only_hq = uuid.uuid4()
+        c.execute(text("UPDATE document SET id = :n WHERE id = :i"), {"n": only_hq.hex, "i": IDS["d_stored"].hex})
+        c.execute(t["document_kb"].insert(), [{"document_id": only_hq, "kb_id": hq_kb2}])
+        c.execute(t["improvement"].insert(), [{"id": imp, "company_id": IDS["company"], "code": "E9", "type": "skill", "title": "",
+                                               "change": {"skillId": str(hq_skill), "add": "x"}, "before": {"skillId": str(hq_skill)},
+                                               "issue_ids": [], "status": "Adopted", "auto": False, "created_at": NOW}])
+    eng.dispose()
+    m.migrate(old, new, apply=True)
+    report = m.migrate(other, new, apply=True, merge=True)
+    assert {r["document_id"]: r["kb_id"] for r in rows(new, "document_kb")}[only_hq] == kb2
+    one = rows(new, "improvement")[0]
+    assert one["change"]["skillId"] == str(skill) == one["before"]["skillId"]
+    assert {d["id"]: d["is_withdrawn"] for d in rows(new, "document")}[IDS["d_parsed"]] and "总部撤下" in report.text()
+
+
+def test_half_finished_answer_still_says_which_files_it_used():
+    doc, owner, asker = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    row = {"payload": {"kind": "assistant", "interrupted": True, "checkpoint": {"messages": ["机密"], "run": {"evidence": [
+        {"n": 1, "kind": "doc", "docId": str(doc), "title": "底价表", "text": "机密"}]}}}, "sources": None}
+    assert m.old_rows.message(row, asker, {doc: owner}, False) is True
+    card = row["payload"]["evidence"]["used"][0]
+    assert card["docId"] == str(doc) and card["title"] == m.PRIVATE_NAME and "机密" not in str(row) and "底价表" not in str(row)
+
+
+def test_errors_do_not_print_the_data(dbs, capsys):
+    old, new, *_ = dbs
+    eng = create_engine(old)
+    with eng.begin() as c:
+        c.execute(text("DROP INDEX ix_app_user_username"))
+        c.execute(text("UPDATE app_user SET username = 'admin'"))
+    eng.dispose()
+    assert m.main(["--source", old, "--target", new, "--apply"]) == 1
+    err = capsys.readouterr().err
+    assert "搬不了" in err and "pbkdf2" not in err and "张三" not in err

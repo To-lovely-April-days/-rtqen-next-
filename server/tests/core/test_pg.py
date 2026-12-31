@@ -193,9 +193,18 @@ def test_old_data_moves_between_two_postgres_databases(kb):
 
     old, new = dbs.new_pg_database(empty=True), dbs.new_pg_database(empty=True)
     build_old_on_pg(old, old_tests)
+    rest = old_tests.add_rest(old)
     dry = m.migrate(old, new)
     assert dry.applied is False and old_tests.count(new, "app_user") == 0
-    m.migrate(old, new, apply=True)
+    report = m.migrate(old, new, apply=True)
+    old_tests.check_rest(new, rest, report)
+    # 公开出去的那份当时删过段落：搬过来先下架，要重新发布
+    docs = {d["id"]: d for d in old_tests.rows(new, "document")}
+    assert docs[rest["pub"]]["is_withdrawn"] and old_tests.rows(new, "publish_record")[0]["confirmed_at"] is None
+    assert "公开样本" in report.text() and "底价" not in report.text()
+    assert "gen_chat_message" in report.not_moved and not [n for n in report.not_moved if n.startswith("audit_log")]
+    turn = next(r for r in old_tests.rows(new, "qa_message") if r["intent"] == "generate")
+    assert (turn["question"], turn["answer"], turn["session_id"]) == ("做份合同\n给某客户", "做好了", rest["chat"])
     ids = old_tests.IDS
     users = {u["username"]: u for u in old_tests.rows(new, "app_user")}
     assert users["zhang"]["id"] == ids["zhang"] and users["zhang"]["last_login_at"] == old_tests.NOW
@@ -210,6 +219,9 @@ def test_old_data_moves_between_two_postgres_databases(kb):
         create_app()
         write_audit("t.after", username="x")
         eng = create_engine(new)
+        with eng.begin() as c:
+            for t, top in (("price_item", 41), ("skill_use", 81), ("eval_result", 91), ("assistant_skill_version", 71)):
+                assert c.execute(text(f"SELECT nextval(pg_get_serial_sequence('{t}', 'id'))")).scalar() > top
         with eng.connect() as c:
             assert c.execute(text("SELECT id FROM audit_log WHERE action = 't.after'")).scalar() == 107
         eng.dispose()
