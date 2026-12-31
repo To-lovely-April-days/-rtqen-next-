@@ -1079,7 +1079,7 @@ function UserMessage() {
   );
 }
 
-const HIDDEN_STEPS = new Set(['plan', 'use_skill']);
+const HIDDEN_STEPS = new Set(['plan', 'use_skill', 'load_skill', 'load']);
 const OFF_KEY = 'htlab.plugins.off';
 
 /** 助手一条：正文按标记语法排版，后面挂这一轮长出来的结果件。 */

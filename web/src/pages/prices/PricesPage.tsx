@@ -172,7 +172,8 @@ function ItemPanel({ h, staleMonths, onClose }: { h: PriceHit; staleMonths: numb
   });
   const rows = [...(hist.data ?? [])].sort((a, b) => b.versionDate.localeCompare(a.versionDate));
   const prev = rows[1];
-  const unit = h.priceUnit ?? h.unit ?? '';
+  // 计价单位存的是「元/米」这样的，数量单位是「米」：前面的「元/」去掉，下面统一加
+  const unit = (h.priceUnit ?? h.unit ?? '').replace(/^元\s*\/\s*/, '');
   return (
     <>
       <div className="cs-side-h"><span>价格详情</span><button type="button" className="dv-x" aria-label="关掉" onClick={onClose}><Icon name="x" size={14} /></button></div>

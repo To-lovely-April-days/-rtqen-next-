@@ -7,7 +7,10 @@
 | 文件 | 管什么 |
 |---|---|
 | `acp.py` | 和 `goose serve` 说话：WebSocket 上的 JSON-RPC。`AcpClient`：握手、新建会话（点名只开哪些工具）、重开会话、提问、喊停、回答「让不让用这个工具」。收到的每一条认成有类型的事件 |
-| `runner.py` | 每人一份 goose。`GooseRunner` 是接口，`LocalProcessRunner` 是本机进程的实现；`DockerRunner` 是留着的空壳（方法都还没做） |
+| `runner.py` | 每人一份 goose。`GooseRunner` 是接口，`LocalProcessRunner` 是本机进程的实现；`get_runner()` 按 `GOOSE_RUNNER` 挑 |
+| `docker_runner.py` | 每人一个容器的那种实现（`GOOSE_RUNNER=docker`，设置是 `GOOSE_DOCKER_*`），连同模型转发和挡住 goose 容器乱访问后端的 `GooseNetGate`。**只对着假的 Docker 测过** |
+| `middleware.py` | 建应用时把 `GooseNetGate` 加上（只在 `docker` 时） |
+| `workdir.py` | 往对话的工作文件夹里放东西（本机直接写，容器里走 Docker） |
 | `translate.py` | goose 的事件 → 聊天页认的 SSE 事件；重发的历史 → 和当时存的一样形状的 payload |
 | `settings.py` | 这块的环境变量（表在文件开头） |
 | `../modules/chat/turns.py` | 正在答的每一轮（后台任务，不跟着网页连接走） |
@@ -30,6 +33,9 @@
 - **工具要批准**（`GOOSE_MODE=approve` 时）：goose 发 `session/request_permission` → 发 `ask`（确认卡）和 `done`，这一段结束，goose 那边挂着等。
   聊天页点了选项，会把选项上的字当下一句话发到 `completions`：对上了就回给 goose，新开一段接着收（存成新的一条 `qa_message`，问题是那个选项）；
   对不上就当不同意、那一问作罢，再把这句话当新的一问。`CHAT_ASK_MINUTES` 没人答也作罢。也有明确的 `POST /api/chat/answer`。
+- **工具自己要问用户**（`ask_user`、内置浏览器点提交之前）：工具结果里带 `rtqen.ask` → 发 `ask` 和 `done`，这一段存成等回答的一轮，
+  同时 `session/cancel` 让模型别再往下写。goose 那边没有东西挂着；用户点的选项（或者自己写的话）就是同一个 goose 会话里的下一问，
+  模型看得到刚才的工具调用和结果。存着的那张卡记上「已回答」。
 - **出错**：流已经开始了，错只能当 `error {code, message}` 事件发。`INTERNAL_ERROR` 聊天页会自己重试两次；
   `GOOSE_UNAVAILABLE`（没装、没配模型）、`MODEL_UNAVAILABLE`（连不上模型）直接照实显示。
 
@@ -40,11 +46,12 @@
 
 ## 给做工具的人
 
-工具结果的 `structuredContent` 放 `{"rtqen": {...}}`，认的键见 `translate.py` 开头：`cards`、`sources`、`result`、`label`、`detail`、`computed`、`step.status`、`events`。
+工具结果的 `structuredContent` 放 `{"rtqen": {...}}`，认的键见 `translate.py` 开头：`cards`、`sources`、`result`、`label`、`detail`、`computed`、`step.status`、`events`、`ask`。
 
 - 身份令牌里的会话编号是 **我们的对话编号**（`qa_session.id`），不是 goose 的。`service.session_for_tool(db, me)` 取这条对话。
 - `turns.turn_context(对话编号)`：正在答的这一问带的设置（只查哪些库、关了哪些插件、附件……）。
 - `translate.register_tool_labels({...})`：工具在「查了几步」里显示的名字。
+- `chat.service.register_turn_end_listener(fn)`：`fn(对话编号)`，一轮不管怎么结束的都叫一声。
 - `chat.service.register_answer_listener(fn)`：`fn(db, me, message, info)`，一轮正常答完、存回答的同一个事务里叫一声。
   `info.no_evidence`（查了资料却一条没引用）、`info.unverified`（有数字在原文里核对不上）、`info.searches`、`info.verify`。
   回答质量那块用它建老系统的 NoEvidence / Unverified 问题单。查了却没引用时，搜过的词同时记进 `qa_message.no_result_hints`。
@@ -75,7 +82,12 @@ goose 怎么拿到技能和「每条对话都要守的规矩」，是读它的�
   goose 自己那段开场白（「You are … goose」）还在前面，去不掉；规矩里写了被问到是谁时怎么答。
 - 「每个工具都问」的模式（`GOOSE_MODE=approve`）下，加载技能不去问用户，直接放行（它只是让模型看一份指南）。
 - 系统自带的技能在仓库根 `skills/<代号>/SKILL.md`（43 个，`skills/tools/convert.py` 从老系统转来的），启动时进库
-  （`assistant_skill`）；后台「技能」页改的以库里为准。镜像里要带上这个文件夹，位置不在仓库根时配 `SKILLS_DIR`。
+  （`assistant_skill`）；后台「技能」页改的以库里为准。镜像里装在 `/app/skills`；位置不在仓库根时配 `SKILLS_DIR`。
+
+## 后台自己问模型（`app/modules/lit_tasks/oneshot.py`）
+
+首页问候、学术速览、文献任务这些用这个人自己的 goose 开一个不带工具的临时会话，`session/new` 的 `_meta` 里带 `hidden: true`。
+1.64.0 实测：goose 把它记成 `hidden` 类型，不进 `session/list`；给的不是布尔值会报「hidden must be a boolean」；照样能问答，也照样会多问一次模型起标题。
 
 ## 思考档位
 

@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import logging
-import os
 import shutil
 from datetime import timedelta
 from pathlib import Path
@@ -195,18 +194,16 @@ def _table_has_rows(db: Session, names: tuple[str, ...]) -> bool:
 def tools_stats(db: Session) -> dict[str, Any]:
     """近 7 天每个工具调用了几次、失败几次。
 
-    数的是操作记录：老系统记成 ``qa.tool``（工具名在 detail.tool 里），现在各工具记成 ``tool.<工具名>``。
-    没有记操作记录的工具这里数不到。"""
+    数的是操作记录里的 ``qa.tool``（工具名在 detail.tool 里）：每次调用工具都由工具入口（app/tools/server.py）记一条。
+    ``tool.web_search`` 这类是某个工具另外记的明细（发出去的词、打开的网页），不在这里数，不然一次算两次。"""
     since = utcnow() - timedelta(days=7)
-    rows = db.execute(select(AuditLog.action, AuditLog.detail, AuditLog.result).where(
-        AuditLog.at >= since, (AuditLog.action == "qa.tool") | AuditLog.action.like("tool.%"))).all()
+    rows = db.execute(select(AuditLog.detail, AuditLog.result).where(
+        AuditLog.at >= since, AuditLog.action == "qa.tool")).all()
     by: dict[str, list[int]] = {}
     total = 0
-    for action, detail, result in rows:
-        if action == "tool.denied":
-            continue
+    for detail, result in rows:
         d = detail if isinstance(detail, dict) else {}
-        tool = str(d.get("tool") or "?") if action == "qa.tool" else action[len("tool."):]
+        tool = str(d.get("tool") or "?")
         ms = d.get("ms") if isinstance(d.get("ms"), (int, float)) else 0
         cur = by.setdefault(tool, [0, 0, 0])
         cur[0] += 1

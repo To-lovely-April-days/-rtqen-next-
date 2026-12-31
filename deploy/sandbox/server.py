@@ -2,10 +2,17 @@
 
 做文件：请求里的 inputs（对话附件的只读副本）放进 in/；代码把文件写到 out/，跑完收走（最多 3 个，单个 20MB 以内）。
 
-隔离靠三层：
-1. 容器：不接外网（compose 里是 internal 网络）、根文件系统只读、去掉全部 capability、限内存/CPU/进程数；
-2. 进程：每次一个新的子进程，限 CPU 时间、内存、单文件大小，跑完整个临时目录删掉；
-3. 服务：只有 /run 和 /health 两个口，只在容器网络里可见。
+隔离靠四层：
+1. 容器：不接外网（compose 里是 internal 网络）、根文件系统只读、只留换用户要的那几项 capability、限内存/CPU/进程数；
+2. 用户：大家的代码都在这一个容器里跑，所以**每次运行换一个没人用过的用户编号**（RUN_UIDS 里轮着来）。
+   工作文件夹只有这个编号进得去：别人的附件、做出来的文件、进程的内存和环境变量都看不到。
+   为了能换用户，这个服务自己用容器里的 root 跑（compose 里只给了 SETUID、SETGID、CHOWN、DAC_OVERRIDE、FOWNER、KILL 六项）；
+   用户的代码一换过去就什么特权都没有了，no-new-privileges 也不许它再拿回来；
+3. 进程：每次一个新的子进程，限 CPU 时间、内存、单文件大小、进程数。跑完把这个编号名下的进程**全部**杀掉
+   （自己脱离出去的也算），再收文件、删工作文件夹，还有它留在 /tmp、/dev/shm 里的东西；
+4. 服务：只有 /run 和 /health 两个口，只在容器网络里可见。
+
+不是 root（换不了用户）时不接活，直接说明原因：宁可用不了，也不让各人的代码混在一起跑。
 """
 import base64
 import json
@@ -13,9 +20,12 @@ import os
 import re
 import resource
 import shutil
+import signal
+import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -87,54 +97,214 @@ def safe_name(name):
     return name[:120] or "file"
 
 
+# ── 每次运行一个用户编号 ─────────────────────────────
+
+RUN_UIDS = range(20000, 60000)       # 容器里没有别人用的一段；轮完一圈（四万次）才会重复
+MAX_RUNNING = 4                      # 同时最多跑几个，别的排队
+QUEUE_SECONDS = 20                   # 排队最多等这么久（后端总共多等 30 秒）
+RUN_PROCS = 100                      # 每次运行最多几个进程 / 线程。乘上 MAX_RUNNING 要小于 compose 里的 pids_limit
+SCRATCH = ("/tmp", "/dev/shm", "/var/tmp")   # 谁都能写的地方：跑完把这次留下的东西扫掉
+
+_slots = threading.BoundedSemaphore(MAX_RUNNING)
+_uid_lock = threading.Lock()
+_uid_next = 0
+_uid_busy = set()
+
+
+class CannotIsolate(Exception):
+    """换不了用户，或者上一次的进程清不掉。"""
+
+
+def take_uid():
+    global _uid_next
+    with _uid_lock:
+        while True:
+            uid = RUN_UIDS[_uid_next % len(RUN_UIDS)]
+            _uid_next += 1
+            if uid not in _uid_busy:
+                _uid_busy.add(uid)
+                return uid
+
+
+def give_uid(uid):
+    with _uid_lock:
+        _uid_busy.discard(uid)
+
+
+def uid_pids(uid, proc="/proc"):
+    """这个编号名下还活着的进程（僵尸不算：它们已经不会动了，由容器的 init 收走）。"""
+    out = []
+    for name in os.listdir(proc):
+        if not name.isdigit():
+            continue
+        try:
+            with open(os.path.join(proc, name, "status"), encoding="utf-8", errors="replace") as f:
+                fields = dict(line.split(":", 1) for line in f if ":" in line)
+        except OSError:
+            continue                                   # 刚好没了
+        if str(uid) in fields.get("Uid", "").split() and not fields.get("State", "").strip().startswith("Z"):
+            out.append(int(name))
+    return out
+
+
+def kill_uid(uid, seconds=10):
+    """杀掉这个编号名下的全部进程，直到一个不剩。先全部停住再杀，不停生孩子的也跑不掉。"""
+    if uid not in RUN_UIDS:
+        raise CannotIsolate("只清运行用的编号")
+    deadline = time.time() + seconds
+    while True:
+        pids = uid_pids(uid)
+        if not pids:
+            return
+        if time.time() > deadline:
+            raise CannotIsolate("上一次运行的进程没清干净")
+        for sig in (signal.SIGSTOP, signal.SIGKILL):
+            for pid in pids:
+                try:
+                    os.kill(pid, sig)
+                except ProcessLookupError:
+                    pass
+        time.sleep(0.02)
+
+
+def sweep(uid):
+    """这个编号在工作文件夹外面留下的文件：删掉，免得占满，也免得给后来的人埋东西。"""
+    for base in SCRATCH:
+        try:
+            names = os.listdir(base)
+        except OSError:
+            continue
+        for name in names:
+            path = os.path.join(base, name)
+            try:
+                st = os.lstat(path)
+                if st.st_uid != uid:
+                    continue
+                if stat.S_ISDIR(st.st_mode):
+                    shutil.rmtree(path, ignore_errors=True)
+                else:
+                    os.unlink(path)
+            except OSError:
+                pass
+
+
 def limits(cpu_seconds):
     def apply():
         resource.setrlimit(resource.RLIMIT_CPU, (cpu_seconds, cpu_seconds + 1))
         resource.setrlimit(resource.RLIMIT_AS, (3072 * 1024 * 1024,) * 2)   # 虚拟内存：CadQuery 的几何内核光加载就要 1 GB 多
         resource.setrlimit(resource.RLIMIT_FSIZE, (20 * 1024 * 1024,) * 2)
         resource.setrlimit(resource.RLIMIT_NOFILE, (64, 64))
-        os.setsid()
+        resource.setrlimit(resource.RLIMIT_NPROC, (RUN_PROCS, RUN_PROCS))   # 按用户编号数的，各次运行互不影响
     return apply
 
 
+def read_own(path, uid, cap):
+    """读这次运行自己做出来的文件，最多 cap 字节。返回（大小, 内容）；不是它自己的普通文件返回 None。
+
+    这个服务是 root，用户的代码要是把 out/a.txt 做成指向别处的链接，照着读就把别人的东西交出去了：
+    所以不跟链接，打开以后再核一遍是普通文件、主人是这个编号。大小超过 cap 的只给大小。"""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return None
+    with os.fdopen(fd, "rb") as f:
+        st = os.fstat(f.fileno())
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != uid:
+            return None
+        return st.st_size, f.read() if st.st_size <= cap else b""
+
+
+def own_dir(path, uid):
+    """是不是这次运行自己的真文件夹（代码可能把 out/ 换成了指向别处的链接）。"""
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    return stat.S_ISDIR(st.st_mode) and st.st_uid == uid
+
+
+def execute(argv, work, env, timeout, uid):
+    """用 uid 这个用户跑一条命令。返回（退出码, 输出, 报错, 超时了没有）；返回时它名下的进程已经全部清掉。
+
+    输出写进文件，不用管道：脱离出去的进程会一直占着管道，等它就等不完了。"""
+    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+        p = subprocess.Popen(argv, cwd=work, env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=err,
+                             user=uid, group=uid, extra_groups=[], start_new_session=True, umask=0o077,
+                             preexec_fn=limits(timeout))
+        timed_out = False
+        try:
+            p.wait(timeout)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+        finally:
+            kill_uid(uid)
+            p.wait()
+        out.seek(0)
+        size = err.seek(0, os.SEEK_END)
+        err.seek(max(0, size - MAX_OUT))
+        return p.returncode, out.read(MAX_OUT * 4).decode("utf-8", "replace")[:MAX_OUT], err.read().decode("utf-8", "replace"), timed_out
+
+
 def run(code, timeout, inputs=()):
-    work = tempfile.mkdtemp(prefix="run-", dir="/tmp")
+    if os.geteuid() != 0:
+        raise CannotIsolate("沙箱没有按要求启动（要用容器里的 root 起，才能给每次运行换用户），请联系管理员")
+    if not _slots.acquire(timeout=QUEUE_SECONDS):
+        raise CannotIsolate("现在跑代码的人太多，请稍后再试")
+    uid = take_uid()
+    try:
+        return run_as(uid, code, timeout, inputs)
+    finally:
+        try:
+            kill_uid(uid)
+            sweep(uid)
+        except CannotIsolate:
+            # 清不掉就不能再接别人的活：整个容器重来（restart: unless-stopped 会再起一个干净的）
+            print("运行留下的进程清不掉，重启沙箱", file=sys.stderr, flush=True)
+            os._exit(1)
+        give_uid(uid)
+        _slots.release()
+
+
+def run_as(uid, code, timeout, inputs=()):
+    work = tempfile.mkdtemp(prefix="run-", dir="/tmp")          # 0700
     started = time.time()
     try:
-        os.makedirs(os.path.join(work, "in"))
-        os.makedirs(os.path.join(work, "out"))
+        for name in ("in", "out"):
+            os.mkdir(os.path.join(work, name), 0o700)
+            os.chown(os.path.join(work, name), uid, uid)
         for item in list(inputs)[:MAX_FILES]:
             dst = os.path.join(work, "in", safe_name(item.get("name")))
             with open(dst, "wb") as f:
                 f.write(base64.b64decode(item.get("data") or ""))
-            os.chmod(dst, 0o444)                      # 只读副本：改附件要另存到 out/
+            os.chmod(dst, 0o400)                      # 只读副本：改附件要另存到 out/
+            os.chown(dst, uid, uid)
         with open(os.path.join(work, "main.py"), "w", encoding="utf-8") as f:
             f.write(PRELUDE + "\n" + code + "\n" + EPILOGUE)
-        env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": work, "MPLCONFIGDIR": work, "PYTHONIOENCODING": "utf-8", "LANG": "C.UTF-8"}
-        try:
-            p = subprocess.run([sys.executable, "-I", "main.py"], cwd=work, env=env, capture_output=True,
-                               timeout=timeout, preexec_fn=limits(timeout))
-            out = p.stdout.decode("utf-8", "replace")[:MAX_OUT]
-            err = p.stderr.decode("utf-8", "replace")
-            error = None
-            if p.returncode != 0:
-                # 只留最后一段报错，前面的路径对人没用
-                error = own_lines("\n".join(err.strip().splitlines()[-12:]).replace(work, "")) or f"进程退出码 {p.returncode}"
-        except subprocess.TimeoutExpired:
+        os.chown(os.path.join(work, "main.py"), uid, uid)
+        os.chown(work, uid, uid)                      # 最后才交出去：上面几步没人能插手
+        env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": work, "MPLCONFIGDIR": work, "PYTHONIOENCODING": "utf-8", "LANG": "C.UTF-8",
+               # 计算库默认按服务器有几个核开几个线程，核多的机器上会顶到进程数上限
+               "OPENBLAS_NUM_THREADS": "2", "OMP_NUM_THREADS": "2", "MKL_NUM_THREADS": "2"}
+        returncode, out, err, timed_out = execute([sys.executable, "-I", "main.py"], work, env, timeout, uid)
+        error = None
+        if timed_out:
             out, error = "", f"运行超过 {timeout} 秒，被停掉了"
+        elif returncode != 0:
+            # 只留最后一段报错，前面的路径对人没用
+            error = own_lines("\n".join(err.strip().splitlines()[-12:]).replace(work, "")) or f"进程退出码 {returncode}"
         images = []
-        for name in sorted(os.listdir(work)):
+        for name in sorted(os.listdir(work)) if own_dir(work, uid) else []:
             if name.startswith("out_") and name.endswith(".png") and len(images) < 3:
-                data = open(os.path.join(work, name), "rb").read()
-                if len(data) <= MAX_IMG:
-                    images.append("data:image/png;base64," + base64.b64encode(data).decode())
+                got = read_own(os.path.join(work, name), uid, MAX_IMG)
+                if got and got[0] <= MAX_IMG:
+                    images.append("data:image/png;base64," + base64.b64encode(got[1]).decode())
         files, skipped, texts = [], [], 0
         outdir = os.path.join(work, "out")
-        for name in sorted(os.listdir(outdir)):
-            path = os.path.join(outdir, name)
-            if not os.path.isfile(path):
+        for name in sorted(os.listdir(outdir)) if own_dir(outdir, uid) else []:
+            got = read_own(os.path.join(outdir, name), uid, MAX_FILE)
+            if got is None:
                 continue
-            size = os.path.getsize(path)
+            size, data = got
             if name.lower().endswith(TEXT_EXT):
                 if size > MAX_TEXT:
                     skipped.append(f"{name}（超过 2MB）")
@@ -142,8 +312,7 @@ def run(code, timeout, inputs=()):
                     skipped.append(f"{name}（文本类的一次最多 {MAX_TEXTS} 个）")
                 else:
                     texts += 1
-                    with open(path, "rb") as f:
-                        files.append({"name": name, "size": size, "data": base64.b64encode(f.read()).decode()})
+                    files.append({"name": name, "size": size, "data": base64.b64encode(data).decode()})
             elif not name.lower().endswith(FILE_EXT):
                 skipped.append(f"{name}（只收 xlsx、docx、pptx、pdf、csv）")
             elif size > MAX_FILE:
@@ -151,8 +320,7 @@ def run(code, timeout, inputs=()):
             elif len(files) - texts >= MAX_FILES:
                 skipped.append(f"{name}（一次最多 {MAX_FILES} 个）")
             else:
-                with open(path, "rb") as f:
-                    files.append({"name": name, "size": size, "data": base64.b64encode(f.read()).decode()})
+                files.append({"name": name, "size": size, "data": base64.b64encode(data).decode()})
         return {"stdout": out, "error": error, "images": images, "files": files, "skipped": skipped,
                 "seconds": round(time.time() - started, 2)}
     finally:
@@ -189,7 +357,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path == "/health":
-            self._send(200, {"ok": True})
+            ok = os.geteuid() == 0
+            self._send(200 if ok else 503, {"ok": ok})
         else:
             self._send(404, {"error": "not found"})
 
@@ -210,7 +379,12 @@ class Handler(BaseHTTPRequestHandler):
         inputs = body.get("inputs") or []
         if not isinstance(inputs, list):
             return self._send(400, {"error": "inputs 要是列表"})
-        self._send(200, run(code, timeout, inputs))
+        try:
+            result = run(code, timeout, inputs)
+        except CannotIsolate as e:
+            # 按「跑出错了」回：后端会把这句话原样告诉助手和用户
+            result = {"stdout": "", "error": str(e), "images": [], "files": [], "skipped": [], "seconds": 0}
+        self._send(200, result)
 
     def log_message(self, *args):
         pass

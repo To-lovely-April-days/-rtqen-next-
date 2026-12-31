@@ -28,21 +28,11 @@ MAX_RESULTS = 6
 
 
 def _dataset(ctx: ToolContext, key: str) -> str | None:
-    """这个键的库在知识库那边的编号；还没建过就是 None（不为了查而去建）。
-
-    知识库（RAGFlow）的资料库没有「键」这个字段，键是写在名字末尾的 ``[键]``（``ensure_dataset`` 就是这么认的），
-    列出来的每一行只有 id 和 name；测试用的假知识库另外带一个 key。两种都认。
-    """
-    suffix = f"[{key}]"
+    """这个键的库在知识库那边的编号；还没建过就是 None（不为了查而去建）。"""
     try:
-        for d in ctx.kb.list_datasets():
-            if not isinstance(d, dict) or not d.get("id"):
-                continue
-            if d.get("key") == key or str(d.get("name") or "").endswith(suffix):
-                return str(d["id"])
-    except Exception:  # noqa: BLE001
+        return ctx.kb.find_dataset(key)
+    except Exception:  # noqa: BLE001 知识库连不上：当没有，照查我们自己库里的
         return None
-    return None
 
 
 def _local_dataset(ctx: ToolContext) -> str | None:

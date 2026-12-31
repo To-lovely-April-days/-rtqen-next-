@@ -1,6 +1,7 @@
 """后端入口：``create_app()``。
 
-启动：``uv run uvicorn app.main:create_app --factory --host 0.0.0.0 --port 8290``
+本机开发启动：``JWT_ALLOW_INSECURE_DEV_KEY=true uv run uvicorn app.main:create_app --factory --host 127.0.0.1 --port 8290``
+（那个开关放行公开的默认密钥和管理员默认口令，所以只绑本机。要让别的机器连，就别开它，配好 JWT_SIGNING_KEY 和 SEED_ADMIN_PASSWORD。）
 （本机开发一律用 8290：界面的开发转发、goose 找工具的默认地址都指着它。）
 
 各块怎么挂上来（地基不用改）：
@@ -170,6 +171,7 @@ def create_app() -> FastAPI:
 
     app = FastAPI(title="rtqen 管家后端", lifespan=lifespan)
     install_error_handlers(app)
+    app.add_middleware(core_db.ReleaseDbMiddleware)      # 最先加 = 套在最里面，贴着接口
 
     # 表和初始数据
     import_models()

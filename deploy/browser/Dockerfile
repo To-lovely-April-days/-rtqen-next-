@@ -12,7 +12,7 @@ RUN pip install --no-cache-dir -i ${PIP_INDEX} playwright==1.48.0 \
  && python -c "import playwright; print('playwright ok')"
 
 RUN useradd -m -u 10001 browser
-COPY server.py /srv/server.py
+COPY server.py egress.py /srv/
 USER browser
 WORKDIR /home/browser
 ENV CHROMIUM_PATH=/usr/bin/chromium PORT=8100

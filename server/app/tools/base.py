@@ -121,7 +121,7 @@ class ToolContext:
     conv: Conversation
     kb: KbGateway
     call_id: str                                 # 这次调用的编号（卡片的 draft 用它）
-    session_id: str = ""                         # goose 会话编号
+    session_id: str = ""                         # 我们自己的对话编号（qa_session.id），不是 goose 的
     _progress: Callable[[float, float | None, str | None], None] | None = None
 
     def progress(self, done: float, total: float | None = None, message: str | None = None) -> None:

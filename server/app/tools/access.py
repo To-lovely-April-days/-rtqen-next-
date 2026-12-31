@@ -36,14 +36,8 @@ def can_search(me: CurrentUser) -> bool:
 
 
 def known_dataset_ids(kb: KbGateway) -> list[str]:
-    """知识库里现在有哪些资料库。真知识库有 ``list_datasets()``；内存里的假知识库直接看它的 ``datasets``。"""
-    lister = getattr(kb, "list_datasets", None)
-    if callable(lister):
-        return [str(d["id"]) if isinstance(d, dict) else str(d) for d in lister()]
-    datasets = getattr(kb, "datasets", None)
-    if isinstance(datasets, dict):
-        return [str(k) for k in datasets]
-    return []
+    """知识库里现在有哪些资料库。"""
+    return [str(d["id"]) for d in kb.list_datasets()]
 
 
 def _default_allowed_scope(db: Session, user: CurrentUser, kb: KbGateway | None = None) -> Scope:
@@ -158,11 +152,11 @@ def check_chunks(chunks: list[Chunk], scope: Scope) -> tuple[list[Chunk], int]:
 
 
 def document_allowed(scope: Scope, kb_doc_id: str, dataset_id: str | None, sample: Any = None) -> bool:
-    """打开原文前核一遍：这份文件还在不在这个人能看的范围里。"""
+    """打开原文前核一遍：这份文件还在不在这个人能看的范围里。不知道在哪个资料库的不给看。"""
     dataset_ids, document_ids, post_filter = scope
     if not dataset_ids:
         return False
-    if dataset_id is not None and dataset_id not in set(dataset_ids):
+    if not dataset_id or dataset_id not in set(dataset_ids):
         return False
     if document_ids is not None and kb_doc_id not in set(document_ids):
         return False

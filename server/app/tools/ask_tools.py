@@ -100,10 +100,10 @@ def ask_user(ctx: ToolContext, args: dict) -> ToolOutcome:
     ctx.db.commit()
     write_audit("qa.assistant.ask", user=ctx.me, target_type="qa_session", target_id=str(ctx.session_id),
                 detail={"question": clip(q, 200), "options": len(ask["options"]), "questions": len(more) + 1})
-    text = ("问题已经交给用户，这一轮到此为止：不要再调用工具，也不要替用户选。"
-            "在回答里把下面的问题和选项原样写给用户（不要加别的内容），然后结束，等用户回答了再继续。\n\n" + ask_text(ask))
+    text = ("问题已经交给用户，这一轮到此为止：不要再调用工具，也不要替用户选。用户的回答就是下一句话，照它接着做。\n\n"
+            + ask_text(ask))
     summary = f"{len(more) + 1} 个问题，等你选" if more else f"{len(ask['options'])} 个选项，等你选"
-    return ToolOutcome(text, summary=summary, detail=q, ask=ask, events=[{"kind": "ask", "payload": ask}])
+    return ToolOutcome(text, summary=summary, detail=q, ask=ask)
 
 
 # ── 询价缺项单 ───────────────────────────────────────

@@ -54,8 +54,11 @@ const GROUPS: { title: string; note: string; tools: ToolDef[] }[] = [
     { key: 'search_literature', name: '专利 / 论文检索', ic: '献', tone: 'ext', tag: '免费', desc: '论文用 OpenAlex（不用注册）；专利用欧洲专利局 OPS（含中国专利，需填免费密钥）', settings: 'epo' },
   ] },
 ];
+/** 一行开关管着几个工具时，次数加在一起；后面这些是工具现在的名字（和开关的键不一样的）。 */
 const STAT_KEY: Record<string, string[]> = {
-  search_documents: ['search_documents', 'read_document'], query_projects: ['query_projects', 'list_catalog'],
+  search_documents: ['search_knowledge', 'search_documents', 'read_document'], query_projects: ['query_projects', 'list_catalog'],
+  search_prices: ['search_prices', 'cost_estimate'], memory: ['remember', 'forget'], view_image: ['view_image', 'ocr_image'],
+  fetch_url: ['open_webpage', 'fetch_url'], browser: ['browser_open', 'browser_read', 'browser_act', 'browser_look'],
 };
 
 export default function ToolsTab() {

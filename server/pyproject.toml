@@ -18,6 +18,7 @@ dependencies = [
     "python-docx>=1.1",
     "pypdf>=5",
     "pillow>=10",
+    "lxml>=5",            # 整份翻译 Office 文件时直接改里面的 XML（python-docx 本来就带着它）
     "python-pptx>=1.0",   # 读、写 PPT（老系统用 OpenXml 读 pptx；对话附件、做 PPT 要用）
     "docker>=7.1",        # Docker 的 Python 库：每人一个容器的那种 goose 管理要用
 ]
@@ -29,18 +30,23 @@ dev = [
     "anyio>=4",
     "ruff>=0.8",
     "pytest-xdist>=3.9.0",
+    # 自带 PostgreSQL 16 程序的包：pytest --pg 用它在本机临时起一个真的数据库（没有 Linux ARM 的包）
+    "pgserver>=0.1.4; platform_machine != 'aarch64'",
 ]
 
 [tool.uv]
 package = false
 
 [tool.pytest.ini_options]
-testpaths = ["tests"]
+testpaths = ["tests", "../deploy/tests"]      # 部署文件（设置样例、compose、搬老数据的脚本）的检查也一起跑
 pythonpath = ["."]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 markers = [
     "goose: 要本机装好的 goose 才能跑的真连通测试，没有时自动跳过",
+    "file_db: 用临时文件里的 SQLite（撞锁会等），不用内存库：后台线程和请求同时碰库的测试标它",
+    "sqlite_only: 只在 SQLite 上有意义的测试，用 --pg 跑时跳过",
+    "pg_only: 要真的 PostgreSQL 才有意义的测试（锁、并发、搬老数据），平时跳过，用 --pg 跑",
 ]
 
 # ruff：只查真的错（没定义的名字、没用到的引入这类），不管排版。不要拿它整理全仓库的格式。

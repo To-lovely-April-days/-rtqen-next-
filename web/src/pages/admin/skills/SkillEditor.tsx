@@ -6,8 +6,8 @@ import { get, post, put, del, download, ApiError } from '../../../lib/api';
 import type { DocRow, RoleRow } from '../../../lib/types';
 import { Icon } from '../../../components/Icons';
 import { Spinner, ErrorBox } from '../../../components/Common';
-import { SOURCE, STATUS, bodyLength, shortDate, unknownTools } from './types';
-import type { SkillDetail, SkillMeta } from './types';
+import { SOURCE, STATUS, bareTool, bodyLength, shortDate, unknownTools } from './types';
+import type { SkillDetail, SkillList, SkillMeta } from './types';
 import { TryBox } from './TryBox';
 
 const TEMPLATE = `# 技能名称
@@ -16,14 +16,14 @@ const TEMPLATE = `# 技能名称
 -
 
 ## 怎么判断
-1. 先用 search_documents、query_projects 查公司以往的资料和项目
+1. 先用 steward__search_knowledge、steward__query_projects 查公司以往的资料和项目
 2.
 
 ## 常见的坑（必须提醒）
 -
 
 ## 该查什么
-search_documents · query_projects
+steward__search_knowledge · steward__query_projects
 
 ## 回答怎么写
 结论、依据（带出处）、风险提醒、要确认的参数
@@ -46,6 +46,7 @@ export function SkillEditor({ id, meta, onSaved, onDeleted }: { id: string | nul
 function EditorBody({ detail, meta, refresh, onSaved, onDeleted }: {
   detail: SkillDetail | null; meta: SkillMeta; refresh: () => void; onSaved: (id: string) => void; onDeleted?: () => void;
 }) {
+  const qc = useQueryClient();
   const init: Form = detail
     ? { code: detail.code, name: detail.name, category: detail.category, description: detail.description, body: detail.body, roles: detail.roles, refDocs: detail.refDocs }
     : { code: '', name: '', category: meta.categories[0] ?? '其他', description: '', body: TEMPLATE, roles: [], refDocs: [] };
@@ -61,7 +62,7 @@ function EditorBody({ detail, meta, refresh, onSaved, onDeleted }: {
   const dirty = JSON.stringify(f) !== JSON.stringify(init);
   const len = bodyLength(f.body);
   const unknown = useMemo(() => unknownTools(f.body, meta.tools.map((t) => t.code)), [f.body, meta.tools]);
-  const usedTools = meta.tools.filter((t) => f.body.includes(t.code) && t.code !== 'use_skill');
+  const usedTools = meta.tools.filter((t) => t.code !== 'load_skill' && f.body.includes(bareTool(t.code)));
   const todo = (f.body.match(/\[待(写|填)/g) ?? []).length;
 
   const save = async (submit: boolean) => {
@@ -81,7 +82,11 @@ function EditorBody({ detail, meta, refresh, onSaved, onDeleted }: {
   };
   const remove = async () => {
     if (!detail || !confirm(`删掉技能「${detail.name}」？历史版本一起删，不能恢复。`)) return;
-    await del(`/api/skills/${detail.id}`); refresh(); onDeleted?.();
+    await del(`/api/skills/${detail.id}`);
+    // 先从左边清单里拿掉再换下一个看：不然会再去取一次已经删了的这个
+    qc.setQueryData<SkillList>(['skills'], (d) => (d ? { ...d, items: d.items.filter((x) => x.id !== detail.id) } : d));
+    onDeleted?.();
+    void qc.invalidateQueries({ queryKey: ['skills'] });
   };
 
   return (
@@ -156,7 +161,7 @@ function EditorBody({ detail, meta, refresh, onSaved, onDeleted }: {
           <div className="sk-card">
             <span className="sk-cap">正文里用到的工具</span>
             <div className="q-chips">
-              {usedTools.length === 0 && <span className="hint">还没提到工具。写明「用 search_documents 查……」助手才知道去哪查。</span>}
+              {usedTools.length === 0 && <span className="hint">还没提到工具。写明「用 steward__search_knowledge 查……」助手才知道去哪查。</span>}
               {usedTools.map((t) => <span key={t.code} className="sk-tool" title={t.code}>{t.label}</span>)}
             </div>
             <details className="sk-tools-all"><summary>全部工具名</summary>

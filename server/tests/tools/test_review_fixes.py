@@ -318,10 +318,7 @@ def test_turn_end_puts_out_the_live_marks(panel):
 
     rules.activity.begin(sid.hex, "t1", 0, "读页面")
 
-    class Msg:
-        session_id = sid
-
-    tools_router._on_answered(None, None, Msg(), None)
+    tools_router._on_turn_end(sid)
     assert not rules.activity.live_on(sid.hex, "t1") and rules.activity.of(sid.hex)["t1"]["done"] is True
 
 
@@ -417,14 +414,9 @@ def test_ppt_template_list_matches_what_make_ppt_accepts(auth_client, set_config
     assert client.get(f"/api/ppt-templates/{rows[0]['id']}/preview/1").status_code == 404
 
 
-def test_ppt_template_admin_is_read_only_and_says_so(auth_client):
+def test_ppt_template_admin_is_the_real_library(auth_client):
+    """后台模板库由 app/modules/ppt_templates 接管了（细的规矩在 tests/ppt_templates 里测）：没导入之前清单是空的。"""
     assert auth_client(permissions=["qa.internal"]).get("/api/ppt-templates/admin").status_code == 403
-    admin = auth_client(permissions=["template.manage"])
-    data = admin.get("/api/ppt-templates/admin").json()
-    assert data["builtInMissing"] == 0 and data["licenses"][-1] == "公司自有" and data["allTypes"][0] == {"code": "cover", "label": "封面"}
-    assert data["items"][0]["name"] == "自由设计" and data["items"][0]["status"] == "ready"
-    for method, path in (("post", "/api/ppt-templates/admin/import"), ("post", "/api/ppt-templates/admin/upload"),
-                         ("patch", f"/api/ppt-templates/admin/{uuid.uuid4()}"), ("delete", f"/api/ppt-templates/admin/{uuid.uuid4()}"),
-                         ("post", f"/api/ppt-templates/admin/{uuid.uuid4()}/reanalyze")):
-        r = getattr(admin, method)(path)
-        assert r.status_code == 501 and r.json()["code"] == "NOT_IMPLEMENTED" and "没有接上" in r.json()["message"], path
+    data = auth_client(permissions=["template.manage"]).get("/api/ppt-templates/admin").json()
+    assert data["items"] == [] and data["builtInMissing"] == data["builtInTotal"]
+    assert data["licenses"][-1] == "公司自有" and data["allTypes"][0] == {"code": "cover", "label": "封面"}

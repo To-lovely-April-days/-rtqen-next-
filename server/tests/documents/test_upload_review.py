@@ -380,7 +380,5 @@ def test_delete_removes_row_original_and_kb_copy(admin_client, kbs, kb, files_ro
     assert gone.status_code == 422 and gone.json() == {"code": "DOC_NOT_FOUND", "message": "文档不存在"}
 
 
-def test_chunk_endpoints_are_not_ported(admin_client, kbs):
-    r = upload_admin(admin_client, kbs["Private"])
-    assert admin_client.get(f"/api/documents/{r['docId']}/chunks").status_code == 501
+def test_metadata_batch_is_not_ported(admin_client):
     assert admin_client.post("/api/documents/metadata/batch", json={}).status_code == 501

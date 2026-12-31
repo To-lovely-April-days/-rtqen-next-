@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 import uuid
 from contextlib import asynccontextmanager
 from typing import Any
@@ -70,7 +71,7 @@ INSTRUCTIONS = (
 
 MSG_TURNED_OFF = "用户这一问把这个工具关掉了（输入框「＋」菜单里的开关），这一问不能用。用别的办法答；确实要用它，请用户把开关打开再问。"
 MSG_WAITING = ("这一轮已经在等用户回答了（{question}），现在不能再调用工具，也不要替用户选。"
-               "把问题和选项写给用户，这一轮到此为止；用户回答以后再继续。")
+               "这一轮到此为止；用户回答以后再继续。")
 WAITING_KEY = "waiting_for_user"     # conv.turn.memo 里的键：这一轮交给用户的问题（新的一轮开始就没了）
 
 # JSON-RPC 的出错码
@@ -116,7 +117,7 @@ def _result(outcome: ToolOutcome, spec: ToolSpec | None, name: str) -> types.Cal
     if outcome.events:
         rtqen["events"] = outcome.events
     if outcome.ask is not None:
-        # 要停下来问用户：问题卡放在这里，对话那块认出来就发给界面（现在它还不认，所以工具同时让模型把问题写进回答）
+        # 要停下来问用户：问题卡放在这里，对话那块认出来就发给界面、把这一问停下（app/modules/chat/turns.py）
         rtqen["ask"] = outcome.ask
     return types.CallToolResult(
         content=[types.TextContent(type="text", text=outcome.text)],
@@ -169,9 +170,11 @@ def _call_sync(name: str, args: dict[str, Any], authorization: str | None, call_
 
         ctx = ToolContext(me=me, db=db, conv=conv, kb=get_kb_gateway(), call_id=call_id, session_id=session_id,
                           _progress=progress)
+        started, ok = time.monotonic(), False
         try:
             outcome = spec.handler(ctx, args)
             db.commit()
+            ok = not outcome.failed
             if outcome.ask is not None:
                 with conv.lock:
                     conv.turn.memo[WAITING_KEY] = str(outcome.ask.get("question") or "") or "（问题见上）"
@@ -187,11 +190,20 @@ def _call_sync(name: str, args: dict[str, Any], authorization: str | None, call_
             log.exception("工具 %s 出错（%s）", name, me.username)
             outcome = ToolOutcome("这个工具出错了，没有做成。换个办法，或者在回答里说明这一步没做成。",
                                   summary="出错了", detail=_brief(args), failed=True)
+        _record(me, name, args, session_id, started, ok)
         _save_state(db, conv)
         return _result(outcome, spec, name)
     finally:
         base.bind_db(None)
         db.close()
+
+
+def _record(me: Any, name: str, args: dict[str, Any], session_id: str, started: float, ok: bool) -> None:
+    """每次真的干了活的工具调用记一条操作记录（老系统一样）：后台「助手工具」页的次数和用时、价格库的「近 30 天查了几次」都数它。
+    调之前业务会话要已经提交或回滚。"""
+    text = json.dumps(args, ensure_ascii=False)
+    write_audit("qa.tool", "Success" if ok else "Failed", user=me, target_type="qa_session", target_id=session_id,
+                detail={"tool": name, "ms": int((time.monotonic() - started) * 1000), "args": text[:300]})
 
 
 def _brief(args: dict[str, Any]) -> str:

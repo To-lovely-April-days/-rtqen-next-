@@ -2,33 +2,38 @@
 
 后端（只有后端）调这里：开网页、读页面（正文、表格、编了号的可操作元素）、按编号点 / 填 / 选、截图、
 转发员工在画面上的点击和打字。规矩（哪些要先问、哪些不做）在后端判，这里只管执行和拦内网：
-- 内网、本机、保留地址一律拦（不然从这台服务器上的浏览器能摸到数据库、模型服务），后端给的白名单除外；
+- 内网、本机、保留地址一律拦（不然从这台服务器上的浏览器能摸到数据库、模型服务），后端给的白名单除外。
+  真正管用的那一道在 egress.py：Chromium 的每个连接（跳转、WebSocket 也是）都从那里出门，在那里查域名、核地址；
+  这个文件里的 _guard 只是早一步把话说清楚；
 - 弹窗一律取消；网页下载的文件先存在这里（20MB 以内），员工在面板上点「放进对话附件」才交给后端；
 - 「实时画面」用 Chromium 的 screencast：有人在看才开，按帧推给后端（MJPEG），没人看就停；
 - 闲置太久的浏览器环境关掉；同时开的数量有上限。
 所有浏览器操作都在一个线程里做（Playwright 的对象不能跨线程用），HTTP 请求排队交给它。
 """
 import base64
-import ipaddress
 import json
-import shutil
 import tempfile
 import os
 import queue
 import re
-import socket
 import threading
 import time
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse
 
+import egress
 from playwright.sync_api import sync_playwright, TimeoutError as PwTimeout, Error as PwError
 
 MAX_SESSIONS = int(os.environ.get("MAX_SESSIONS", "4"))
 MAX_TABS = int(os.environ.get("MAX_TABS", "8"))
 IDLE = int(os.environ.get("IDLE_MINUTES", "15")) * 60
 CHROMIUM = os.environ.get("CHROMIUM_PATH", "/usr/bin/chromium")
+# Chromium 默认访问本机（localhost、127.*）不走转发，这一条把这个例外去掉
+NO_BYPASS = "<-loopback>"
+CHROMIUM_ARGS = ["--no-sandbox", "--disable-dev-shm-usage", "--lang=zh-CN",
+                 "--disable-quic",                                                       # QUIC 走 UDP，转发管不到
+                 "--force-webrtc-ip-handling-policy=disable_non_proxied_udp"]            # WebRTC 不许绕开转发直接发 UDP
 VIEW = {"width": 1280, "height": 800}
 MAX_DOWNLOAD = 20 * 1024 * 1024
 DL_DIR = tempfile.mkdtemp(prefix="dl-")
@@ -54,6 +59,12 @@ SNAPSHOT_JS = r"""
     return clip(e.getAttribute('aria-label') || lab || (e.tagName === 'INPUT' || e.tagName === 'SELECT' || e.tagName === 'TEXTAREA' ? '' : e.innerText)
       || e.getAttribute('placeholder') || e.getAttribute('title') || e.getAttribute('alt') || e.getAttribute('name') || e.value, 40);
   };
+  // 这个框所在的表单：后端按它分「按回车是搜索还是提交」。没写 method 的多半是脚本接管的，不能当成搜索，所以单说
+  const formOf = (e) => {
+    const f = e.form || e.closest('form');
+    const how = f ? ((f.getAttribute('method') || '').toLowerCase() || 'unset') : '';
+    return ((e.closest('[role=search]') ? 'search ' : '') + how).trim();
+  };
   const out = [];
   let n = 0;
   for (const e of document.querySelectorAll(sel)) {
@@ -64,6 +75,7 @@ SNAPSHOT_JS = r"""
     const tag = e.tagName.toLowerCase();
     const item = { n, tag, type: (e.getAttribute('type') || '').toLowerCase(), role: e.getAttribute('role') || '', name: nameOf(e),
       autocomplete: e.getAttribute('autocomplete') || '', field: e.getAttribute('name') || e.id || '',
+      focused: document.activeElement === e, form: formOf(e),
       inView: r.top < innerHeight && r.bottom > 0 };
     if (tag === 'input' || tag === 'textarea') item.value = item.type === 'password' ? '' : clip(e.value, 60);
     if (tag === 'input' && (item.type === 'checkbox' || item.type === 'radio')) item.checked = e.checked;
@@ -74,27 +86,18 @@ SNAPSHOT_JS = r"""
   const root = document.querySelector('main, article, [role=main]') || document.body;
   const tables = Array.from(document.querySelectorAll('table')).filter(vis).slice(0, 3).map(t =>
     Array.from(t.rows).slice(0, 16).map(r => Array.from(r.cells).slice(0, 10).map(c => clip(c.innerText, 30))));
-  return { text: clip(root ? root.innerText : '', 8000), tables, elements: out, scroll: Math.round(scrollY), height: document.documentElement.scrollHeight };
+  // 焦点在编了号的元素以外的地方（比如内嵌的小框里）：也说一声，免得后端以为没有焦点
+  const active = document.activeElement;
+  const focus = !active || active === document.body ? '' : (active.getAttribute('data-htref') || active.tagName.toLowerCase());
+  return { focus, text: clip(root ? root.innerText : '', 8000), tables, elements: out, scroll: Math.round(scrollY), height: document.documentElement.scrollHeight };
 }
 """
 
 
 def is_private_host(host):
     """内网、本机、保留地址：拦。解析失败也拦。"""
-    try:
-        infos = socket.getaddrinfo(host, None)
-    except OSError:
-        return True
-    for info in infos:
-        ip = ipaddress.ip_address(info[4][0].split("%")[0])
-        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast or ip.is_unspecified:
-            return True
-    return False
-
-
-def host_allowed(host, allow):
-    host = (host or "").lower().rstrip(".")
-    return any(host == a or host.endswith("." + a) for a in allow)
+    ips = egress.resolve(host)
+    return not ips or not all(egress.is_public(ip) for ip in ips)
 
 
 class Tab:
@@ -107,9 +110,10 @@ class Tab:
 
 
 class Session:
-    def __init__(self, sid, context):
+    def __init__(self, sid, context, gate):
         self.sid = sid
         self.context = context
+        self.gate = gate         # 这个对话出门的转发（egress.Gate）
         self.tabs = {}
         self.allow = []
         self.used = time.time()
@@ -140,7 +144,9 @@ class Engine:
     def _loop(self):
         with sync_playwright() as pw:
             self.browser = pw.chromium.launch(executable_path=CHROMIUM if os.path.exists(CHROMIUM) else None,
-                                              args=["--no-sandbox", "--disable-dev-shm-usage", "--lang=zh-CN"])
+                                              args=CHROMIUM_ARGS,
+                                              # 没有单独指定转发的（浏览器自己的后台请求）走这个：白名单是空的
+                                              proxy={"server": egress.Gate().url, "bypass": NO_BYPASS})
             self.ready.set()
             last_sweep = time.time()
             while True:
@@ -175,14 +181,17 @@ class Engine:
                 raise KeyError("这个对话的浏览器已经关了（闲置太久），重新打开网页就行")
             if len(self.sessions) >= MAX_SESSIONS:
                 raise OverflowError(f"同时开着的浏览器到上限了（{MAX_SESSIONS} 个），等别人用完或关掉一个")
-            ctx = self.browser.new_context(viewport=VIEW, locale="zh-CN", accept_downloads=True,
+            gate = egress.Gate(allow or ())
+            ctx = self.browser.new_context(proxy={"server": gate.url, "bypass": NO_BYPASS},
+                                           viewport=VIEW, locale="zh-CN", accept_downloads=True,
                                            user_agent="Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36 HTLAB-Assistant")
-            s = Session(sid, ctx)
+            s = Session(sid, ctx, gate)
             ctx.route("**/*", lambda route: self._guard(s, route))
             ctx.on("page", lambda page: self._adopt(s, page))
             self.sessions[sid] = s
         if allow is not None:
             s.allow = [a.strip().lower() for a in allow if a and a.strip()]
+            s.gate.allow = s.allow
         s.used = time.time()
         return s
 
@@ -193,7 +202,7 @@ class Engine:
             return route.continue_()
         if p.scheme not in ("http", "https") or not p.hostname:
             return route.abort("blockedbyclient")
-        if host_allowed(p.hostname, s.allow) or not is_private_host(p.hostname):
+        if egress.host_allowed(p.hostname, s.allow) or not is_private_host(p.hostname):
             return route.continue_()
         return route.abort("blockedbyclient")
 
@@ -232,7 +241,7 @@ class Engine:
         p = urlparse(url)
         if p.scheme not in ("http", "https") or not p.hostname:
             raise ValueError("只能打开 http / https 网址")
-        if not host_allowed(p.hostname, s.allow) and is_private_host(p.hostname):
+        if not egress.host_allowed(p.hostname, s.allow) and is_private_host(p.hostname):
             raise PermissionError("这是公司内网或本机地址，默认不让打开；需要的话请管理员加进白名单")
         if tid:
             t = self._tab(s, tid)
@@ -242,10 +251,15 @@ class Engine:
             page = s.context.new_page()
             self._adopt(s, page)
             t = next(x for x in s.tabs.values() if x.page is page)
+        s.gate.refused = []
         try:
             t.page.goto(url, wait_until="domcontentloaded", timeout=20000)
         except PwTimeout:
             pass
+        except PwError as e:
+            if s.gate.refused and "ERR_SOCKS" in str(e):      # 网址本身过得去，跳转以后指到了内网
+                raise PermissionError("这个网页转到了公司内网或本机地址，不让打开") from e
+            raise
         time.sleep(0.6)
         t.rev += 1
         return self._info(t)
@@ -438,6 +452,7 @@ class Engine:
                 s.context.close()
             except PwError:
                 pass
+            s.gate.close()
         return {"ok": True}
 
     def close(self, sid):

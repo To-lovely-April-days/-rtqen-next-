@@ -22,7 +22,7 @@ from app.core.deps import CurrentUser
 from app.core.errors import ApiError
 from app.modules.accounts.models import AppUser, Department
 from app.modules.chat.models import QaMessage, QaSession
-from app.modules.quality import logic
+from app.modules.quality import logic, visible
 from app.modules.quality.models import (AnswerIssue, EvalQuestion, EvalResult, EvalRun, EvalRunStatus, IssueSource,
                                         IssueStatus)
 
@@ -185,14 +185,18 @@ def get_issue(db: Session, me: CurrentUser, issue_id: uuid.UUID) -> dict[str, An
     if row is None:
         raise ApiError.not_found("NOT_FOUND", "没有这条记录")
     i, m, asker = row
+    # 管资料的人不一定看得了回答里引的价格、金额、机密文件：按他自己的权限裁过再给
+    earlier = db.scalars(select(QaMessage.payload).where(QaMessage.session_id == m.session_id, QaMessage.id != m.id,
+                                                         QaMessage.at <= m.at, QaMessage.payload.is_not(None))).all()
+    payload, answer = visible.for_viewer(db, me, m.payload, m.answer, earlier)
     threshold = runtime_config.get_float(db, CONFIG_SCORE_THRESHOLD, 0.62)
     name, dept = _people(db, [i.reporter_id or asker]).get(i.reporter_id or asker, (None, None))
     return {
         "id": str(i.id), "source": i.source, "reason": i.reason, "comment": i.comment, "notify": i.notify,
         "status": i.status, "category": i.category, "resolveNote": i.resolve_note, "resolvedAt": _iso(i.resolved_at),
         "createdAt": _iso(i.created_at), "evalQuestionId": str(i.eval_question_id) if i.eval_question_id else None,
-        "messageId": str(i.message_id), "question": m.question, "answer": m.answer, "answeredAt": _iso(m.at),
-        "payload": _payload(m.payload), "threshold": threshold, "facts": logic.issue_facts(m.payload, threshold),
+        "messageId": str(i.message_id), "question": m.question, "answer": answer, "answeredAt": _iso(m.at),
+        "payload": _payload(payload), "threshold": threshold, "facts": logic.issue_facts(payload, threshold),
         "person": name, "dept": dept,
     }
 

@@ -11,6 +11,9 @@
   Docker 同一张网上的容器默认互相连得通，大家共用一张的话，一个人跑的代码就够得着别人的 goose 和别人代码开的端口；
   不同的网之间 Docker 是隔开的。后端在起容器时把自己接到这张网上（名字用 STEWARD_MCP_URL 里的那个，如 ``server``），
   容器关掉时把网也删掉；
+- ``internal`` 只管「出不去」，Docker 照样会在服务器这一头给这张网一个网关地址，容器里的代码顺着它够得着服务器上
+  听在 0.0.0.0 的东西。所以建网时另外带 ``gateway_mode_ipv4=isolated`` 把这个地址去掉（``GOOSE_DOCKER_GATEWAY``，
+  要 Docker 28 以上；版本不够直接报错，不悄悄照旧）。**这一条是照 Docker 的说明写的，没在服务器上试过**；
 - 只读的根文件系统、去掉全部特权、不许再提权；内存、CPU、进程数有上限（配置里定）；
 - 连它要带的密钥每个容器随机一个；
 - 等容器里的 ``/status`` 通了才算起来；闲置到点就停掉删掉（卷留着）；
@@ -31,7 +34,7 @@
 只在每人一张网在服务器上跑不通时临时用。
 
 **后端自己也要挡一下**：容器和后端在同一张网上，够得着后端的整个端口。``GooseNetGate`` 把从这些网来的请求
-（来源地址落在 ``GOOSE_DOCKER_POOL`` 里的）限制在 ``/mcp`` 和 ``/internal/model`` 两处（见类上的说明，要配合 uvicorn 的 ``--forwarded-allow-ips`` 才挡得严）。
+（来源地址落在 ``GOOSE_DOCKER_POOL`` 里的）限制在 ``/mcp`` 和 ``/internal/model`` 两处（见类上的说明，要 uvicorn 只信界面那张网传来的来访地址才挡得严：compose 里的 ``FORWARDED_ALLOW_IPS``）。
 """
 from __future__ import annotations
 
@@ -68,6 +71,7 @@ NAME_PREFIX = "rtqen-goose-"
 GOOSE_PORT = 3284
 WORK = PurePosixPath("/work")
 MODEL_PREFIX = "/internal/model"
+GATEWAY_MODE = "com.docker.network.bridge.gateway_mode_ipv4"
 ALLOWED_FROM_GOOSE = ("/mcp", MODEL_PREFIX)
 
 
@@ -88,6 +92,10 @@ class DockerGooseSettings(BaseSettings):
     goose_docker_pool_prefix: int = 28
     # 共用一张网时那张网的网段，如 172.31.91.0/24。空着：建网时让 Docker 自己挑，挡请求时去问 Docker
     goose_docker_subnet: str = ""
+    # 这些网在服务器这一头还留不留地址：isolated = 不留（要 Docker 28 以上）；nat = 照 Docker 平时的样子留着。
+    # 光有 internal 时 Docker 仍会给服务器一个网关地址，容器里的代码够得着服务器上听在 0.0.0.0 的东西（SSH、模型……）。
+    # 设成 nat 就必须另外加防火墙规则，见 deploy/README.md「Docker 版本」
+    goose_docker_gateway: str = "isolated"
     # 后端自己这个容器的名字或编号（要把它接到各人的网上）。空着用主机名：容器里的主机名默认就是容器编号
     goose_docker_backend: str = ""
     # 每个容器的上限
@@ -340,11 +348,29 @@ class DockerRunner(GooseRunner):
             if "already exists" not in str(e).lower():      # 两边同时接：已经接上了就行
                 raise
 
+    def _network_mode(self) -> dict[str, Any]:
+        """建网时「出不出得去」那几项。版本不够就直说，不悄悄退回去：退回去等于那道墙没了却没人知道。"""
+        if self.conf.goose_docker_model.strip().lower() == "direct":
+            return {"internal": False}                       # 要出得去才连得到模型，这种跑法本来就不隔
+        mode = self.conf.goose_docker_gateway.strip().lower()
+        if mode == "nat":
+            return {"internal": True}
+        if mode != "isolated":
+            raise GooseUnavailable("GOOSE_DOCKER_GATEWAY 只能写 isolated 或 nat。")
+        version = str((self.client().version() or {}).get("Version") or "")
+        major = re.match(r"\d+", version)
+        if major is None or int(major.group()) < 28:
+            raise GooseUnavailable(
+                f"服务器的 Docker 是 {version or '认不出的版本'}，要 28 以上才能把 goose 容器和服务器隔开。"
+                "请升级 Docker；暂时升不了的，按 deploy/README.md「Docker 版本」加好防火墙规则，再设 GOOSE_DOCKER_GATEWAY=nat。")
+        return {"internal": True, "options": {GATEWAY_MODE: "isolated"}}
+
     def _create_user_network(self, name: str, key: str) -> Any:
         """从大段里切一块没人用的，建这个人的网。和服务器上别的网撞了就换下一块。"""
         import docker.types
 
         c = self.client()
+        mode = self._network_mode()
         pool, prefix = self._pool()
         used = []
         for other in c.networks.list():
@@ -358,8 +384,7 @@ class DockerRunner(GooseRunner):
             try:
                 net = c.networks.create(
                     name, driver="bridge", labels={LABEL: "1", LABEL_USER: key},
-                    internal=self.conf.goose_docker_model.strip().lower() != "direct",
-                    ipam=docker.types.IPAMConfig(pool_configs=[docker.types.IPAMPool(subnet=str(block))]))
+                    **mode, ipam=docker.types.IPAMConfig(pool_configs=[docker.types.IPAMPool(subnet=str(block))]))
             except Exception as e:  # noqa: BLE001
                 if "overlap" in str(e).lower() and clashes < 32:   # 和 Docker 管不到的网段（服务器自己的路由）撞了
                     clashes += 1
@@ -384,8 +409,7 @@ class DockerRunner(GooseRunner):
                 if self.per_user:
                     net = self._create_user_network(name, key)
                 else:
-                    kwargs: dict[str, Any] = {"driver": "bridge", "labels": {LABEL: "1"},
-                                              "internal": self.conf.goose_docker_model.strip().lower() != "direct"}
+                    kwargs: dict[str, Any] = {"driver": "bridge", "labels": {LABEL: "1"}, **self._network_mode()}
                     subnet = self.conf.goose_docker_subnet.strip()
                     if subnet:
                         import docker.types

@@ -1,13 +1,14 @@
 """联网搜索（web_search）和打开网页（open_webpage，老系统叫 fetch_url）。
 
 规矩在 ``outbound.py``：搜索词先隐去客户名、项目编号、金额；网页只连公网地址。
+打开网页的网址另外过一遍 ``urlguard.py``：带着内部信息的不开，模型自己拼出来的先问用户。
 """
 from __future__ import annotations
 
 from urllib.parse import urlsplit
 
 from app.core.audit import write_audit
-from app.tools import outbound
+from app.tools import outbound, urlguard
 from app.tools.base import ToolContext, ToolOutcome, arg_str, obj, string, tool
 from app.tools.blocks import clip
 from app.tools.registry import Evidence
@@ -69,6 +70,10 @@ def web_search(ctx: ToolContext, args: dict) -> ToolOutcome:
 )
 def open_webpage(ctx: ToolContext, args: dict) -> ToolOutcome:
     url = arg_str(args, "url") or ""
+    if outbound.is_allowed_url(url):         # 不合规矩的网址下面自己会说打不开
+        stop = urlguard.check(ctx, url)
+        if stop is not None:
+            return stop
     ctx.db.commit()
     write_audit("tool.open_webpage", user=ctx.me, target_type="goose_session", target_id=ctx.session_id,
                 detail={"url": clip(url, 500)})
@@ -77,6 +82,7 @@ def open_webpage(ctx: ToolContext, args: dict) -> ToolOutcome:
         page = outbound.get_fetcher().fetch(url)
     except outbound.FetchError as e:
         return ToolOutcome(f"这个网页打不开：{e}", summary="打不开", detail=url, empty=True)
+    urlguard.note(ctx, [page.url, *page.links])
     if page.note is not None:
         return ToolOutcome(page.note, summary="读不了", detail=url)
     focus = arg_str(args, "focus") or ""

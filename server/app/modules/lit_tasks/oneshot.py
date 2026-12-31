@@ -1,7 +1,7 @@
 """后台问模型一句（不带工具）：首页问候、学术速览、文献任务的筛选 / 摘条件 / 写结论都走这里。
 
 新系统里模型只通过 goose 接：这里让 **这个人自己的那份 goose** 开一个不带任何工具的临时会话，问一句、收回答的字。
-这种会话不记在我们的 qa_session 表里，所以对话清单里看不到。和在线问答共用同一个并发上限（``CHAT_MAX_RUNNING``），不抢。
+这种会话不记在我们的 qa_session 表里，所以对话清单里看不到；goose 那边也标成隐藏的（``hidden``），不进它自己的会话清单。和在线问答共用同一个并发上限（``CHAT_MAX_RUNNING``），不抢。
 
 要知道的两件事（都是 goose 自己的行为）：
 - goose 有自己的系统提示词，我们的要求只能放在这一句话的开头；
@@ -50,7 +50,8 @@ class Conversation:
             self._inst = await get_runner().ensure(self.user_id)
             self._acp = await self._inst.acp()
             # enabled_extensions=[]：一样工具都不开（「加载技能」关不掉，用不上）
-            created = await self._acp.new_session(str(self._inst.session_dir(WORK_DIR)), enabled_extensions=[])
+            created = await self._acp.new_session(str(self._inst.session_dir(WORK_DIR)), enabled_extensions=[],
+                                                      hidden=True)
         except (GooseUnavailable, AcpError, AcpClosed, NotImplementedError, OSError) as e:
             raise ModelError(str(e) or type(e).__name__) from e
         if not created.session_id:

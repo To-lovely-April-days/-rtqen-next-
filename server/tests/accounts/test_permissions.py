@@ -45,7 +45,6 @@ def test_role_change_takes_effect_without_new_token(db, auth_client):
 
 
 def test_current_user_fields(app, auth_client, db):
-    from app.modules.accounts.models import AppUser
 
     r = APIRouter()
 

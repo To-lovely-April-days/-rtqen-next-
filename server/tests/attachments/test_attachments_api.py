@@ -204,6 +204,13 @@ def test_made_file_is_saved_listed_and_downloaded_only_by_its_owner(staff, auth_
     assert other.get(made.url).json() == {"code": "NOT_FOUND", "message": "找不到这个文件"}
     assert other.get(f"/api/chat/made-files?sessionId={s.id}").json() == []
 
+    # 工具里读回来接着改：也只有本人的拿得到
+    assert api.read_made_bytes(db, me, str(made.id)) == r.content
+    for who, which in ((current(other.user), made.id), (me, "不是编号"), (me, uuid.uuid4())):
+        with pytest.raises(ApiError) as e:
+            api.read_made_bytes(db, who, which)
+        assert e.value.status == 404
+
 
 def test_made_file_checks_and_expiry(staff, auth_client, db, current, set_config):
     from datetime import timedelta

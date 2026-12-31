@@ -6,6 +6,7 @@ from fastapi import APIRouter
 from fastapi.testclient import TestClient
 
 from app import main
+from tests import dbs
 from app.core import db as core_db
 
 
@@ -61,7 +62,7 @@ def test_optional_mounts_routers_and_lifecycle_hooks(monkeypatch):
     fakes = {"app.goose.router": goose, "app.tools.server": tools}
     monkeypatch.setattr(main, "_import_if_exists", lambda name: fakes.get(name) or real(name))
 
-    core_db.init_engine(core_db.memory_url())
+    dbs.init_fresh()
     try:
         app = main.create_app()
         with TestClient(app) as c:
@@ -113,7 +114,7 @@ def test_tools_and_goose_packages_are_collected_like_modules(monkeypatch):
 
     monkeypatch.setattr(main, "_import_if_exists", fake_import)
 
-    core_db.init_engine(core_db.memory_url())
+    dbs.init_fresh()
     try:
         app = main.create_app()
         assert {"app.tools.models", "app.goose.models"} <= set(asked)
@@ -133,7 +134,7 @@ def test_tool_tables_are_created_by_core_even_if_the_mcp_entry_is_absent(monkeyp
 
     real = main._import_if_exists
     monkeypatch.setattr(main, "_import_if_exists", lambda name: None if name == "app.tools.server" else real(name))
-    core_db.init_engine(core_db.memory_url())
+    dbs.init_fresh()
     try:
         main.create_app()
         assert {"tool_conv", "tool_conv_item"} <= set(sa_inspect(core_db.get_engine()).get_table_names())
@@ -163,7 +164,7 @@ def test_tool_files_are_imported_before_the_mcp_entry_is_mounted(monkeypatch):
         return real(name)
 
     monkeypatch.setattr(main, "_import_if_exists", fake_import)
-    core_db.init_engine(core_db.memory_url())
+    dbs.init_fresh()
     try:
         main.create_app()
         assert order == ["block tools", "mount"]

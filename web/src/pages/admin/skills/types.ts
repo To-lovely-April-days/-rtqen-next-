@@ -30,9 +30,12 @@ export const SOURCE: Record<string, string> = { own: '自写', adapted: '改编�
 /** 和服务端 SkillFiles 同一个口径：字数不算空白。 */
 export const bodyLength = (s: string) => s.replace(/\s+/g, '').length;
 
+/** 去掉工具名前面的「steward__」：正文里带不带前缀都算提到了这个工具。 */
+export const bareTool = (code: string) => code.replace(/^steward__/, '');
+
 /** 正文里像工具名、但助手没有的词（和服务端 SkillFiles.UnknownTools 一致）。 */
 export function unknownTools(body: string, known: string[]): string[] {
-  const ok = new Set([...known, 'fault_tree', 'risk_matrix', 'signal_to', 'drawing_no']);
+  const ok = new Set([...known, ...known.map(bareTool), 'fault_tree', 'risk_matrix', 'signal_to', 'drawing_no']);
   body = body.replace(/```[\s\S]*?```/g, '');   // 代码块里的函数名、变量名不算
   const words = [...body.matchAll(/(?<![\w./-])([a-z]+(?:_[a-z]+)+)(?![\w./-])/g)].map((m) => m[1])
     .concat([...body.matchAll(/`(bash|python|web_fetch|websearch|read|write|edit|grep|glob)`/g)].map((m) => m[1]));

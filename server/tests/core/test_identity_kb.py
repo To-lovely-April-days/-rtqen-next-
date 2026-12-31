@@ -142,6 +142,7 @@ def test_fake_kb_list_datasets(kb: InMemoryKbGateway):
     a = kb.ensure_dataset("kb:1", "私有库")
     b = kb.ensure_dataset("kb:2", "公开库")
     assert kb.list_datasets() == [{"id": a, "name": "私有库", "key": "kb:1"}, {"id": b, "name": "公开库", "key": "kb:2"}]
+    assert kb.find_dataset("kb:2") == b and kb.find_dataset("kb:3") is None and len(kb.datasets) == 2     # 只找不建
 
 
 def test_fake_kb_list_chunks_pages_in_document_order(kb: InMemoryKbGateway):
@@ -252,7 +253,7 @@ def test_real_gateway_has_everything_the_protocol_names():
         gw.close()
     names = [n for n, v in vars(KbGateway).items() if callable(v) and not n.startswith("_")]
     assert set(names) == {"ensure_dataset", "upload_document", "parse", "status", "set_enabled", "delete_document",
-                          "retrieve", "list_chunks", "list_datasets", "fetch_image"}
+                          "retrieve", "list_chunks", "list_datasets", "find_dataset", "fetch_image"}
     for name in names:
         want = inspect.signature(getattr(KbGateway, name)).parameters
         for impl in (RagflowGateway, InMemoryKbGateway):

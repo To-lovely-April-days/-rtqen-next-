@@ -9,6 +9,7 @@
     "lint": "oxlint",
     "test": "node --test tests/*.test.mjs",
     "smoke": "node tests/smoke/smoke.mjs",
+    "walk": "node tests/smoke/stack.mjs node tests/smoke/walk.mjs",
     "preview": "vite preview"
   },
   "dependencies": {

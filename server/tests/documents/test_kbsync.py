@@ -196,3 +196,34 @@ def test_switch_fixing_stops_when_the_kb_is_unreachable(admin_client, auth_clien
     calls.clear()
     assert kbsync.sync_pending(db, kb, get_storage()) == 0
     assert len(calls) == 1
+
+
+def test_push_recovers_after_the_dataset_was_deleted_in_ragflow(admin_client, kbs, kb, db):
+    """接真的客户端（对着假 RAGFlow）：资料库在那边被删了，第一次送不进去先等着，下一轮重建资料库、重新传。"""
+    import httpx
+
+    from app.modules.documents.enums import ParseStatus
+    from app.modules.documents.models import Document
+    from app.ragflow.client import RagflowGateway
+    from tests.ragflow.fake_ragflow import FakeRagflow
+
+    fake = FakeRagflow("k")
+    gw = RagflowGateway(base_url="http://ragflow.test", api_key="k", transport=httpx.MockTransport(fake))
+    try:
+        doc = db.get(Document, uuid.UUID(upload_admin(admin_client, kbs["Private"])["docId"]))
+        doc.kb_doc_id = doc.kb_dataset_id = None
+        kbsync.push(db, gw, get_storage(), doc, doc.uploaded_by_id)
+        db.commit()
+        old = doc.kb_dataset_id
+        assert old in fake.datasets and doc.parse_status == ParseStatus.PARSED
+
+        del fake.datasets[old]
+        fake.docs.clear()
+        kbsync.push(db, gw, get_storage(), doc, doc.uploaded_by_id)
+        db.commit()
+        assert doc.parse_status == ParseStatus.WAITING
+        assert kbsync.sync_pending(db, gw, get_storage(), force=True) == 1
+        assert doc.kb_dataset_id != old and doc.kb_dataset_id in fake.datasets and doc.kb_doc_id in fake.docs
+        assert doc.parse_status == ParseStatus.PARSED
+    finally:
+        gw.close()

@@ -145,6 +145,10 @@ def test_tool_asks_the_user_turn_stops_and_the_answer_continues_the_same_session
     assert tool_at > call_at and "问题已经交给用户" in json.dumps(msgs[tool_at], ensure_ascii=False)
     assert roles[-1] == "user" and "50L 加氢釜" in json.dumps(msgs[-1], ensure_ascii=False)
     assert "rtqen" not in json.dumps(msgs, ensure_ascii=False)                    # 问题卡只给界面
+    # 重新打开对话：停下来问的那一轮按我们存的给，卡片还在、写着答了什么
+    turns = c.get(f"/api/qa-sessions/{sid}/timeline").json()["turns"]
+    asked = json.loads(next(t["payload"] for t in turns if t.get("payload") and "ask" in json.loads(t["payload"])))
+    assert asked["ask"]["question"] == "要哪一台？" and asked["answered"] == "50L 加氢釜"
 
 
 def test_cancel_by_disconnect_saves_half_answer_and_session_stays_usable(live, user, fake_services):

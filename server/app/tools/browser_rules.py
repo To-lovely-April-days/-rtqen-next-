@@ -1,6 +1,7 @@
 """内置浏览器的规矩（照搬老系统 BrowserRules.cs）：写死在系统里，不靠模型自觉。
 
-直接做：读、翻页、搜索、填普通输入框；先问用户：提交、确认、下单、删除、发送、上传……；不做：密码、验证码、付款、证件号。
+直接做：读、翻页、搜索、填普通输入框；先问用户：提交、确认、下单、删除、发送、上传……，还有在搜索框以外按回车；
+不做：密码、验证码、付款、证件号。
 """
 from __future__ import annotations
 
@@ -41,6 +42,8 @@ class PageElement:
     options: list[str] = dataclasses.field(default_factory=list)
     in_view: bool = True
     checked: bool | None = None
+    focused: bool = False
+    form: str = ""              # 所在的表单：「get」「post」「unset」（没写怎么交），前面带「search」= 网页标明是搜索；空 = 不在表单里
 
 
 @dataclass
@@ -53,6 +56,7 @@ class PageSnapshot:
     text: str
     tables: list[list[list[str]]]
     elements: list[PageElement]
+    focus: str | None = ""      # 焦点在哪：元素的编号、别的东西的标签名（如 iframe）、空 = 没有焦点；None = 浏览器没说
 
 
 def _clip(s: str, n: int) -> str:
@@ -71,6 +75,68 @@ def judge(e: PageElement, action: str) -> tuple[str, str | None]:
         if e.type == "submit" or _RISKY.search(e.name):
             return CONFIRM, f"点「{_clip(e.name, 20)}」之前要先问用户"
     return ALLOW, None
+
+
+# 按了也不会交出什么的键（前面带 Shift 也算）
+_QUIET_KEYS = frozenset(("tab", "escape", "arrowup", "arrowdown", "arrowleft", "arrowright", "pageup", "pagedown",
+                         "home", "end", "backspace", "delete", "shift"))
+_SPACE_KEYS = frozenset((" ", "space", "spacebar"))
+_TEXT_TYPES = frozenset(("", "text", "search", "email", "tel", "url", "number"))
+_SEARCH_FIELD = re.compile(r"q|wd|kw|query|keywords?|search\w*", re.IGNORECASE)
+_SEARCH_NAME = re.compile(r"搜索|搜一下|搜一搜|查找|search", re.IGNORECASE)
+
+
+def is_search_box(e: PageElement) -> bool:
+    """按回车只是搜索、不会提交什么的框：网页标明是搜索框的，或者明写着用 GET 交的表单里名字像搜索的。
+    用 POST 交的一律不算（没写怎么交的多半由脚本接管，也不算，除非网页标明了是搜索框）。"""
+    form = e.form.split()
+    if "post" in form or e.tag not in ("input", "textarea", ""):
+        return False
+    if e.type == "search" or e.role == "searchbox" or "search" in form:
+        return True
+    return "get" in form and bool(_SEARCH_FIELD.fullmatch(e.field) or _SEARCH_NAME.search(e.name))
+
+
+def judge_enter(e: PageElement | None) -> tuple[str, str | None]:
+    """在这个地方按回车能不能直接按。``None`` = 不知道焦点在哪。
+
+    回车和点提交是一回事：表单里任何一个输入框按回车都会交出去。所以只有搜索框直接按；焦点在按钮、链接上的
+    照「点它」来判；别的都先问用户。"""
+    if e is None:
+        return CONFIRM, "按这个键可能会提交，要先问用户"
+    if e.tag == "a" or e.role in ("link", "tab") or (e.tag in ("button", "summary") or e.role == "button"):
+        return judge(e, "click")
+    if is_search_box(e):
+        return ALLOW, None
+    return CONFIRM, "按这个键可能会提交，要先问用户"
+
+
+def focused(p: PageSnapshot) -> PageElement | None:
+    return next((e for e in p.elements if e.focused), None)
+
+
+def judge_press(key: str | None, page: PageSnapshot) -> tuple[str, str | None]:
+    """按这个键能不能直接按：翻页、移动这类直接按；回车看焦点在哪；密码框里一个字也不替用户敲。"""
+    raw = key or "Enter"
+    parts = [raw] if raw in ("+", " ") else raw.split("+")
+    main, mods = (parts[-1] or "+").lower(), {m.strip().lower() for m in parts[:-1]}
+    e = focused(page)
+    if main in _QUIET_KEYS and mods <= {"shift"}:
+        return ALLOW, None
+    if e is not None:
+        verdict, why = judge(e, "type")
+        if verdict == FORBID:
+            return verdict, why
+    if main in _SPACE_KEYS and not mods and e is not None:
+        if e.tag == "textarea" or (e.tag == "input" and e.type in _TEXT_TYPES):
+            return ALLOW, None                      # 打一个空格
+        return judge(e, "click")                    # 在按钮、勾选框上按空格 = 点它
+    if len(main) == 1 and main not in " \r\n" and mods <= {"shift"} and e is not None \
+            and (e.tag == "textarea" or (e.tag == "input" and e.type in _TEXT_TYPES)):
+        return ALLOW, None                          # 在输入框里打一个字
+    if mods:
+        return CONFIRM, "组合键可能会提交，要先问用户"      # Ctrl+回车在不少网页上就是发送
+    return judge_enter(e)
 
 
 def blocked(url: str, block_list: Iterable[str]) -> bool:
@@ -100,14 +166,14 @@ def kind(e: PageElement) -> str:
     return {"button": "按钮", "link": "链接", "tab": "选项卡", "checkbox": "勾选框", "radio": "单选", "combobox": "下拉"}.get(e.role, "可点的地方")
 
 
-def describe(action: str, e: PageElement | None, text: str | None, value: str | None) -> str:
+def describe(action: str, e: PageElement | None, text: str | None, value: str | None, submit: bool = False) -> str:
     """界面上「查了几步」和标签提示条里的一句话，比如「在「规格」里填 6mm」。"""
     n = e.n if e is not None else ""
     name = e.name if e is not None else ""
     if action in ("click", "check"):
         return f"点 [{n}] {kind(e) if e is not None else ''}「{_clip(name, 20)}」"
     if action == "type":
-        return f"在 [{n}]「{_clip(name, 16)}」里填 {_clip(text or '', 30)}"
+        return f"在 [{n}]「{_clip(name, 16)}」里填 {_clip(text or '', 30)}{' 并按回车' if submit else ''}"
     if action == "select":
         return f"[{n}]「{_clip(name, 16)}」选 {_clip(value or '', 20)}"
     if action == "scroll":
@@ -115,7 +181,7 @@ def describe(action: str, e: PageElement | None, text: str | None, value: str | 
     if action == "back":
         return "后退"
     if action == "press":
-        return f"按 {text}"
+        return f"在 [{n}]「{_clip(name, 16)}」里按 {text or 'Enter'}" if e is not None else f"按 {text or 'Enter'}"
     return action
 
 
@@ -137,12 +203,14 @@ def parse(r: Any) -> PageSnapshot:
             href=e.get("href") if isinstance(e.get("href"), str) else None,
             options=[str(x or "") for x in e["options"]] if isinstance(e.get("options"), list) else [],
             in_view=e.get("inView") is not False,
-            checked=e["checked"] if isinstance(e.get("checked"), bool) else None))
+            checked=e["checked"] if isinstance(e.get("checked"), bool) else None,
+            focused=e.get("focused") is True, form=s(e, "form")))
     tables: list[list[list[str]]] = []
     for t in r.get("tables") if isinstance(r.get("tables"), list) else []:
         if isinstance(t, list):
             tables.append([[str(c or "") for c in row] for row in t if isinstance(row, list)])
-    return PageSnapshot(s(r, "tab"), s(r, "url"), s(r, "title"), s(r, "text"), tables, elements)
+    return PageSnapshot(s(r, "tab"), s(r, "url"), s(r, "title"), s(r, "text"), tables, elements,
+                        focus=r["focus"] if isinstance(r.get("focus"), str) else None)
 
 
 def render(p: PageSnapshot, max_text: int = 2500, max_elements: int = 70) -> str:
@@ -172,7 +240,7 @@ class BrowserActivity:
     """谁在操作哪个网页、正在做什么（界面上标签的小人、蓝点、提示条看这里）。「停下」也记在这里：助手下一步操作网页前先看一眼。
 
     只在内存里（后端开多个进程时各记各的）。界面取这些的接口在 ``app/tools/router.py``（/api/browser/…）；
-    新的一问开始时 ``resume``、一轮答完时 ``end_all``，由 ``router.wire()`` 接到对话那块上。
+    新的一问开始时 ``resume``、一轮结束时 ``end_all``，由 ``router.wire()`` 接到对话那块上。
     """
 
     TICKET_SECONDS = 120

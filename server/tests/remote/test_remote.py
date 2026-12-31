@@ -55,11 +55,16 @@ def imported(admin_client):
     return admin_client
 
 
+def frm(app, ip: str | None) -> TestClient:
+    """从这个地址来的客户端：和 nginx 转过来的一样，核过的来访地址、X-Real-IP 都是它。None = 认不出地址的。"""
+    return TestClient(app, client=(ip, 50000), headers={"X-Real-IP": ip}) if ip else TestClient(app)
+
+
 def enroll(app, username="zhang", password=DEFAULT_PASSWORD, device="dev-1", ip=DOOR, **extra):
-    c = TestClient(app)
+    c = frm(app, ip)
     body = {"username": username, "password": password, "terminalId": f"t-{device}", "terminalName": "张三的电脑（Mac）",
             "deviceId": device, "deviceName": "张三的电脑（Mac）", **extra}
-    return c.post("/api/remote/enroll", json=body, headers={"X-Real-IP": ip} if ip else {})
+    return c.post("/api/remote/enroll", json=body)
 
 
 # ── 登录换钥匙 ──────────────────────────────────────────────
@@ -79,8 +84,8 @@ def test_enroll_gives_token_profile_and_a_key(gated, imported, make_user, audit_
     again = enroll(gated)
     assert again.json()["conf"] == body["conf"] and len(audit_rows("remote.key.issue")) == 1
     # 发出去以后这把钥匙的通道地址就不拦了，带着令牌能进系统
-    me = TestClient(gated).get("/api/auth/me", headers={
-        "Authorization": f"Bearer {again.json()['token']}", "X-Terminal-Id": "t-dev-1", "X-Real-IP": "10.8.0.11"})
+    me = frm(gated, "10.8.0.11").get("/api/auth/me", headers={
+        "Authorization": f"Bearer {again.json()['token']}", "X-Terminal-Id": "t-dev-1"})
     assert me.status_code == 200
 
 
@@ -137,7 +142,7 @@ def test_fourth_device_evicts_the_oldest(gated, admin_client, make_user, db, aud
     assert ev.detail["deviceId"] == "dev-1"
     assert audit_rows("remote.key.issue")[-1].detail["evicted"] == ["张三的电脑（Mac）"]
     # 被挤掉的那台：通道地址被拦，带着「钥匙被收回」的头
-    r = TestClient(gated).get("/api/auth/me", headers={"X-Real-IP": rows[0].address})
+    r = frm(gated, rows[0].address).get("/api/auth/me")
     assert r.status_code == 403 and r.headers["X-Rtqen-Key"] == "revoked" and r.json()["code"] == "REMOTE_KEY_REVOKED"
     # 被挤掉的那台重新登录：发一把新的，再挤掉下一台最早的
     assert enroll(gated, device="dev-1").json()["conf"] not in confs
@@ -161,30 +166,30 @@ def test_too_many_switches_in_a_day(gated, admin_client, make_user, db):
 # ── 通道把关 ────────────────────────────────────────────────
 
 def test_doorbell_can_only_reach_enroll(gated, imported):
-    c = TestClient(gated)
+    c = frm(gated, DOOR)
     for method, path in (("GET", "/api/auth/me"), ("POST", "/api/auth/login"), ("GET", "/healthz"),
                          ("GET", "/api/remote/enroll"), ("POST", "/api/remote/lan-proof")):
-        r = c.request(method, path, headers={"X-Real-IP": DOOR}, json={} if method == "POST" else None)
+        r = c.request(method, path, json={} if method == "POST" else None)
         assert r.status_code == 403 and r.json() == {"code": "DOORBELL_ONLY", "message": "请先在 RTQEN 客户端里登录"}
         assert "X-Rtqen-Key" not in r.headers
     # 「登录换钥匙」放行（末尾带斜杠、大小写不一样也认）
-    assert c.post("/api/remote/enroll", json={}, headers={"X-Real-IP": DOOR}).status_code == 400
-    assert c.post("/API/Remote/Enroll/", json={}, headers={"X-Real-IP": DOOR}).status_code != 403
+    assert c.post("/api/remote/enroll", json={}).status_code == 400
+    assert c.post("/API/Remote/Enroll/", json={}).status_code != 403
 
 
 def test_unissued_and_revoked_keys_are_blocked_lan_is_not(gated, imported, make_user):
     c = TestClient(gated)
-    r = c.get("/healthz", headers={"X-Real-IP": "10.8.0.12"})            # 没发出去的
+    r = frm(gated, "10.8.0.12").get("/healthz")            # 没发出去的
     assert r.status_code == 403 and r.headers["X-Rtqen-Key"] == "revoked"
-    assert c.get("/healthz", headers={"X-Real-IP": "192.168.1.30"}).status_code == 200   # 公司内网
+    assert frm(gated, "192.168.1.30").get("/healthz").status_code == 200   # 公司内网
     assert c.get("/healthz").status_code == 200                           # 没有这个头
     # 管理员收回一把发出去的：马上被拦（缓存立刻清掉）
     make_user("zhang")
     assert enroll(gated).status_code == 200
-    assert c.get("/healthz", headers={"X-Real-IP": "10.8.0.11"}).status_code == 200
+    assert frm(gated, "10.8.0.11").get("/healthz").status_code == 200
     key_id = imported.get("/api/ops/remote-keys").json()["items"][0]["id"]
     assert imported.post(f"/api/ops/remote-keys/{key_id}/revoke").status_code == 204
-    assert c.get("/healthz", headers={"X-Real-IP": "10.8.0.11"}).headers.get("X-Rtqen-Key") == "revoked"
+    assert frm(gated, "10.8.0.11").get("/healthz").headers.get("X-Rtqen-Key") == "revoked"
 
 
 def test_gate_is_installed_when_the_app_is_created(app, imported):
@@ -195,7 +200,7 @@ def test_gate_is_installed_when_the_app_is_created(app, imported):
     gate.install(app)
     assert gates() == 1                                                   # 不重复加
     c = TestClient(app)                                                   # 不用 with（启停钩子没跑）也拦得住
-    assert c.get("/healthz", headers={"X-Real-IP": DOOR}).status_code == 403
+    assert frm(app, DOOR).get("/healthz").status_code == 403
     assert c.get("/healthz").status_code == 200
 
 
@@ -222,8 +227,7 @@ def test_lan_info_and_proof_match_the_old_algorithm(gated, imported, auth_client
     assert info == {"urls": [], "uid": uid, "key": expected_lan_key(uid).hex()}
     assert info["key"] == info["key"].lower() and len(bytes.fromhex(info["key"])) == 32
     nonce = "ab" * 32
-    r = TestClient(gated).post("/api/remote/lan-proof", json={"uid": uid, "nonce": nonce},
-                               headers={"X-Real-IP": "192.168.1.30"})
+    r = frm(gated, "192.168.1.30").post("/api/remote/lan-proof", json={"uid": uid, "nonce": nonce})
     assert r.status_code == 200
     assert r.json() == {"proof": hmac.new(expected_lan_key(uid), nonce.encode(), hashlib.sha256).hexdigest()}
     # 一个固定的例子，免得两边一起算错：密钥 "k"*32、账号全零
@@ -238,22 +242,20 @@ def test_lan_info_and_proof_match_the_old_algorithm(gated, imported, auth_client
 
 
 def test_lan_proof_refuses_tunnel_unknown_and_bad_questions(gated, admin_client, imported):
-    c = TestClient(gated)
     uid, nonce = str(uuid.uuid4()), "0f" * 16
     for ip in (None, "10.8.0.11", "10.8.0.99"):
         # 经中转来的一律不答（10.8.0.11 还没发出去，被通道把关先拦了；10.8.0.99 是通道网段里的别的地址）
-        r = c.post("/api/remote/lan-proof", json={"uid": uid, "nonce": nonce}, headers={"X-Real-IP": ip} if ip else {})
+        r = frm(gated, ip).post("/api/remote/lan-proof", json={"uid": uid, "nonce": nonce})
         assert r.status_code == 403 and r.json()["code"] in ("NOT_ON_LAN", "REMOTE_KEY_REVOKED")
-    lan = {"X-Real-IP": "192.168.1.30"}
+    lan = frm(gated, "192.168.1.30")
     for body in ({"uid": "not-a-uuid", "nonce": nonce}, {"uid": uid, "nonce": "0f" * 15}, {"uid": uid, "nonce": "zz" * 16},
                  {"uid": uid, "nonce": "0f" * 65}, {"uid": uid}, {}):
-        r = c.post("/api/remote/lan-proof", json=body, headers=lan)
+        r = lan.post("/api/remote/lan-proof", json=body)
         assert r.status_code == 400 and r.json() == {"code": "BAD_REQUEST", "message": "题目不对"}
 
 
 def test_lan_proof_not_answered_before_any_key_is_imported(gated):
-    r = TestClient(gated).post("/api/remote/lan-proof", json={"uid": str(uuid.uuid4()), "nonce": "0f" * 16},
-                               headers={"X-Real-IP": "192.168.1.30"})
+    r = frm(gated, "192.168.1.30").post("/api/remote/lan-proof", json={"uid": str(uuid.uuid4()), "nonce": "0f" * 16})
     assert r.status_code == 403 and r.json()["code"] == "NOT_ON_LAN"
 
 
@@ -435,3 +437,32 @@ def test_throttle_whole_entrance_stops_after_sixty_fails_a_minute():
         clock.add(seconds=2)
         t.fail(f"slow-{i}")
     assert t.minutes_to_wait("someone-else") == 0
+
+
+def test_forged_real_ip_header_does_not_open_any_door(gated, imported, make_user):
+    """直接连到后端的（比如跑代码的容器）自己写一个 X-Real-IP：冒充不了内网电脑，也冒充不了门铃钥匙。"""
+    make_user("zhang")
+    body = {"uid": str(uuid.uuid4()), "nonce": "0f" * 16}
+    for real in ("10.8.0.99", "172.31.92.5"):          # 从通道来的、从跑代码的容器来的
+        c = TestClient(gated, client=(real, 50000), headers={"X-Real-IP": "192.168.1.5"})
+        r = c.post("/api/remote/lan-proof", json=body)
+        assert r.status_code == 403 and r.json()["code"] == "NOT_ON_LAN", real
+    c = TestClient(gated, client=("172.31.92.5", 50000), headers={"X-Real-IP": DOOR})
+    r = c.post("/api/remote/enroll", json={"username": "zhang", "password": DEFAULT_PASSWORD, "deviceId": "d"})
+    assert r.status_code == 403 and r.json()["code"] == "NOT_FROM_CLIENT"
+
+
+def test_revoked_key_cannot_hide_behind_a_header(gated, imported):
+    r = TestClient(gated, client=("10.8.0.12", 50000), headers={"X-Real-IP": "192.168.1.5"}).get("/healthz")
+    assert r.status_code == 403 and r.headers["X-Rtqen-Key"] == "revoked"
+    # 来访地址没配对、后端看到的是 nginx 自己的：头里写着收回的钥匙，照样拦
+    assert TestClient(gated, client=("172.31.90.3", 50000), headers={"X-Real-IP": "10.8.0.12"}).get("/healthz").status_code == 403
+
+
+def test_enroll_and_login_share_one_count(gated, imported, make_user):
+    """在平时的登录那里猜过的次数，「登录换钥匙」这里也算。"""
+    make_user("zhang")
+    lan = frm(gated, "192.168.1.30")
+    for _ in range(5):
+        assert lan.post("/api/auth/login", json={"username": "zhang", "password": "wrong"}).status_code == 401
+    assert enroll(gated).status_code == 429

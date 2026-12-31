@@ -158,7 +158,7 @@ def test_pipeline_runs_all_stages_and_adds_answer_to_the_conversation(auth_clien
     # 问模型的三件事：筛选一次、摘条件两次（全文一篇、摘要一篇）、结论一次；都是不带工具的临时会话
     kinds = ["筛选" if "逐篇判断" in x else "摘" if "从这篇文献里摘出" in x else "结论" for x in model.prompts]
     assert kinds == ["筛选", "摘", "摘", "结论"]
-    assert all(s["enabled_extensions"] == [] for s in model.sessions)
+    assert all(s["enabled_extensions"] == [] and s["hidden"] for s in model.sessions)
     assert "[第 1 页]" in model.prompts[1] and "只读了摘要" in model.prompts[3]
 
     # 做完往发起的那条对话里加一条回答
@@ -280,6 +280,7 @@ def test_restart_marks_running_tasks_failed_and_disabled_owner_fails(auth_client
     assert t.status == "Failed" and t.error and model.prompts == []
 
 
+@pytest.mark.file_db
 def test_one_at_a_time_through_the_background_loop(app, make_user, login_as, model, outside):
     """真的起着后台循环：开两个，一个一个做完。"""
     import time
@@ -294,15 +295,9 @@ def test_one_at_a_time_through_the_background_loop(app, make_user, login_as, mod
         c.headers.update({"Authorization": f"Bearer {r.json()['token']}", "X-Terminal-Id": "t1"})
         a, b = _create(c, sid), _create(c, sid)
         deadline = time.monotonic() + 20
-        from sqlalchemy.exc import OperationalError
-
         rows: dict = {}
         while time.monotonic() < deadline:
-            try:
-                rows = {x["id"]: x["status"] for x in c.get(f"/api/lit-tasks?sessionId={sid}").json()}
-            except OperationalError:           # 测试用的内存库同一时刻只让一个连接碰一张表，撞上了再看一次
-                time.sleep(0.02)
-                continue
+            rows = {x["id"]: x["status"] for x in c.get(f"/api/lit-tasks?sessionId={sid}").json()}
             assert not (rows[a] in ("Running", "Stopping") and rows[b] in ("Running", "Stopping"))
             if rows[a] == rows[b] == "Done":
                 break

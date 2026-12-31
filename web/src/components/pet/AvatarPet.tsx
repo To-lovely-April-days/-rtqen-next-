@@ -5,7 +5,7 @@ import { Mascot } from './Mascot';
 import { ACTS, actOfTool } from './thinking';
 import type { Act } from './thinking';
 
-const QUIET = new Set(['plan', 'think', 'use_skill']);
+const QUIET = new Set(['plan', 'think', 'use_skill', 'load_skill', 'load']);
 
 export function AvatarPet({ steps, live, hasText, width = 28 }: { steps: AssistantStep[]; live: boolean; hasText: boolean; width?: number }) {
   if (!live) return <Mascot width={width} />;

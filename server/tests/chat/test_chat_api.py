@@ -626,3 +626,23 @@ def test_answer_listener_and_no_result_hints(chat, fake_goose, db, audit_rows):
     finally:
         service._answer_listeners.remove(listener)
         service._answer_listeners.remove(broken)
+
+
+def test_turn_end_listener_is_called_however_the_turn_ends(chat, fake_goose, monkeypatch):
+    """答完、出错、工具停下来问用户，都要叫；goose 停下来等批准的不算结束，批准了、做完才叫。"""
+    from app.modules.chat import service
+
+    ended: list[uuid.UUID] = []
+
+    def boom(sid):
+        raise RuntimeError("一块出错不耽误别的")
+
+    monkeypatch.setattr(service, "_turn_end_listeners", [boom, ended.append])
+    for question in ("你好", "出错", "先问用户"):
+        sid = uuid.UUID(ask(chat, question)[0][1]["sessionId"])
+        wait_until(lambda: ended == [sid])
+        ended.clear()
+    waiting = ask(chat, "请查资料：高压釜密封")[0][1]["sessionId"]
+    assert chat.get(f"/api/chat/pending?sessionId={waiting}").json()["ask"] and ended == []
+    ask(chat, "允许这一次", waiting)
+    wait_until(lambda: ended == [uuid.UUID(waiting)])

@@ -79,6 +79,8 @@ def seed(db: Session) -> None:
         id=new_id(), username=settings.seed_admin_username, display_name="系统管理员",
         password_hash=hash_password(settings.seed_admin_password),
         role_id=admin.id, company_id=company.id, created_at=utcnow(),
+        # 初始口令写在部署文件里，经手的人都看得到：第一次登录后先改掉（本机开发的开关开着时不用）
+        must_change_password=not settings.jwt_allow_insecure_dev_key,
     ))
     # 部署时给的配置（SEED_CONFIG）：第一次初始化直接写进 sys_config；以后改配置一律走界面
     for key, value in settings.seed_config.items():

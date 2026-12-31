@@ -1,6 +1,7 @@
 """全体测试共用的东西。用法见 server/README.md 的「写测试」一节。
 
 每个用例一个全新的 SQLite 内存库（已建表、已放好公司、内置角色、系统管理员）。
+加 ``--pg`` 就换成真的 PostgreSQL，每个用例一个全新的库，见 ``tests/dbs.py``。
 
 fixture：
 - ``app``            建好的 FastAPI 应用
@@ -23,6 +24,8 @@ import uuid
 
 # 要赶在 app.core.config 被引入之前定好
 os.environ.setdefault("JWT_SIGNING_KEY", "test-signing-key-0123456789-abcdefghij-XYZ")
+os.environ["JWT_ALLOW_INSECURE_DEV_KEY"] = "true"          # 本机开发的开关：测试用管理员的默认口令，也不要求先改
+os.environ["SEED_ADMIN_PASSWORD"] = "Admin@12345"
 os.environ.setdefault("PASSWORD_ITERATIONS", "1000")       # 口令哈希调小，测试跑得快
 os.environ.setdefault("AUDIT_STRICT", "true")              # 操作记录写不进去直接报错，免得悄悄丢
 os.environ.setdefault("DATABASE_URL", "sqlite+pysqlite:///:memory:")
@@ -38,20 +41,46 @@ from fastapi.testclient import TestClient  # noqa: E402
 from app.core import db as core_db  # noqa: E402
 from app.core.config import settings  # noqa: E402
 from app.core.kb_gateway import fake_kb  # noqa: E402
+from tests import dbs  # noqa: E402
 
 ADMIN_USERNAME = settings.seed_admin_username
 ADMIN_PASSWORD = settings.seed_admin_password
 DEFAULT_PASSWORD = "Passw0rd-test"
 
 
+# 要在好几个线程里同时用库的测试：真的起着后端（``live``）、开着应用的事件循环和后台任务（``chat_as``），
+# 或者自己标了 ``@pytest.mark.file_db`` 的。见下面 ``app``。
+_NEED_FILE_DB = {"live", "chat_as"}
+
+
+@pytest.fixture(autouse=True)
+def _no_login_locks():
+    """输错口令的次数记在内存里、整个进程共用：每个用例从零数起。"""
+    from app.modules.accounts import throttle
+
+    throttle.reset()
+    yield
+    throttle.reset()
+
+
 @pytest.fixture()
-def app():
-    core_db.init_engine(core_db.memory_url())
+def app(request):
+    """平时一个用例一个内存库（快）。但共用的内存库是整张表上锁，两个连接撞上时**当场**报 table is locked，
+    不会等——真的数据库（PostgreSQL，或者一个 SQLite 文件）都是等对方放手。所以后台线程和请求会同时碰库的测试换成
+    临时文件里的 SQLite，它撞上了会等（默认最多 5 秒），和正式环境一样；这时候还报锁就是代码真有毛病。"""
+    if not dbs.ON_PG and (request.node.get_closest_marker("file_db") or _NEED_FILE_DB & set(request.fixturenames)):
+        path = request.getfixturevalue("tmp_path_factory").mktemp("db") / "test.db"
+        core_db.init_engine(f"sqlite+pysqlite:///{path}")
+    else:
+        dbs.init_fresh()
     from app.main import create_app
 
     application = create_app()
     yield application
+    left = dbs.open_transactions()
     core_db.dispose_engine()
+    dbs.drop_used()
+    assert not left, "用完没有收尾的事务（PostgreSQL 上会一直占着锁和连接）：" + "；".join(left)
 
 
 @pytest.fixture()
@@ -205,9 +234,27 @@ def audit_rows(app):
     return _rows
 
 
+def pytest_addoption(parser):
+    parser.addoption("--pg", action="store_true", default=False,
+                     help="在真的 PostgreSQL 上跑：没给 TEST_DATABASE_URL 就用 pgserver 带的程序在本机临时起一个")
+
+
+def pytest_configure(config):
+    dbs.configure(config)
+
+
+def pytest_unconfigure(config):
+    dbs.unconfigure(config)
+
+
 def pytest_collection_modifyitems(config, items):
-    """标了 goose 的测试：本机没装 goose 就跳过。"""
+    """标了 goose 的测试：本机没装 goose 就跳过。sqlite_only / pg_only 按这次用的库跳过。"""
     from pathlib import Path
+
+    wrong = "sqlite_only" if dbs.ON_PG else "pg_only"
+    for item in items:
+        if wrong in item.keywords:
+            item.add_marker(pytest.mark.skip(reason="只在 SQLite 上测" if dbs.ON_PG else "要真的 PostgreSQL（加 --pg）"))
 
     goose = Path(__file__).resolve().parents[2] / "spike" / "goose" / "node_modules" / ".bin" / "goose"
     if goose.exists() or os.environ.get("GOOSE_BIN"):

@@ -299,11 +299,12 @@ def test_tools_stats_counts_last_week_from_audit(admin_client, db):
     from app.modules.accounts.models import AuditLog
     from datetime import timedelta
 
-    write_audit("tool.web_search", username="zhang", detail={"ms": 300})
-    write_audit("tool.web_search", "Failed", username="zhang", detail={"ms": 100})
+    write_audit("qa.tool", username="zhang", detail={"tool": "web_search", "ms": 300})
+    write_audit("qa.tool", "Failed", username="zhang", detail={"tool": "web_search", "ms": 100})
+    write_audit("tool.web_search", username="zhang", detail={"query": "x"})        # 工具自己另记的明细，不重复数
     write_audit("qa.tool", username="li", detail={"tool": "search_documents", "ms": 50})
     write_audit("tool.denied", "Denied", username="li")
-    write_audit("tool.open_webpage", username="old")
+    write_audit("qa.tool", username="old", detail={"tool": "open_webpage"})
     db.execute(AuditLog.__table__.update().where(AuditLog.username == "old").values(at=utcnow() - timedelta(days=8)))
     db.commit()
     s = admin_client.get("/api/ops/tools/stats").json()
@@ -340,9 +341,14 @@ def test_test_search_redacts_and_reports(admin_client, monkeypatch):
     assert r["ok"] is False and r["error"]
 
 
-def test_test_epo_without_keys(admin_client, set_config):
+def test_test_epo_without_keys(admin_client, set_config, monkeypatch):
     assert admin_client.post("/api/ops/tools/test-epo").json() == {"ok": False, "error": "还没填密钥"}
     set_config("assistant.epo_api_key", "k")
     set_config("assistant.epo_secret_api_key", "s")
-    r = admin_client.post("/api/ops/tools/test-epo").json()
-    assert r["ok"] in (True, False)
+    from app.tools import literature
+
+    tried = []
+    monkeypatch.setattr(literature, "check_patent_key", lambda key, secret: tried.append((key, secret)) or len(tried) == 1)
+    assert admin_client.post("/api/ops/tools/test-epo").json() == {"ok": True}
+    assert admin_client.post("/api/ops/tools/test-epo").json() == {"ok": False}
+    assert tried == [("k", "s"), ("k", "s")]

@@ -1,0 +1,60 @@
+# 门户的查询和报修不用登录，谁都能发请求，所以按来访地址限一下速：平均每秒 5 个，一下子最多攒 20 个。
+# 查资料每次都要用到公司的知识库，不限的话有人一直刷，同事的对话也会跟着慢。
+# 门户前面要是再加一层网关，这里看到的全是网关的地址，要改成按网关传来的真实地址限
+limit_req_zone $binary_remote_addr zone=portal:1m rate=5r/s;
+
+server {
+    listen 80;
+    server_name _;
+    root /usr/share/nginx/html;
+    index index.html;
+
+    # 门户只发几段文字，用不着大的请求
+    client_max_body_size 64k;
+
+    # 后端地址每次请求都重新查（Docker 内置 DNS，10 秒缓存）：后端容器重建后 IP 变了也连得对
+    resolver 127.0.0.11 valid=10s ipv6=off;
+    set $api_target ${API_TARGET};
+
+    limit_req_status 429;
+    error_page 429 = @busy;
+    location @busy {
+        default_type application/json;
+        return 429 '{"code":"TOO_MANY_REQUESTS","message":"操作太频繁了，请稍等一会儿再试"}';
+    }
+
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    # 这里是最外面一层，直接写来访的地址，不接着浏览器自己带来的往后加：
+    # 后端信这张网上传来的这一项，接着加的话外面的人就能伪造操作记录里的 IP
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_set_header X-Forwarded-Proto $scheme;
+
+    # 门户接口白名单：匿名查询和报修（/api/portal）、登录（只有这一个地址）、客户自助（/api/customer）。
+    # 内网其余接口（包括 /api/auth 下的注册、职位清单）在这层直接拒绝，不透传。
+    location ^~ /api/portal/ {
+        limit_req zone=portal burst=20 nodelay;
+        proxy_pass $api_target;
+    }
+    location = /api/auth/login {
+        limit_req zone=portal burst=20 nodelay;
+        proxy_pass $api_target;
+    }
+    location ^~ /api/customer/ {
+        limit_req zone=portal burst=20 nodelay;
+        proxy_pass $api_target;
+    }
+    location /api/ {
+        return 404;
+    }
+
+    # 入口页不缓存：更新后打开就是新版本
+    location = /index.html {
+        add_header Cache-Control "no-cache";
+    }
+
+    location / {
+        try_files $uri $uri/ /index.html;
+    }
+}

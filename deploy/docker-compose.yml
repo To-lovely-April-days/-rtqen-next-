@@ -14,6 +14,8 @@
 #   browser  内置浏览器（Chromium）        searxng  联网搜索（SearXNG）
 # 另外两个各有自己的开关：--profile dwsim（流程模拟）、--profile imagegen（画图，要显卡）。
 #
+# 客户门户也有自己的开关：--profile portal（端口 8380）。
+#
 # 「每人一个容器」那种跑 goose 的办法，要再叠一个文件：docker-compose.docker-runner.yml（见 README）。
 #
 # 端口（都能在 .env 里改）：
@@ -47,9 +49,10 @@ services:
   server:
     build:
       context: ../server
-      # 取 goose 的脚本（和事先放好的 goose 包）在 deploy/goose-dist 里
+      # 取 goose 的脚本（和事先放好的 goose 包）在 deploy/goose-dist 里；系统自带的技能和规矩在仓库根的 skills/ 里
       additional_contexts:
         goose-dist: ./goose-dist
+        skills: ../skills
       args:
         PY_IMAGE: ${PY_IMAGE:-docker.m.daocloud.io/library/python:3.12-slim-trixie}
         PIP_INDEX: ${PIP_INDEX:-https://pypi.tuna.tsinghua.edu.cn/simple}
@@ -71,15 +74,17 @@ services:
       SEED_ADMIN_PASSWORD: ${SEED_ADMIN_PASSWORD:?请在 deploy/.env 里填 SEED_ADMIN_PASSWORD（系统管理员的初始口令）}
       # goose 找我们自己的工具走这个地址。goose 和后端在同一个容器里，所以是容器里面的 8080（后端代码里的默认值 8290 是给本机开发用的）
       STEWARD_MCP_URL: ${STEWARD_MCP_URL:-http://127.0.0.1:8080/mcp}
-      # 系统自带的技能和每条对话都要守的规矩（仓库根的 skills/）。后端镜像里没有这个文件夹，下面挂进来
+      # 系统自带的技能和每条对话都要守的规矩：构建时已经装进镜像的这个位置（改了 skills/ 要重新构建 server）
       SKILLS_DIR: /app/skills
+      # 只信界面（nginx）那张网上传来的来访地址。跑代码的容器在另一张网上，冒充不了
+      FORWARDED_ALLOW_IPS: ${RTQEN_FRONT_SUBNET:-172.31.90.0/24}
+      # 跑代码的容器、内置浏览器那两张网来的请求，后端一概不接（只有后端找它们，没有它们找后端的道理）
+      BLOCKED_CLIENT_NETS: ${RTQEN_SANDBOX_SUBNET:-172.31.92.0/24},${RTQEN_BROWSER_SUBNET:-172.31.93.0/24}
       # 流程模拟（dwsim）那个容器的口令，两边要一致
       DWSIM_TOKEN: ${DWSIM_TOKEN:-rtqen-dwsim-change-me}
     volumes:
       # 上传的文件、每个人的 goose 数据和工作文件夹、备份
       - server-data:/app/data
-      # 系统自带的技能（只读）。改了技能文件之后重启后端就生效，不用重新构建镜像
-      - ../skills:/app/skills:ro
       # 流程模拟要读写的文件（和 dwsim 容器共用）
       - dwsim-files:/dwsim-files
     # 容器里要连服务器本机上的东西（公司模型 8000–8003、RAGFlow 9380）时，地址写 host.docker.internal
@@ -88,6 +93,7 @@ services:
     networks:
       default: {}
       sandbox: {}
+      browser: {}
     ports:
       - "${API_BIND:-127.0.0.1}:${API_PORT:-8290}:8080"
     healthcheck:
@@ -121,6 +127,33 @@ services:
       retries: 6
     restart: unless-stopped
 
+  # ── 客户门户（可选）──
+  # 给客户用的那几页：查公开资料、报修、查进度，不用登录也能用。默认不启动，要用时加 --profile portal。
+  # 这一层只把门户用得到的接口转给后端，别的一律 404（见 portal/nginx.conf.template）
+  portal:
+    build:
+      context: ../portal
+      args:
+        NODE_IMAGE: ${NODE_IMAGE:-docker.m.daocloud.io/library/node:22-alpine}
+        NGINX_IMAGE: ${NGINX_IMAGE:-docker.m.daocloud.io/library/nginx:1.27-alpine}
+        NPM_REGISTRY: ${NPM_REGISTRY:-https://registry.npmmirror.com}
+    image: rtqen-portal
+    profiles: [portal]
+    depends_on:
+      server:
+        condition: service_healthy
+    environment:
+      API_TARGET: "http://server:8080"
+    ports:
+      - "8380:80"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1/index.html || exit 1"]
+      interval: 10s
+      timeout: 3s
+      start_period: 10s
+      retries: 6
+    restart: unless-stopped
+
   # ── 助手的工具容器（可选）──
   # 从 deploy/sandbox、office、browser 里的文件构建（这几个文件夹是从老系统原样搬来的），镜像名带 rtqen 前缀。
   # 和老系统正在跑的那几个互不相干：老系统停掉，新系统不受影响；代价是多占一份内存。
@@ -129,7 +162,9 @@ services:
   # 后端在容器里用这些地址找它们（都是系统设置里的默认值，不用另外配）：
   #   http://sandbox:8000  http://office:3000  http://browser:8100  http://searxng:8080
   sandbox:
-    # 跑代码的隔离环境：不接外网、文件系统只读、去掉全部特权、限 CPU / 内存 / 进程数
+    # 跑代码的隔离环境：不接外网、文件系统只读、限 CPU / 内存 / 进程数。
+    # 大家的代码都在这一个容器里跑，靠每次运行换一个用户编号互相隔开。换用户要容器里的 root 和下面 cap_add 那六项；
+    # 用户的代码自己一项特权都没有（见 sandbox/server.py 开头）
     build:
       context: ./sandbox
       args:
@@ -143,8 +178,10 @@ services:
       - /tmp:size=512m,mode=1777          # 做文件时附件和做好的文件都放这里
     mem_limit: 2g
     cpus: 1.5
-    pids_limit: 128
+    pids_limit: 512                       # 同时最多跑 4 份，每份最多 100 个进程
+    init: true                            # 收掉用户代码留下的僵尸进程
     cap_drop: [ALL]
+    cap_add: [SETUID, SETGID, CHOWN, DAC_OVERRIDE, FOWNER, KILL]
     security_opt: ["no-new-privileges:true"]
     restart: unless-stopped
 
@@ -166,7 +203,8 @@ services:
     restart: unless-stopped
 
   browser:
-    # 内置浏览器（Chromium + Playwright）
+    # 内置浏览器（Chromium + Playwright）。单独一张网，上面只有它和后端：够不着数据库、搜索、转 PDF 那几个。
+    # 它要上外网，网页能指挥它往哪连，所以每个连接都先过 browser/egress.py：只连公网地址
     build:
       context: ./browser
       args:
@@ -174,6 +212,7 @@ services:
         PIP_INDEX: ${PIP_INDEX:-https://pypi.tuna.tsinghua.edu.cn/simple}
     image: rtqen-browser
     profiles: [tools]
+    networks: [browser]
     environment:
       MAX_SESSIONS: ${BROWSER_MAX_SESSIONS:-4}     # 同时开几个浏览器（一个对话一个）
       MAX_TABS: ${BROWSER_MAX_TABS:-8}             # 每个对话最多几个网页
@@ -231,9 +270,29 @@ services:
     restart: unless-stopped
 
 networks:
-  # 跑代码的容器只接这张网，这张网出不了外网；后端同时接默认网和这张网
+  # 界面、后端、数据库那张网。网段固定下来，后端才写得出「只信这张网上传来的来访地址」。
+  # 和服务器上别的网段撞了就在 .env 里换；已经起过的话要先 docker compose down 再 up（数据卷不受影响）
+  default:
+    ipam:
+      config:
+        - subnet: ${RTQEN_FRONT_SUBNET:-172.31.90.0/24}
+
+  # 跑代码的容器只接这张网，这张网出不了外网；后端同时接默认网和这张网。
+  # 光有 internal 还不够：Docker 仍会在服务器这一头给它一个网关地址，容器够得着服务器上听在 0.0.0.0 的东西（SSH、模型……）。
+  # gateway_mode_ipv4=isolated 把这个地址去掉，要 Docker 28 以上。低于 28 的看 README「Docker 版本」那一段
   sandbox:
     internal: true
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: ${SANDBOX_GATEWAY_MODE:-isolated}
+    ipam:
+      config:
+        - subnet: ${RTQEN_SANDBOX_SUBNET:-172.31.92.0/24}
+
+  # 内置浏览器的网：上得了外网，上面只有浏览器和后端
+  browser:
+    ipam:
+      config:
+        - subnet: ${RTQEN_BROWSER_SUBNET:-172.31.93.0/24}
 
 volumes:
   pgdata:

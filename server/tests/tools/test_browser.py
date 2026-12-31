@@ -251,3 +251,104 @@ def test_browser_container_down_is_reported(run_tool, make_user, services_http):
     services_http(down)
     r = run_tool(make_user(), "browser_open", {"url": "https://www.hd-steel.com/"})
     assert r.is_error and "内置浏览器连不上" in text_of(r)
+
+
+# ── 按回车 = 提交（以前只有「点」会先问）──────────────────
+
+ORDER = {"tab": "t1", "url": "https://shop.example.com/order", "title": "下单", "text": "下单", "tables": [], "focus": "1",
+         "elements": [{"n": 1, "tag": "input", "type": "text", "name": "数量", "field": "qty", "form": "post", "focused": True, "inView": True},
+                      {"n": 2, "tag": "input", "type": "search", "name": "搜商品", "field": "s", "form": "unset", "inView": True},
+                      {"n": 3, "tag": "input", "type": "password", "name": "登录密码", "field": "pwd", "form": "post", "inView": True}]}
+
+
+def _page(monkeypatch, focus: int | None = 1, **changes):
+    page = json.loads(json.dumps(ORDER))
+    for e in page["elements"]:
+        e["focused"] = e["n"] == focus
+        if e["n"] == 1:
+            e.update(changes)
+    page["focus"] = str(focus or "")
+    monkeypatch.setattr("tests.tools.test_browser.PAGE", page)
+
+
+@pytest.mark.parametrize("args", [{"action": "type", "n": 1, "text": "5", "submit": True},
+                                  {"action": "press", "text": "Enter"}, {"action": "press"},
+                                  {"action": "press", "text": "NumpadEnter"}, {"action": "press", "text": "Control+Enter"}])
+def test_enter_outside_a_search_box_waits_for_the_user(run_tool, make_user, browser, say, monkeypatch, args):
+    _page(monkeypatch)
+    user = make_user()
+    run_tool(user, "browser_open", {"url": "https://shop.example.com/order"})
+    asked = run_tool(user, "browser_act", args)
+    assert browser.acts() == [] and "这一下还没有做" in text_of(asked)
+    label = rtqen(asked)["ask"]["options"][0]["label"]
+    assert label.startswith("确认在 [1]「数量」里")
+    registry.begin_turn(user.id, "s1")
+    say(label)
+    done = run_tool(user, "browser_act", args)
+    (act,) = browser.acts()
+    assert act["action"] == args["action"] and act["submit"] is args.get("submit", False)
+    assert text_of(done).startswith("用户确认了，系统已在 [1]「数量」里")
+
+
+def test_enter_in_a_search_box_goes_straight_through(run_tool, make_user, browser, say, monkeypatch):
+    _page(monkeypatch, focus=2)
+    user = make_user()
+    run_tool(user, "browser_open", {"url": "https://shop.example.com/order"})
+    run_tool(user, "browser_act", {"action": "type", "n": 2, "text": "316L", "submit": True})
+    run_tool(user, "browser_act", {"action": "press", "text": "Enter"})
+    assert len(browser.acts()) == 2
+    # 搜索词里带着项目编号、金额：和联网搜索一样，不能直接送出去
+    r = run_tool(user, "browser_act", {"action": "type", "n": 2, "text": "P-2025-001 120万元", "submit": True})
+    assert len(browser.acts()) == 2 and rtqen(r)["ask"]
+
+
+def test_filling_and_paging_keys_do_not_ask(run_tool, make_user, browser, say, monkeypatch):
+    _page(monkeypatch)
+    user = make_user()
+    run_tool(user, "browser_open", {"url": "https://shop.example.com/order"})
+    for args in ({"action": "type", "n": 1, "text": "5"}, {"action": "press", "text": "Tab"}, {"action": "press", "text": "Shift+Tab"},
+                 {"action": "press", "text": "PageDown"}, {"action": "press", "text": "Escape"}, {"action": "press", "text": "5"}):
+        assert "ask" not in rtqen(run_tool(user, "browser_act", args)), args
+    assert len(browser.acts()) == 6
+
+
+def test_keys_into_a_password_box_are_refused(run_tool, make_user, browser, say, monkeypatch):
+    _page(monkeypatch, focus=3)
+    user = make_user()
+    run_tool(user, "browser_open", {"url": "https://shop.example.com/order"})
+    assert "助手不填" in text_of(run_tool(user, "browser_act", {"action": "press", "text": "a"}))
+    assert browser.acts() == []
+
+
+def test_page_that_changed_while_waiting_is_asked_again(run_tool, make_user, browser, say, monkeypatch):
+    """用户确认的是「数量」里按回车；回话之前页面换了，同一个编号成了别的东西：重新问，不能照旧做。"""
+    _page(monkeypatch)
+    user = make_user()
+    run_tool(user, "browser_open", {"url": "https://shop.example.com/order"})
+    args = {"action": "type", "n": 1, "text": "5", "submit": True}
+    label = rtqen(run_tool(user, "browser_act", args))["ask"]["options"][0]["label"]
+    _page(monkeypatch, name="转账金额")
+    registry.begin_turn(user.id, "s1")
+    say(label)
+    again = run_tool(user, "browser_act", args)
+    assert browser.acts() == [] and "转账金额" in rtqen(again)["ask"]["question"]
+
+
+@pytest.mark.parametrize("over, ok", [
+    ({"type": "search"}, True), ({"role": "searchbox"}, True), ({"form": "search unset"}, True),
+    ({"form": "get", "field": "wd"}, True), ({"form": "get", "name": "搜索产品"}, True),
+    ({"form": "get", "field": "qty"}, False), ({"form": "unset", "field": "q"}, False), ({"form": ""}, False),
+    ({"type": "search", "form": "post"}, False), ({"form": "search post"}, False),
+])
+def test_what_counts_as_a_search_box(over, ok):
+    e = rules.PageElement(n=1, tag="input", type="text", name="数量", form="")
+    for k, v in over.items():
+        setattr(e, k, v)
+    assert rules.is_search_box(e) is ok
+
+
+def test_unknown_focus_is_asked():
+    page = rules.parse({**ORDER, "elements": [], "focus": "iframe"})
+    assert rules.judge_press("Enter", page)[0] == rules.CONFIRM
+    assert rules.judge_press("Space", page)[0] == rules.CONFIRM
+    assert rules.judge_press("ArrowDown", page)[0] == rules.ALLOW

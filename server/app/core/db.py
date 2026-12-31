@@ -8,13 +8,15 @@
 """
 from __future__ import annotations
 
+import asyncio
 import json
+import math
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import JSON, DateTime, MetaData, create_engine, event
 from sqlalchemy.dialects.postgresql import JSONB
@@ -22,8 +24,12 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 from sqlalchemy.pool import QueuePool, StaticPool
 from sqlalchemy.types import TypeDecorator
+from starlette.requests import HTTPConnection
 
 from app.core.config import settings
+
+if TYPE_CHECKING:
+    from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 # 约束和索引的名字沿用老库的起法（pk_app_user、ix_app_user_username）
 NAMING = {
@@ -82,9 +88,11 @@ def strip_nul(s: str) -> str:
 
 
 def clean_nul(value: Any) -> Any:
-    """把一个值里所有字符串的 0x00 去掉（字典、列表往里走）。没有就原样返回。"""
+    """把一个值里 PostgreSQL 存不了的去掉（字典、列表往里走）：字符串里的 0x00、不是数的数。没有就原样返回。"""
     if isinstance(value, str):
         return value.replace("\0", "") if "\0" in value else value
+    if isinstance(value, float) and not math.isfinite(value):
+        return None          # JSON 里没有 NaN、无穷大：SQLite 照存，PostgreSQL 的 jsonb 直接报错
     if isinstance(value, dict):
         return {clean_nul(k): clean_nul(v) for k, v in value.items()}
     if isinstance(value, (list, tuple)):
@@ -135,6 +143,10 @@ def _install_listeners(engine: Engine) -> None:
 
 # ── 连接和会话 ───────────────────────────────────────────
 
+# PostgreSQL 的连接池：平时留 10 个，忙的时候最多 60 个。同时干活的线程有 40 来个，每个手里一个、记操作记录时再临时要一个，
+# 所以总数要明显多过 40，不然会互相等死；又要少于 PostgreSQL 的 max_connections（默认 100），给备份和手工连库留几个。
+POOL_SIZE, POOL_OVERFLOW = 10, 50
+
 _engine: Engine | None = None
 _factory: sessionmaker[Session] | None = None
 _anchor = None  # 内存库要一直留一个连接开着，不然库就没了
@@ -162,6 +174,7 @@ def init_engine(url: str | None = None) -> Engine:
                 Path(path).parent.mkdir(parents=True, exist_ok=True)
     else:
         kwargs["pool_pre_ping"] = True
+        kwargs["pool_size"], kwargs["max_overflow"] = POOL_SIZE, POOL_OVERFLOW
     engine = create_engine(url, **kwargs)
     _install_listeners(engine)
     if memory_shared:
@@ -196,9 +209,14 @@ def new_session() -> Session:
     return _factory()
 
 
-def get_db() -> Iterator[Session]:
+_SCOPE_KEY = "rtqen.db_sessions"
+
+
+def get_db(conn: HTTPConnection = None) -> Iterator[Session]:  # type: ignore[assignment]  # conn 由 FastAPI 给
     """FastAPI 依赖：``db: Session = Depends(get_db)``。不自动提交。"""
     db = new_session()
+    if conn is not None:
+        conn.scope.setdefault(_SCOPE_KEY, []).append(db)     # 开始往外发回答时由 ReleaseDbMiddleware 收尾
     try:
         yield db
     except Exception:
@@ -206,6 +224,32 @@ def get_db() -> Iterator[Session]:
         raise
     finally:
         db.close()
+
+
+class ReleaseDbMiddleware:
+    """开始往外发回答的那一刻，就把这个请求的事务收掉、连接还回池里。
+
+    FastAPI 要等整个回答发完才收 ``get_db``：对话的流要发几分钟，大文件碰上慢的网也要很久，这期间一直占着一个连接和
+    一个没收尾的事务，几十个人同时用连接就占满了。没提交的改动本来最后也是丢掉，这里只是早一点丢。
+    发流的过程中再用这个会话也行，它会重新要一个连接。
+    """
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        async def release_then_send(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                for db in scope.get(_SCOPE_KEY, ()):
+                    if db.in_transaction():
+                        await asyncio.to_thread(db.rollback)
+            await send(message)
+
+        await self.app(scope, receive, release_then_send)
 
 
 @contextmanager

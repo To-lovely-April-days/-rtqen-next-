@@ -149,9 +149,9 @@ def test_search_cases_finds_shared_library_on_a_node_without_local_rows(auth_cli
     with core_db.session_scope() as s:
         s.execute(delete(FaultCase))
     monkeypatch.setattr(settings, "node_is_headquarters", False)
-    real_shape = [{"id": d["id"], "name": f"{d['name']} [{d['key']}]"} for d in kb.list_datasets()]
-    assert any(d["name"].endswith(f"[{kbpush.SHARED_KEY}]") for d in real_shape)
-    monkeypatch.setattr(kb, "list_datasets", lambda: real_shape)
+    before = set(kb.datasets)
+    assert kb.find_dataset(kbpush.SHARED_KEY) in before
 
     text = text_of(run_tool(user.user, "search_cases", {"query": "联轴器 紧固"}))
     assert "【故障案例 NJ-2026-0008】" in text and "来源公司：南京公司" in text
+    assert set(kb.datasets) == before                      # 只是查，没有建出空库

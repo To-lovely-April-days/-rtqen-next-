@@ -155,6 +155,9 @@ def current_user(request: Request, db: Session = Depends(get_db)) -> CurrentUser
         db, user_id, session_id=session_id, path=request.url.path,
         ip=client_ip(request), terminal_id=request.headers.get("X-Terminal-Id"),
     )
+    # 认完人就把连接还回去（到这里只读过）：后面可能要排队等线程、等模型几十秒，捏着连接会把连接池占满。
+    # 用 commit 不用 rollback，是因为 rollback 会让已经读出来的东西作废、下次用又要重查
+    db.commit()
     request.state.current_user = me
     return me
 

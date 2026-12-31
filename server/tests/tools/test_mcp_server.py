@@ -152,3 +152,16 @@ async def test_tool_can_be_switched_off_in_settings(mcp, make_user, tool_token, 
         assert "web_search" not in names and "open_webpage" not in names and "show_table" in names
         r = await client.call_tool("web_search", {"query": "哈氏合金"})
         assert r.is_error and "没有开启" in text_of(r)
+
+
+def test_every_tool_call_leaves_one_audit_row(run_tool, make_user, audit_rows):
+    """后台「助手工具」页数的就是这个：每次真的干了活的调用记一条，带工具名、用时；没让用的、参数不对的不算。"""
+    user = make_user(permissions=["qa.internal"])
+    run_tool(user, "calculate", {"expression": "1+1"})
+    run_tool(user, "calculate", {})
+    run_tool(user, "没有这个工具", {})
+    (row,) = audit_rows("qa.tool")
+    assert row.result == "Success" and row.username == user.username and row.target_type == "qa_session"
+    assert row.detail["tool"] == "calculate" and row.detail["ms"] >= 0 and '"1+1"' in row.detail["args"]
+    run_tool(user, "calculate", {"expression": "1+"})
+    assert audit_rows("qa.tool")[-1].result == "Failed"

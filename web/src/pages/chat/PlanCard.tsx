@@ -11,7 +11,7 @@ import { Btn, Tag } from '../../components/Kit';
 import { ProcessCard, processSummary } from './ToolCards';
 
 // 列计划、思考、翻看技能不挂在步骤下面给用户看
-const QUIET = new Set(['plan', 'think', 'use_skill']);
+const QUIET = new Set(['plan', 'think', 'use_skill', 'load_skill', 'load']);
 
 /** 每秒走一下的「现在」（只在进行中走）。 */
 function useNow(on: boolean) {

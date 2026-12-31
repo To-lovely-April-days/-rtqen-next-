@@ -37,7 +37,7 @@ from app.core.deps import CurrentUser, current_user, require_permission
 from app.core.errors import ApiError
 from app.core.kb_gateway import KbGateway, get_kb_gateway
 from app.modules.accounts.permissions import PermissionKeys as P
-from app.modules.documents import kbsync, publish, retrieval, review, service, wiring
+from app.modules.documents import kbsync, kbview, publish, retrieval, review, service, wiring
 from app.modules.documents.schemas import (
     DocIdsBody, KbCreateBody, KbUpdateBody, PublishDraftBody, PublishWithdrawBody, RejectBody,
     ReparseBody, RetrieveBody,
@@ -218,9 +218,10 @@ def unwithdraw_document(doc_id: uuid.UUID, me: CurrentUser = Depends(current_use
 
 
 @doc_router.get("/{doc_id}/chunks")
-def document_chunks(doc_id: uuid.UUID, db: Session = Depends(get_db)):
-    service.get_document(db, doc_id)
-    raise ApiError.not_ready("分块在知识库那边，这里还看不了")
+def document_chunks(doc_id: uuid.UUID, me: CurrentUser = Depends(current_user), db: Session = Depends(get_db),
+                    kb: KbGateway = Depends(get_kb_gateway)):
+    """解析出来的分块（资料管理的对照预览页右边那一栏）。分块存在知识库那边，现取；只能看，不能改。"""
+    return kbview.chunk_rows(kb, service.ensure_doc_access(db, me, doc_id, "doc.chunks"))
 
 
 @doc_router.delete("/{doc_id}", status_code=204)
@@ -245,17 +246,18 @@ def download(doc_id: uuid.UUID, me: CurrentUser = Depends(current_user), db: Ses
 
 
 @files_router.get("/{doc_id}/images")
-def list_images(doc_id: uuid.UUID, me: CurrentUser = Depends(current_user), db: Session = Depends(get_db)):
-    """文档里的图。图现在在知识库那边，这里先核权限、回空清单（界面照常显示原文）。"""
-    service.ensure_doc_access(db, me, doc_id, "doc.images")
-    return []
+def list_images(doc_id: uuid.UUID, me: CurrentUser = Depends(current_user), db: Session = Depends(get_db),
+                kb: KbGateway = Depends(get_kb_gateway)):
+    """文档里的图：知识库给分块配的图。先核权限；知识库问不到就回空清单（界面照常显示原文）。"""
+    return kbview.image_rows(kb, service.ensure_doc_access(db, me, doc_id, "doc.images"))
 
 
 @files_router.get("/{doc_id}/images/{image_id}")
-def open_image(doc_id: uuid.UUID, image_id: int, me: CurrentUser = Depends(current_user),
-               db: Session = Depends(get_db)):
-    service.ensure_doc_access(db, me, doc_id, "doc.image_view")
-    raise ApiError.rule("IMAGE_NOT_FOUND", "图片不存在")
+def open_image(doc_id: uuid.UUID, image_id: str, me: CurrentUser = Depends(current_user),
+               db: Session = Depends(get_db), kb: KbGateway = Depends(get_kb_gateway)) -> Response:
+    """取一张图。知识库那边的地址要带密钥，不能给浏览器，所以由后端代取；只给这份文件自己的图。"""
+    data, content_type = kbview.open_image(kb, service.ensure_doc_access(db, me, doc_id, "doc.image_view"), image_id)
+    return Response(content=data, media_type=content_type, headers={"Cache-Control": "private, max-age=3600"})
 
 
 # ═══ /api/my-files（员工自己的文件）═══════════════════════
@@ -330,7 +332,7 @@ publish_router = APIRouter(prefix="/api/publish", tags=["publish"],
 def publish_draft(body: PublishDraftBody, me: CurrentUser = Depends(current_user), db: Session = Depends(get_db),
                   kb: KbGateway = Depends(get_kb_gateway), storage: FileStorage = Depends(get_storage)):
     """建发布草稿：复制 → 单独送去读 → 确认后才对外可见。"""
-    return publish.create_draft(db, me, kb, storage, body.doc_id)
+    return publish.create_draft(db, me, kb, storage, body.doc_id, body.confirm_confidential)
 
 
 @publish_router.post("/{record_id}/confirm", status_code=204)

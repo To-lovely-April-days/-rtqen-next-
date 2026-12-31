@@ -126,12 +126,6 @@ def _price_tools_on(me: Any, db: Any) -> bool:
     return prices_api() is not None and can_view_prices(me, db)
 
 
-def _audit_tool(ctx: ToolContext, tool_name: str, **more: Any) -> None:
-    # 价格库总览里「近 30 天助手查了几次」按这个数
-    ctx.db.commit()
-    write_audit("qa.tool", user=ctx.me, target_type="qa_session", target_id=str(ctx.session_id), detail={"tool": tool_name, **more})
-
-
 @tool(
     "search_prices", label="查价格",
     description="在公司价格库（采购进价）里查价格：原材料（管、棒、板、封头、焊材）、标准件（接头、阀门）、仪表等。"
@@ -159,7 +153,6 @@ def search_prices(ctx: ToolContext, args: dict) -> ToolOutcome:
         hits = list(api.search(ctx.db, ctx.me, query, 12) or [])
         if supplier:
             hits = [h for h in hits if supplier.lower() in str(_g(h, "supplier") or "").lower()]
-    _audit_tool(ctx, "search_prices", query=clip(query, 100), hits=len(hits))
     if not hits:
         return ToolOutcome(f"价格库里没有查到「{query}」。可以换个说法（材质 + 品名，如「316L 管」），或者告诉用户价格库里没有这一项、需要找采购询价。",
                            summary="没查到", detail=query, empty=True)
@@ -298,7 +291,6 @@ def cost_estimate(ctx: ToolContext, args: dict) -> ToolOutcome:
     card = {"kind": "estimate", "title": title, "subtitle": clip(arg_str(args, "subtitle") or "", 60), "groups": groups,
             "total": {"taxLow": float(total_low), "taxHigh": float(total_high), "netLow": float(round(net_low, 2)), "netHigh": float(round(net_high, 2))},
             "priced": priced, "count": count, "oldest": _date(oldest) or None, "stale": stale}
-    _audit_tool(ctx, "cost_estimate", lines=count, priced=priced)
     text = f"估算表已显示给用户：材料合计含税 {money(total_low, total_high)} 元（未税 {money(round(net_low, 2), round(net_high, 2))} 元），{count} 项里算了 {priced} 项。"
     if problems:
         text += f"\n没算进去的：{'；'.join(problems)}。单位对不上的请改用计价单位重新调用 cost_estimate；没有价格的在回答里说明需要询价。"

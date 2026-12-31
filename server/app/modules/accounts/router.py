@@ -23,6 +23,8 @@ from app.modules.accounts.schemas import (
 
 # ── /api/auth ────────────────────────────────────────────
 
+ENTRY_HEADER = "X-Rtqen-Entry"
+
 auth_router = APIRouter(prefix="/api/auth", tags=["auth"])
 
 
@@ -30,7 +32,10 @@ auth_router = APIRouter(prefix="/api/auth", tags=["auth"])
 def login(body: LoginBody, request: Request, db: Session = Depends(get_db)):
     """匿名接口：被顶下线的人带着失效的令牌也能重新登录。失败是 401，带原因代号。"""
     terminal_id = body.terminal_id or request.headers.get("X-Terminal-Id") or "unknown"
-    return service.login(db, body.username, body.password, terminal_id, body.terminal_name, client_ip(request))
+    # 客户门户的 nginx 会带上这个头（写死的，来访的人改不了）；别处自己带上它只会让自己登不了员工账号
+    portal = (request.headers.get(ENTRY_HEADER) or "").strip().lower() == "portal"
+    return service.login(db, body.username, body.password, terminal_id, body.terminal_name, client_ip(request),
+                         portal=portal)
 
 
 @auth_router.post("/change-password")

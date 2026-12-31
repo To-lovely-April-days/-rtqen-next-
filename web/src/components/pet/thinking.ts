@@ -38,15 +38,15 @@ export const SAY_EVERY_MS = 4000;
 const sayOf = (act: Act, now: number) => { const l = SAYS[act]; return l[Math.floor(now / SAY_EVERY_MS) % l.length]; };
 
 const TOOL_ACT: Record<string, Act> = {
-  search_documents: 'read', read_document: 'read', search_standards: 'read', search_literature: 'read',
+  search_knowledge: 'read', search_cases: 'read', hazard_lookup: 'read', search_documents: 'read', read_document: 'read', search_standards: 'read', search_literature: 'read',
   read_attachments: 'read', list_catalog: 'read', translate_file: 'read',
   propose_lit_task: 'read',
-  make_image: 'write',
+  make_image: 'write', make_ppt: 'write', show_table: 'write', show_block: 'write',
   search_prices: 'mag', query_projects: 'mag', view_image: 'mag', ocr_image: 'mag', compare_documents: 'mag',
-  calculate: 'calc', convert_unit: 'calc', run_python: 'calc', cost_estimate: 'calc',
-  web_search: 'web', fetch_url: 'web', chemical_info: 'web', dingtalk_org: 'web', erp_materials: 'web',
+  calculate: 'calc', convert_unit: 'calc', run_python: 'calc', cost_estimate: 'calc', process_sim: 'calc',
+  web_search: 'web', open_webpage: 'web', fetch_url: 'web', chemical_info: 'web', dingtalk_org: 'web', erp_materials: 'web',
   ask_user: 'ask', inquiry_form: 'ask',
-  use_skill: 'read',
+  use_skill: 'read', load_skill: 'read',
   browser_open: 'web', browser_read: 'web', browser_act: 'web', browser_look: 'mag',
 };
 
@@ -82,7 +82,7 @@ export function pickAct(live: Live, now: number): { act: Act; say: string; sub: 
   if (running) {
     const act = TOOL_ACT[running.tool] ?? 'read';
     const say = act === 'mag' ? MAG_SAY[running.tool] ?? ACTS.mag.say
-      : running.tool === 'read_document' ? '追本溯源 · 翻开原文看' : running.tool === 'use_skill' ? '温故知新 · 翻翻经验' : sayOf(act, now);
+      : running.tool === 'read_document' ? '追本溯源 · 翻开原文看' : ['use_skill', 'load_skill'].includes(running.tool) ? '温故知新 · 翻翻经验' : sayOf(act, now);
     return { act, say, sub: short(running.detail) };
   }
   const last = steps[steps.length - 1];

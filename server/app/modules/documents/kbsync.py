@@ -255,7 +255,8 @@ def _retry_waiting(db: Session, kb: KbGateway, storage: FileStorage, limit: int,
         doc = db.scalar(select(Document).where(
             Document.id == doc_id, Document.parse_status == ParseStatus.WAITING,
             Document.review == ReviewStatus.APPROVED)
-            .with_for_update(skip_locked=True).execution_options(populate_existing=True))
+            .with_for_update(skip_locked=True, of=Document)      # 只锁资料：连带查出来的资料库是外连接，PostgreSQL 不让锁
+            .execution_options(populate_existing=True))
         if doc is None:
             db.commit()
             continue

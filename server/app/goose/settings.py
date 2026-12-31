@@ -6,7 +6,7 @@
 |---|---|---|
 | ``GOOSE_BIN`` | 自动找 | goose 程序的路径。不给就依次找：PATH 里的 goose、仓库里 spike/goose 装的那份 |
 | ``GOOSE_ROOT`` | ``./data/goose`` | 每人一份的数据放哪：``<这里>/<账号编号>/root``（goose 自己的数据）和 ``/work``（工作文件夹） |
-| ``GOOSE_RUNNER`` | ``local`` | ``local`` = 本机进程；``docker`` = 每人一个容器（还没做） |
+| ``GOOSE_RUNNER`` | ``local`` | ``local`` = 本机进程；``docker`` = 每人一个容器（``docker_runner.py``，设置是 ``GOOSE_DOCKER_*``；没在真的 Docker 上跑过） |
 | ``GOOSE_PROVIDER`` | ``openai`` | 公司模型按 OpenAI 兼容接口接 |
 | ``OPENAI_HOST`` | 空 | 公司模型的地址，如 ``http://10.0.0.5:8000`` |
 | ``OPENAI_API_KEY`` | 空 | 公司模型的密钥 |
@@ -17,7 +17,7 @@
 | ``GOOSE_START_TIMEOUT`` | ``30`` | 等 goose 起来最多几秒 |
 | ``GOOSE_DEVELOPER_TOOLS`` | 空 | goose 自带的「跑命令、写文件」开哪几个，逗号隔开（如 ``shell,write``）。空着就不开。**只在隔离环境里开** |
 | ``STEWARD_MCP_URL`` | ``http://127.0.0.1:8290/mcp`` | 我们自己的工具（app/tools）对 goose 的地址。默认按本机开发的 8290 端口；后端听在别的端口（容器里是 8080）就必须配 |
-| ``SKILLS_DIR`` | 仓库根的 ``skills/`` | 系统自带的技能（``<代号>/SKILL.md``）和每条对话都要守的规矩（``_system/规矩.md``）放哪。镜像里要把这个文件夹带上 |
+| ``SKILLS_DIR`` | 仓库根的 ``skills/`` | 系统自带的技能（``<代号>/SKILL.md``）和每条对话都要守的规矩（``_system/规矩.md``）放哪。镜像里是 ``/app/skills`` |
 | ``CHAT_MAX_RUNNING`` | ``6`` | 同时在答的对话最多几路（多的排队），免得把模型打满 |
 | ``CHAT_ASK_MINUTES`` | ``30`` | 助手停下来问「让不让用这个工具」，这么久没人答就当不同意、这一轮结束 |
 """

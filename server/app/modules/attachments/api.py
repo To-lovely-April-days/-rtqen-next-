@@ -6,6 +6,7 @@
     attachments.read_text(db, user, attachment_id, max_chars=None) -> str
     attachments.read_bytes(db, user, attachment_id) -> bytes
     attachments.save_made_file(db, user, session_id, name, data, mime) -> MadeFile
+    attachments.read_made_bytes(db, user, made_id) -> bytes          （读回助手之前做的文件；过了保留期抛 410）
 
 - ``user`` 是 ``CurrentUser``（工具里就是 ``ctx.me``）；``session_id`` 是我们的对话编号（qa_session.id，
   工具里从 ``chat.service.session_for_tool(db, me)`` 拿）。
@@ -102,6 +103,15 @@ def save_made_file(db: Session, user: CurrentUser, session_id: Any, name: str, d
     return MadeFile(id=row.id, url=f"/api/chat/made-files/{row.id}", name=row.file_name, size=row.size)
 
 
+def read_made_bytes(db: Session, user: CurrentUser, made_id: Any) -> bytes:
+    """读回助手之前做的一个文件（「接着改这张图」要用）。只有本人的拿得到；过了保留期抛 410。"""
+    row = service.require_made(db, user, _uuid(made_id))
+    try:
+        return service.storage().read(row.file_key or "")
+    except (OSError, ValueError) as e:
+        raise ApiError.not_found("NOT_FOUND", f"「{row.file_name}」找不到了") from e
+
+
 def save_made_page(made_id: Any, n: int, jpeg: bytes) -> None:
     """（可选）存做好的 PPT 第 n 页的预览图（JPEG，1 到 60），文件卡上那一排图取它。"""
     if not 1 <= n <= 60:
@@ -110,4 +120,4 @@ def save_made_page(made_id: Any, n: int, jpeg: bytes) -> None:
 
 
 __all__ = ["AttachmentInfo", "MadeFile", "list_for_session", "read_text", "read_bytes", "save_made_file",
-           "save_made_page"]
+           "read_made_bytes", "save_made_page"]

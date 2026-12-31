@@ -14,6 +14,8 @@
   喊停的、出错的、停下来问用户的不叫）。``info`` 是 ``AnswerInfo``：核对结果、依据、这一轮搜过什么、
   ``no_evidence``（查了资料却一条没引用）、``unverified``（有数字在原文里核对不上）。
   回答质量那块用它建「系统自己发现的问题」（老系统的 NoEvidence / Unverified）。
+- ``register_turn_end_listener(fn)``：``fn(对话编号)``，一轮 **不管怎么结束的**（答完、喊停、出错、工具停下来问用户）都叫一声。
+  goose 停下来问「让不让用这个工具」不算结束。内置浏览器用它把网页上的小人熄掉。要快、不要查库。
 - ``register_workdir_prep(fn)``：``fn(db, me, session, body, cwd)``，每一问交给 goose 之前叫一声，往这条对话的工作文件夹
   （goose 会话的 cwd）里放东西。技能那块用它写这个人能用的技能（``.agents/skills``）和要守的规矩（``.goosehints``）。
   ``cwd`` 是 ``app.goose.workdir`` 的工作文件夹对象，不是本机路径（goose 在容器里跑时文件要送进容器）；抛错这一问就不答。
@@ -62,6 +64,7 @@ _project_checks: list[Callable[[Session, CurrentUser, uuid.UUID], bool]] = []
 _feedback_listeners: list[Callable[..., None]] = []
 _turn_listeners: list[Callable[[CurrentUser, uuid.UUID], None]] = []
 _answer_listeners: list[Callable[..., None]] = []
+_turn_end_listeners: list[Callable[[uuid.UUID], None]] = []
 _workdir_preps: list[Callable[..., None]] = []
 
 
@@ -114,6 +117,20 @@ def register_answer_listener(fn: Callable[..., None]) -> None:
     """一轮答完存好的时候叫一声：``fn(db, me, message, info)``（info 是 ``AnswerInfo``）。"""
     if fn not in _answer_listeners:
         _answer_listeners.append(fn)
+
+
+def register_turn_end_listener(fn: Callable[[uuid.UUID], None]) -> None:
+    """一轮结束时叫一声（不管是答完、喊停、出错还是停下来问用户）：``fn(对话编号)``。在事件循环里直接叫，要快。"""
+    if fn not in _turn_end_listeners:
+        _turn_end_listeners.append(fn)
+
+
+def notify_turn_end(session_id: uuid.UUID) -> None:
+    for fn in _turn_end_listeners:
+        try:
+            fn(session_id)
+        except Exception:  # noqa: BLE001 一块出错不耽误别的
+            log.exception("通知「这一轮结束了」时出错：%s", getattr(fn, "__name__", fn))
 
 
 def register_workdir_prep(fn: Callable[..., None]) -> None:

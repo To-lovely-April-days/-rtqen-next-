@@ -99,7 +99,7 @@ def test_admin_lists_filters_and_reads_detail(auth_client, make_user, db, audit_
     li = make_user("li", display_name="李工", department="售前部")
     payload = {"kind": "assistant", "steps": [{"tool": "open_webpage", "label": "打开网页", "result": "超时",
                                                "status": "error"}],
-               "evidence": {"used": [], "other": [{"n": 1, "title": "x"}]}}
+               "evidence": {"used": [], "other": [{"n": 1, "kind": "web", "title": "x"}]}}
     m1, m2 = _one_message(li, "问一", payload), _one_message(li, "问二")
     with core_db.session_scope() as s:
         s.add(AnswerIssue(company_id=li.company_id, message_id=m1, source="NoEvidence"))
@@ -165,3 +165,98 @@ def test_add_alias_writes_the_vocab(auth_client, db):
     from app.core.deps import build_current_user
     snap = service.snapshot(db, build_current_user(db, admin.user.id, check_session=False), 0)
     assert (snap["count.aliases"], snap["count.terms"]) == ("3", "0")
+
+
+# ── 看别人的回答，按看的人自己的权限裁 ─────────────────────
+
+def _issue(user, payload, answer="答", session=None):
+    with core_db.session_scope() as s:
+        if session is None:
+            sess = QaSession(user_id=user.id, company_id=user.company_id, title="问")
+            s.add(sess)
+            s.flush()
+            session = sess.id
+        m = QaMessage(session_id=session, question="问", answer=answer, payload=payload)
+        s.add(m)
+        s.flush()
+        i = AnswerIssue(company_id=user.company_id, message_id=m.id, source="Unverified")
+        s.add(i)
+        s.flush()
+        return str(i.id), session
+
+
+def _doc(uploader, **cols):
+    from app.modules.documents.models import Document, KnowledgeBase
+
+    with core_db.session_scope() as s:
+        kb = s.scalars(select(KnowledgeBase).where(KnowledgeBase.tier == "Private")).first()
+        d = Document(kb_id=kb.id, file_name="a.pdf", title="机密方案", file_key="k", uploaded_by_id=uploader.id, **cols)
+        s.add(d)
+        s.flush()
+        return str(d.id)
+
+
+SECRET = "4120736"        # 要够长：太短会碰巧出现在随机编号里，测试就时好时坏
+PRICE = {"n": 1, "kind": "price", "title": "采购表 · 316L 管", "text": f"含税 {SECRET} 元", "classification": "Confidential", "priceId": 9}
+LEDGER = {"n": 2, "kind": "ledger", "title": "P-1 · 某化工", "text": f"合同金额 {SECRET}", "classification": "Confidential"}
+WEB = {"n": 3, "kind": "web", "title": "公开网页", "text": "公开的内容", "classification": "Public"}
+
+
+def _payload(*used, tool="search_knowledge", artifacts=()):
+    return {"kind": "assistant", "newThing": SECRET, "plan": {"text": SECRET},
+            "steps": [{"id": "think", "tool": "think", "label": "思考", "more": f"单价 {SECRET}", "status": "done"},
+                      {"id": "1", "tool": tool, "label": "查", "detail": "316L 管", "result": "1 条", "status": "done"},
+                      {"id": "2", "tool": "calculate", "label": "计算", "detail": f"{SECRET}*2", "result": SECRET, "status": "done"}],
+            "evidence": {"used": list(used), "other": []}, "artifacts": list(artifacts),
+            "verify": {"cited": 1, "checked": 1, "verified": 0, "issues": [{"value": SECRET}]}}
+
+
+def test_price_and_amounts_are_cut_for_viewers_without_the_right(auth_client, make_user):
+    li = make_user("li", permissions=["price.view", "project.search", "qa.internal"],
+                   classifications=["Confidential", "Internal", "Public"])
+    manager = auth_client(permissions=["corpus.manage"])
+    estimate = {"kind": "estimate", "title": "估算", "total": {"taxLow": int(SECRET)}}
+    cases = [_payload(PRICE, WEB, tool="search_prices"), _payload(LEDGER), _payload(WEB, artifacts=[estimate]),
+             _payload(WEB, tool="search_prices")]
+    for payload in cases:
+        iid, _ = _issue(li, payload, answer=f"单价 {SECRET} 元")
+        r = manager.get(f"/api/quality/issues/{iid}")
+        assert r.status_code == 200 and SECRET not in r.text, payload
+        d = r.json()
+        assert "没有权限" in d["answer"] and d["payload"]["restricted"] is True
+        assert len(d["payload"]["evidence"]["used"]) == len(payload["evidence"]["used"])     # 段数对得上
+        assert [s["label"] for s in d["payload"]["steps"]] == ["思考", "查", "计算"]           # 看得到当时怎么查的
+        assert "原文里核对不上" in "".join(d["facts"])
+    # 有权限的人照旧看全部
+    boss = auth_client(permissions=["corpus.manage", "price.view", "project.search"],
+                       classifications=["Confidential", "Internal", "Public"])
+    iid, _ = _issue(li, cases[0], answer=f"单价 {SECRET} 元")
+    d = boss.get(f"/api/quality/issues/{iid}").json()
+    assert d["answer"] == f"单价 {SECRET} 元" and d["payload"] == cases[0]
+    # 能看台账但看不了机密的：带金额的那种不给
+    half = auth_client(permissions=["corpus.manage", "project.search"])
+    iid, _ = _issue(li, cases[1])
+    assert SECRET not in half.get(f"/api/quality/issues/{iid}").text
+
+
+def test_documents_the_viewer_cannot_open_are_cut(auth_client, make_user):
+    li = make_user("li")
+    manager = auth_client(permissions=["corpus.manage"])              # 密级：内部、公开
+    card = {"n": 1, "kind": "doc", "title": "机密方案", "text": f"底价 {SECRET}", "score": 0.8}
+    for doc_id, seen in ((_doc(li, classification="Confidential"), False), (_doc(li, classification="Internal"), True),
+                         (str(uuid.uuid4()), False), (None, False)):
+        payload = _payload({**card, "docId": doc_id})
+        iid, _ = _issue(li, payload, answer=f"底价 {SECRET}")
+        r = manager.get(f"/api/quality/issues/{iid}")
+        assert (SECRET in r.text) is seen
+        if not seen:
+            (c,) = r.json()["payload"]["evidence"]["used"]
+            assert "机密方案" not in r.text and c["score"] == 0.8 and c["docId"] is None
+
+
+def test_follow_up_answer_is_cut_when_an_earlier_one_was(auth_client, make_user):
+    li = make_user("li", permissions=["price.view", "qa.internal"])
+    manager = auth_client(permissions=["corpus.manage"])
+    _, sess = _issue(li, _payload(PRICE))
+    iid, _ = _issue(li, {"kind": "assistant", "steps": [], "artifacts": []}, answer=f"还是 {SECRET} 元", session=sess)
+    assert SECRET not in manager.get(f"/api/quality/issues/{iid}").text

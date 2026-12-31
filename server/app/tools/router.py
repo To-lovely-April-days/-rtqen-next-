@@ -314,21 +314,19 @@ def _on_new_turn(me: CurrentUser, session_id: uuid.UUID) -> None:
     rules.activity.end_all(session_id.hex)
 
 
-def _on_answered(db: Session, me: CurrentUser, message: Any, info: Any) -> None:
-    """这一轮答完：网页上的小人都停下。"""
-    sid = getattr(message, "session_id", None)
-    if isinstance(sid, uuid.UUID):
-        rules.activity.end_all(sid.hex)
+def _on_turn_end(session_id: uuid.UUID) -> None:
+    """这一轮结束（答完、喊停、出错都算）：网页上的小人都停下。"""
+    rules.activity.end_all(session_id.hex)
 
 
 def wire() -> bool:
-    """「停下」在新的一问作废、一轮答完标签都熄掉：登记到对话那块留的两个口子上。那块没装返回 False。反复调没关系。"""
+    """「停下」在新的一问作废、一轮结束标签都熄掉：登记到对话那块留的两个口子上。那块没装返回 False。反复调没关系。"""
     try:
         from app.modules.chat import service as chat
     except ImportError:
         return False
     chat.register_turn_listener(_on_new_turn)
-    chat.register_answer_listener(_on_answered)
+    chat.register_turn_end_listener(_on_turn_end)
     return True
 
 

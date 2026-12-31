@@ -324,6 +324,7 @@ class TurnRun:
             self.state = "done"
             self.segment.close()
             self.manager.forget(self)
+            service.notify_turn_end(self.session_id)
 
     async def _on_permission(self, req: PermissionRequest) -> None:
         """goose 问让不让用这个工具：发确认卡，这一段先结束，等用户回话。"""

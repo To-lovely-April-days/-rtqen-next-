@@ -50,7 +50,7 @@ class ScriptedAcp:
         self._cancel: dict[str, asyncio.Event] = {}
         self._busy: set[str] = set()
 
-    async def new_session(self, cwd, enabled_extensions=None, mcp_servers=None):
+    async def new_session(self, cwd, enabled_extensions=None, mcp_servers=None, *, hidden=False):
         self.new_sessions.append({"cwd": cwd, "enabled_extensions": enabled_extensions})
         sid = f"g-{len(self.new_sessions)}"
         if self.thinking_values is not None:

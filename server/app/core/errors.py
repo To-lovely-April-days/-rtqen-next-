@@ -6,6 +6,7 @@
 - 还没做的：``raise ApiError.not_ready("这个功能还没接上")`` → 501
 - 多带几个字段：``ApiError(401, "SIGNUP_PENDING", "...", signup={...})``
 - 请求内容对不上（缺字段、类型错）→ 422 ``VALIDATION_ERROR``
+- 数据库里撞了唯一（两个人同时建同名的东西，先查那一步都没查到）→ 409 ``CONFLICT``；太长、太大存不下 → 422
 - 没料到的错 → 500 ``INTERNAL_ERROR``，细节只进日志
 """
 from __future__ import annotations
@@ -17,6 +18,7 @@ from fastapi import FastAPI, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from sqlalchemy.exc import DataError, IntegrityError, OperationalError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 log = logging.getLogger("rtqen.errors")
@@ -107,6 +109,27 @@ def install_error_handlers(app: FastAPI) -> None:
         message = _STATUS_WORDS.get(exc.status_code) or (exc.detail if isinstance(exc.detail, str) else "请求失败")
         return JSONResponse(status_code=exc.status_code, content={"code": code, "message": message},
                             headers=getattr(exc, "headers", None))
+
+    # 下面两种在 SQLite 上几乎碰不到，PostgreSQL 上会有。业务代码自己接住了的不会到这里
+    @app.exception_handler(IntegrityError)
+    async def _integrity(request: Request, exc: IntegrityError) -> JSONResponse:
+        if getattr(exc.orig, "sqlstate", None) != "23505" and "UNIQUE" not in str(exc.orig):
+            return await _unexpected(request, exc)       # 外键、非空这类是代码的毛病，照旧报 500
+        log.warning("撞了唯一 %s %s：%s", request.method, request.url.path, exc.orig)
+        return JSONResponse(status_code=409, content={
+            "code": "CONFLICT", "message": "刚刚已经有一条同样的存进去了，请刷新后再看看。"})
+
+    @app.exception_handler(OperationalError)
+    async def _operational(request: Request, exc: OperationalError) -> JSONResponse:
+        if (getattr(exc.orig, "sqlstate", None) or "").startswith("54"):     # 建了索引的列，内容长过索引放得下的
+            return await _data(request, exc)
+        return await _unexpected(request, exc)
+
+    @app.exception_handler(DataError)
+    async def _data(request: Request, exc: DataError | OperationalError) -> JSONResponse:
+        log.error("数据库存不下 %s %s：%s", request.method, request.url.path, exc.orig)
+        return JSONResponse(status_code=422, content={
+            "code": "VALIDATION_ERROR", "message": "有一项内容太长，或者数字太大，存不下。请改短一点再试。"})
 
     @app.exception_handler(Exception)
     async def _unexpected(request: Request, exc: Exception) -> JSONResponse:

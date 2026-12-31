@@ -18,6 +18,7 @@ from app.core.db import new_id, utcnow
 from app.core.deps import MSG_DISABLED, CurrentUser
 from app.core.errors import ApiError
 from app.core.security import hash_password, issue_jwt, verify_password
+from app.modules.accounts import throttle
 from app.modules.accounts.models import AppUser, AuditLog, Role, UserTerminal
 from app.modules.accounts.permissions import (
     ALL_PERMISSIONS, AuditResult, Classification, ConfigKeys, PermissionKeys, UserKind,
@@ -72,7 +73,26 @@ def _login_failed(code: str, message: str, signup: dict[str, Any] | None = None)
 
 
 def login(db: Session, username: str, password: str, terminal_id: str, terminal_name: str | None,
-          ip: str | None) -> dict[str, Any]:
+          ip: str | None, *, portal: bool = False) -> dict[str, Any]:
+    """登录。所有登录的入口都走这里，输错口令的次数限制也在这里（见 throttle.py）。
+
+    ``portal``：从客户门户来的。那里只给客户账号登录：员工、管理员的账号口令对了也按「不正确」回，
+    不告诉对方猜中了；次数另外数（不然外面的人在门户上故意输错，就能把员工锁在自己的系统外面）。
+    """
+    who = f"portal:{username}" if portal else username
+    wait = max(throttle.by_user.minutes_to_wait(who), throttle.by_ip.minutes_to_wait(ip) if ip else 0)
+    if wait > 0:
+        write_audit("auth.login", AuditResult.DENIED, username=username, detail={"reason": "TOO_MANY_ATTEMPTS"},
+                    ip=ip, terminal_id=terminal_id)
+        raise ApiError(429, "TOO_MANY_ATTEMPTS", f"口令输错的次数太多了，请 {wait} 分钟后再试")
+
+    def wrong(reason: str = "BAD_CREDENTIALS") -> ApiError:
+        throttle.by_user.fail(who)
+        if ip:
+            throttle.by_ip.fail(ip)
+        deny(reason)
+        return _login_failed("BAD_CREDENTIALS", "账号或口令不正确")
+
     user = db.scalar(select(AppUser).where(AppUser.username == username))
 
     def deny(reason: str, u: AppUser | None = user) -> None:
@@ -81,7 +101,7 @@ def login(db: Session, username: str, password: str, terminal_id: str, terminal_
                     ip=ip, terminal_id=terminal_id)
 
     # 账号还没建：是不是自己提交的注册（口令对得上才说，免得别人拿账号名探状态）
-    if user is None and _signup_lookup is not None:
+    if user is None and _signup_lookup is not None and not portal:
         st = _signup_lookup(db, username, password)
         if st:
             rejected = st.get("status") == "Rejected"
@@ -92,8 +112,10 @@ def login(db: Session, username: str, password: str, terminal_id: str, terminal_
                 f"注册没通过：{st.get('note')}" if rejected else f"注册还在等{st.get('approverName')}审批，通过后就能登录",
                 signup=st)
     if user is None or not verify_password(password, user.password_hash):
-        deny("BAD_CREDENTIALS")
-        raise _login_failed("BAD_CREDENTIALS", "账号或口令不正确")
+        raise wrong()
+    if portal and user.kind != UserKind.CUSTOMER:
+        raise wrong("PORTAL_CUSTOMERS_ONLY")
+    throttle.by_user.clear(who)
     if not user.is_active:
         deny("ACCOUNT_DISABLED")
         raise _login_failed("ACCOUNT_DISABLED", MSG_DISABLED)

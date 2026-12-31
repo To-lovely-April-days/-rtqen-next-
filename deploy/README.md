@@ -223,6 +223,48 @@ docker compose --profile tools up -d
 
 另外两个各有自己的开关：
 
+**Docker 版本。** 跑代码的那张网（和「每人一个容器」时各人的网）要连服务器自己这一头的地址也去掉，不然员工写的代码够得着服务器上听在 0.0.0.0 的东西（SSH、模型……）。这一项（`gateway_mode_ipv4=isolated`）要 Docker 28 以上，先看版本：
+
+```bash
+docker version --format '{{.Server.Version}}'
+```
+
+低于 28 的，最好升级 Docker。暂时升不了，就在 `.env` 里设 `SANDBOX_GATEWAY_MODE=nat`（用了「每人一个容器」的再设 `GOOSE_DOCKER_GATEWAY=nat`），**并且**用防火墙挡住这两段网来找服务器自己的请求（重启服务器后要再加一遍，或者写进开机脚本）：
+
+```bash
+sudo iptables -I INPUT -s 172.31.92.0/24 -j DROP
+```
+
+```bash
+sudo iptables -I INPUT -s 10.213.0.0/16 -j DROP
+```
+
+这次更新给两张网定了网段、多了一张网，已经起过旧的那一版的，要先停掉再起（数据卷不受影响）：
+
+```bash
+docker compose --profile tools down
+```
+
+**沙箱隔开没有。** 起来以后试三下。第一下：每次运行的用户编号要不一样（两万以上），而且看不到别人的文件（后面是空的 `[]`）。多跑两遍，编号会变：
+
+```bash
+docker compose exec -T server python -c "import httpx;print(httpx.post('http://sandbox:8000/run',json={'code':'import os,glob;print(os.getuid(),glob.glob(\"/tmp/run-*/in/*\"))'},timeout=60).json())"
+```
+
+第二下：连服务器自己这一头，要看到 `连不上`，看到 `通了` 就是上面 Docker 版本那一条没弄好：
+
+```bash
+docker compose exec -T server python -c "import httpx;print(httpx.post('http://sandbox:8000/run',json={'code':'import socket\ntry:\n  socket.create_connection((\"172.31.92.1\",22),3);print(\"通了\")\nexcept OSError as e:\n  print(\"连不上\",e)'},timeout=60).json())"
+```
+
+第三下：从沙箱里找后端，要看到 `403`：
+
+```bash
+docker compose exec -T server python -c "import httpx;print(httpx.post('http://sandbox:8000/run',json={'code':'import http.client\nc=http.client.HTTPConnection(\"server\",8080,timeout=5);c.request(\"GET\",\"/healthz\");print(c.getresponse().status)'},timeout=60).json())"
+```
+
+内置浏览器也试一下：在对话里让助手「用内置浏览器打开 http://server:8080」，应该说不让打开。
+
 - 流程模拟（DWSIM）：`docker compose --profile dwsim up -d`。镜像要从 ghcr.io 拉，服务器拉不动的话先在别处拉好再导进来。口令在 `.env` 的 `DWSIM_TOKEN`。
 - 画图（要显卡）：老系统里它不是容器，是直接起在显卡那台机器上的。接着用那一个就行：在「系统设置」里把图像服务的地址填成 `http://host.docker.internal:8003`。`docker-compose.yml` 里也留了一个 `imagegen` 容器的位置（`--profile imagegen`），但 `deploy/imagegen` 里现在只有程序、没有 Dockerfile，用不了。
 
@@ -384,6 +426,8 @@ docker compose run --rm --no-deps -v /srv/rtqen-next/deploy/migrate:/migrate:ro 
 stat -c %g /var/run/docker.sock
 ```
 
+（先看上面第 9 步「Docker 版本」：各人的网同样要 Docker 28 以上，低于 28 时后端会直接报出来，不会悄悄起。）
+
 看两个网段有没有和服务器上现有的撞（默认界面那张网用 172.31.90.0/24，各人的 goose 网从 10.213.0.0/16 里切；有输出就是撞了，在 `.env` 里换 `RTQEN_FRONT_SUBNET`、`GOOSE_DOCKER_POOL`）：
 
 ```bash
@@ -396,7 +440,7 @@ ip -4 route | grep -E '172\.31\.90\.|10\.213\.'
 docker compose -f docker-compose.yml -f docker-compose.docker-runner.yml --profile goose-image build goose-user
 ```
 
-停掉现在的（网段要重建；数据卷不受影响）：
+停掉现在的（数据卷不受影响）：
 
 ```bash
 docker compose down
@@ -432,13 +476,13 @@ docker compose -f docker-compose.yml -f docker-compose.docker-runner.yml logs --
 
 ## 桌面客户端（在外面用）
 
-后端这边的接口已经有了（登录换钥匙、通道把关、在公司里直连内网时对暗号、后台管钥匙），和老系统发出去的客户端用的是同一套地址和字段。云服务器上的中转（WireGuard）和生成钥匙的脚本还在老系统的仓库里（`deploy/wg-relay`），没有搬过来。
+后端这边的接口已经有了（登录换钥匙、通道把关、在公司里直连内网时对暗号、后台管钥匙），和老系统发出去的客户端用的是同一套地址和字段。云服务器上的中转（WireGuard）和公司服务器上收紧端口的脚本在 `wg-relay/`（从老系统原样搬来，用法见 `wg-relay/README.md`），客户端的源码在仓库的 `client/`。
 
 **客户端连的是哪个地址，是写死在客户端程序里的：公司服务器在通道里的地址加 8080 端口（`10.8.0.3:8080`）。** 登录换钥匙和之后的每一个请求都发到那里。云服务器上的中转只管把通道接通，不会改端口，也改不了。所以：
 
 - **新系统的界面开在 8280 的时候，已经发出去的客户端连不到新系统。** 老系统还在 8080 上跑着，它们连的就还是老系统；老系统一停，它们就连不上了。
 - 要让它们连到新系统，新系统的界面（nginx 那个容器）必须在公司服务器的 **8080** 上应答。
-- 不能用防火墙把 8080 转到 8280 来凑（`iptables` 的 `REDIRECT`）：那样请求会经过 Docker 的转发程序，nginx 看到的来源地址就变成了 Docker 自己的，而后端正是靠来源地址认是哪把钥匙来的（nginx 写在 `X-Real-IP` 里），结果是门铃钥匙、收回的钥匙都拦不住。也不能把 8080 直接指到后端：那个头可以随便编。
+- 不能用防火墙把 8080 转到 8280 来凑（`iptables` 的 `REDIRECT`）：那样请求会经过 Docker 的转发程序，nginx 看到的来源地址就变成了 Docker 自己的，而后端正是靠来源地址认是哪把钥匙来的（nginx 写在 `X-Forwarded-For` 里，后端只信界面那张网上传来的），结果是门铃钥匙、收回的钥匙都拦不住。也不能把 8080 直接指到后端：那个头可以随便编。
 
 切换的做法（老系统停用的那一天做）：
 
@@ -458,7 +502,7 @@ docker compose up -d web
 
 老系统的 `wg-lockdown.sh`（收紧从通道进来的人能碰到的端口）默认放行的就是 8080，不用改。
 
-**两套并行的时候想先试新系统**：不动已经发出去的客户端，找一台测试电脑，给客户端设一个环境变量 `RTQEN_TARGET=10.8.0.3:8280` 再打开它（客户端认这个变量，登录和之后的请求都会改发到 8280）。公司服务器上要先放行 8280（在老系统的 `deploy/wg-relay` 文件夹里，用 root）：
+**两套并行的时候想先试新系统**：不动已经发出去的客户端，找一台测试电脑，给客户端设一个环境变量 `RTQEN_TARGET=10.8.0.3:8280` 再打开它（客户端认这个变量，登录和之后的请求都会改发到 8280）。公司服务器上要先放行 8280（在 `deploy/wg-relay` 文件夹里，用 root）：
 
 ```bash
 ./wg-lockdown.sh on 8080 8280
@@ -472,11 +516,61 @@ docker compose up -d web
 
 还要一条才算真的接上：新系统的 `JWT_SIGNING_KEY` 和钥匙记录。钥匙是老系统发的，记在老库里；搬数据的脚本会把它们搬过来（见上一节）。没搬的话新系统不认识这些钥匙的通道地址，会当成公司内网来的请求放行，把关就不起作用了。
 
+## 客户门户（给客户用的查资料、报修、查进度；可选）
+
+单独的一个容器 `rtqen-portal-1`，端口 **8380**，默认不启动。源码在仓库的 `portal/`。没在服务器上构建过、起过。
+
+查 8380 有没有被占（什么都不输出就是空着）：
+
+```bash
+ss -ltn | grep -E ':8380\s'
+```
+
+构建：
+
+```bash
+docker compose --profile portal build portal
+```
+
+启动：
+
+```bash
+docker compose --profile portal up -d portal
+```
+
+试一下转不转得到后端（应该输出 `[]` 或一段资料）：
+
+```bash
+curl -s -X POST -H 'Content-Type: application/json' -d '{"query":"加热不升温"}' http://127.0.0.1:8380/api/portal/search
+```
+
+再试一下别的接口有没有挡住（应该输出 `404`）：
+
+```bash
+curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8380/api/users
+```
+
+停掉：
+
+```bash
+docker compose --profile portal stop portal
+```
+
+要知道的：
+
+- 上面「全部停掉」的命令不带 `--profile portal` 时停不掉它。门户开着的话，先停它再停别的。
+- 查得到的只有「公开库」里、密级是公开、确认发布了的资料。一份都没发布时，查什么都是空的。
+- 这几页不用登录，谁都能发请求，所以 nginx 按来访地址限了速（每秒 5 个）。要放到公网上，前面得再加一层 https 的网关，那时限速要改成按网关传来的真实地址（`portal/nginx.conf.template` 开头写了）。
+- 通道里收紧过端口（`wg-lockdown.sh`）的，从通道进不来 8380，不用另外管。
+
 ## 几件要知道的事
 
 - **后端只起一个进程。** 每个人的 goose 是后端自己管着的，起多个进程会各管各的。
 - **goose 平时跑在后端容器里面**，和后端同一个用户。所以网页版只给它开我们自己的工具和技能，不开跑命令、写文件；要开那两样，先换成每人一个容器（上面那一节）。
-- **技能文件夹是挂进去的。** 后端镜像里没有仓库根的 `skills/`，`docker-compose.yml` 把它只读挂到了 `/app/skills`。所以服务器上要有整个仓库，不能只拷 `deploy` 文件夹；改了技能文件，重启后端就生效。
+- **技能装在后端镜像里。** 构建时把仓库根的 `skills/` 放进了 `/app/skills`，所以服务器上要有整个仓库，不能只拷 `deploy` 文件夹；改了技能文件，要重新构建 `server` 再起。
+- **界面和后端那张网的网段是固定的**（`172.31.90.0/24`）：后端只信这张网上传来的来访地址，跑代码的容器冒充不了别人。和服务器上别的网段撞了，在 `.env` 里换 `RTQEN_FRONT_SUBNET`。
+- **跑代码的容器、内置浏览器各自一张网**（`172.31.92.0/24`、`172.31.93.0/24`，`.env` 里的 `RTQEN_SANDBOX_SUBNET`、`RTQEN_BROWSER_SUBNET`）：后端连得到它们，它们来找后端的一律拒绝；数据库不在这两张网上。
+- **登录输错口令有次数限制**：同一个账号 10 分钟错 5 次锁 10 分钟；同一个来访地址 10 分钟错 30 次停 10 分钟。记在后端内存里，重启后端就清零。
 - **界面这一层的设置**（`web/nginx.conf.template`）：上传最大 512 MB；对话是一点点流回来的，所以关了缓冲、读超时放到一小时；把来访的地址传给后端，操作记录里的 IP 才是同事电脑的，不是 nginx 的。
 - **8290 默认只绑在 127.0.0.1。** 要让别的机器直接连后端，在 `.env` 里设 `API_BIND=0.0.0.0`。那样的话操作记录里的 IP 可以被直接连 8290 的人伪造，没必要就不要开。
 - **模型在哪配**：`.env` 里「公司的模型」那一段，核对办法在第 4 步、试通的办法在第 7 步。从容器里连服务器本机上的模型，地址要写 `http://host.docker.internal:8000`，不能写 `127.0.0.1`。
@@ -511,9 +605,10 @@ cd web && pnpm install && pnpm dev
 | `sandbox/` `office/` `browser/` `imagegen/` | 工具容器的程序（从老系统原样搬来） |
 | `searxng/` | 联网搜索的设置文件 |
 | `migrate/` | 搬老系统数据的脚本 |
+| `wg-relay/` | 云服务器上的中转、公司服务器上收紧端口的脚本（从老系统原样搬来） |
 | `tests/` | 下面说的自动检查 |
 
-另外两个镜像的做法在 `../server/Dockerfile` 和 `../web/Dockerfile`。
+另外几个镜像的做法在 `../server/Dockerfile`、`../web/Dockerfile` 和 `../portal/Dockerfile`。
 
 ## 自动检查（不用 Docker，在自己电脑上跑）
 
@@ -539,4 +634,8 @@ cd server && ~/.local/bin/uv run pytest ../deploy/tests -q -p no:cacheprovider
 9a. 桌面客户端连新系统：客户端认死 `10.8.0.3:8080` 是读它的源码得出的；`WEB_PORT=8080` 以后从通道进来的请求，nginx 看到的来源地址是不是钥匙在通道里的地址（Docker 直接转发时应该是），没有在服务器上验过。验法：用客户端登录一次，在「操作记录」里看那次登录的 IP 是不是 `10.8.0.x`。
 10. 备份：真的 `pg_dump` 没跑过（测试里是假的）；上面「备份和恢复」里的恢复命令没跑过。
 11. 搬老数据的脚本：没有对着真的 PostgreSQL 和真的老库跑过；在后端容器里跑的那条命令也没跑过。
-12. 技能文件夹挂进后端容器（`../skills:/app/skills`）后，后端（编号 10001 的用户）读不读得了，要看服务器上那个文件夹的权限。
+12. 仓库根的 `skills/` 作为另一个构建文件夹装进后端镜像（`COPY --from=skills`）：没实际构建过。
+13. 后端按 `FORWARDED_ALLOW_IPS`（界面那张网的网段）认 nginx 传来的来访地址：登录一次，看「操作记录」里的 IP 是不是同事电脑的。
+14. 客户门户的镜像没构建过；`portal/nginx.conf.template` 里的接口白名单、限速没在真的 nginx 上跑过（门户的页面和接口在本机对着后端走通了）。
+15. 沙箱「每次运行换一个用户」、内置浏览器的出门检查（`browser/egress.py`）、网关地址去掉（`isolated`）、后端拒绝工具容器来的请求：程序在本机测过，出门检查用真的 Chromium 试过（跳转和 WebSocket 都进不了内网，但用的是 Node 版 Playwright，不是镜像里 Python 的 1.48），容器里的没试过。验法在第 9 步。
+16. `wg-relay/` 的两个脚本在老系统里用过，搬过来以后没有再跑。

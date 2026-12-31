@@ -10,8 +10,7 @@
                                                               返回有 id、url、name、size 的对象；不收的抛 ApiError
 另有两个用得上就用、没有也行的：
     api.save_made_page(made_id, n, jpeg)       存做好的 PPT 第 n 页的预览图，文件卡上那一排图取 ``<文件地址>/pages/<n>``
-    api.read_made_bytes(db, user, made_id)     读回助手之前做的文件（「接着改这张图」要用）。现在那一块还没有这个函数，
-                                               这里先退一步直接用它里面的 ``service.made_of`` 找文件；它加上以后自动改用它的。
+    api.read_made_bytes(db, user, made_id)     读回助手之前做的文件（「接着改这张图」要用）
 
 那一块没装时，要用附件的工具会告诉模型「对话附件这一块还没接上」。测试里用 ``install(假的)`` 换掉。
 
@@ -170,11 +169,7 @@ def read_made_bytes(ctx: ToolContext, made_id: Any) -> bytes | None:
         reader = getattr(api, "read_made_bytes", None)
         if callable(reader):
             return bytes(reader(ctx.db, ctx.me, made_id) or b"") or None
-        # 那一块还没给这个函数：直接找它存的那一行（它自己核对是不是本人的、过没过期）
-        from app.modules.attachments import service
-
-        row = service.require_made(ctx.db, ctx.me, uuid.UUID(str(made_id)))
-        return bytes(service.storage().read(row.file_key or "")) or None
+        return None
     except Exception:  # noqa: BLE001 拿不到就当没有
         return None
 

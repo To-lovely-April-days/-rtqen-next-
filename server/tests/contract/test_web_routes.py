@@ -1,11 +1,9 @@
 """界面接口对照的测试。
 
 前半是对照程序自己的测试（认地址、认方式、比地址），这些要过。
-最后一个只是把「界面调了、后端还没有」的清单报出来：别的块还在陆续补，所以标成预期不过（xfail），不拦整套测试。
+最后一个比真的：界面调的每个接口，后端都要有、方式也要对（2026-12-31 起全都有了，以后少一个就报错）。
 """
 from __future__ import annotations
-
-import pytest
 
 from tests.contract.web_routes import (
     UNKNOWN,
@@ -145,14 +143,12 @@ def test_web_source_is_found_and_login_is_matched(app):
     assert "## 总数" in render(verdicts, routes_of(app))
 
 
-def test_report_what_backend_lacks(app):
-    """只报告，不拦：界面调了而后端还没有（或方式对不上）的接口清单。"""
+def test_backend_has_everything_the_web_calls(app):
+    """界面调的接口后端都要有，方式也要对得上。"""
     verdicts = compare(web_calls(), routes_of(app))
     missing = sorted({(v.call.method, v.call.path) for v in verdicts if v.status == "missing"})
     wrong = sorted({(v.call.method, v.call.path, v.backend) for v in verdicts if v.status == "method"})
-    if not missing and not wrong:
-        return
-    lines = [f"界面调了、后端还没有的接口 {len(missing)} 个，方式对不上的 {len(wrong)} 个（详见 docs/界面接口对照.md）"]
+    lines = [f"界面调了、后端没有的接口 {len(missing)} 个，方式对不上的 {len(wrong)} 个（详见 docs/界面接口对照.md）"]
     lines += [f"  没有：{m} {p}" for m, p in missing]
     lines += [f"  方式对不上：{m} {p}（后端是 {b}）" for m, p, b in wrong]
-    pytest.xfail("\n".join(lines))
+    assert not missing and not wrong, "\n".join(lines)

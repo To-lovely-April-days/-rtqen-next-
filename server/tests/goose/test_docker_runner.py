@@ -187,6 +187,7 @@ class FakeDocker:
     def __init__(self) -> None:
         self.created: list[FakeContainer] = []
         self.image_missing = False
+        self.engine = "28.3.2"
         self.start_status = ""
         self.host_routes: list[str] = []      # 服务器上 Docker 管不到、但不能撞的网段
         self.networks = FakeNetworks(self)
@@ -198,6 +199,9 @@ class FakeDocker:
 
     def ping(self) -> bool:
         return True
+
+    def version(self) -> dict:
+        return {"Version": self.engine}
 
 
 class FakeStatus:
@@ -650,3 +654,30 @@ def test_create_app_adds_the_gate_through_the_middleware_hook(app, monkeypatch):
     assert names.index("GooseNetGate") < names.index("RemoteGateMiddleware")
     monkeypatch.setattr(goose_settings, "goose_runner", "local")
     assert "GooseNetGate" not in [m.cls.__name__ for m in create_app().user_middleware]
+
+
+# ── 网要连服务器自己那一头也隔开 ──────────────────────────
+
+GATEWAY = "com.docker.network.bridge.gateway_mode_ipv4"
+
+
+@pytest.mark.parametrize("isolation", ["per-user", "shared"])
+def test_networks_have_no_address_on_the_host(model, isolation):
+    docker = FakeDocker()
+    r = DockerRunner(client=docker, conf=DockerGooseSettings(_env_file=None, goose_docker_isolation=isolation,
+                                                             goose_docker_backend=BACKEND))
+    net = docker.networks.get(r._ensure_network("u-1"))
+    assert net.kw["internal"] is True and net.kw["options"] == {GATEWAY: "isolated"}
+
+
+@pytest.mark.parametrize("engine", ["27.5.1", "24.0.7", ""])
+def test_old_docker_is_refused_not_silently_accepted(model, engine):
+    docker = FakeDocker()
+    docker.engine = engine
+    r = DockerRunner(client=docker, conf=DockerGooseSettings(_env_file=None, goose_docker_backend=BACKEND))
+    with pytest.raises(GooseUnavailable, match="28 以上"):
+        r._ensure_network("u-1")
+    # 管理员加好防火墙、明说用老样子的，才照老样子建
+    r = DockerRunner(client=docker, conf=DockerGooseSettings(_env_file=None, goose_docker_backend=BACKEND, goose_docker_gateway="nat"))
+    net = docker.networks.get(r._ensure_network("u-1"))
+    assert net.kw["internal"] is True and "options" not in net.kw

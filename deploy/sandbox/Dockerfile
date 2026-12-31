@@ -51,9 +51,9 @@ RUN SP="$(python -c 'import site; print(site.getsitepackages()[0])')" && cp /tmp
  && (cd /tmp && python -c "import htslides; htslides.ready(); r = htslides.sample('out/sample.pptx'); r = htslides.sample('out/sample.pptx'); v = htslides.preview({'pages': htslides.SAMPLE[1:2]}, 2, 6); assert v['svg'].startswith('<svg') and not v['fallback']; print('ppt design ok', r['slides'])" && rm -rf /tmp/out \
      || echo "WARNING: htslides (PPT 逐页设计) not usable")
 
-RUN useradd -m -u 10001 runner
+# 这个服务自己用容器里的 root 跑：每次运行要换一个用户编号（20000 起，不用事先建），换用户得是 root。
+# 用户的代码从来不用 root 跑。启动参数（去掉特权、只留六项）在 docker-compose.yml 里，缺了它会拒绝接活
 COPY server.py /srv/server.py
-USER runner
 WORKDIR /tmp
 EXPOSE 8000
 CMD ["python", "/srv/server.py"]

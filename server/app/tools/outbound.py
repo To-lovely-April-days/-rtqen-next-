@@ -14,11 +14,10 @@ import html as html_lib
 import io
 import ipaddress
 import json
-import os
 import re
 import socket
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable
 from urllib.parse import quote, urljoin, urlsplit
 
@@ -245,6 +244,25 @@ def extract_text(html: str) -> tuple[str, str]:
     return title, "\n".join(lines)
 
 
+_HREF = re.compile(r"<a\b[^>]*?\bhref\s*=\s*(?:\"([^\"]*)\"|'([^']*)'|([^\s>\"']+))", re.IGNORECASE)
+MAX_LINKS = 500
+
+
+def page_links(html: str, base: str) -> list[str]:
+    """网页上的链接（拼成完整网址），只要 http/https 的。"""
+    out: dict[str, None] = {}
+    for m in _HREF.finditer(html):
+        try:
+            url = urljoin(base, html_lib.unescape(next(g for g in m.groups() if g is not None)).strip())
+        except ValueError:
+            continue
+        if url.startswith(("http://", "https://")):
+            out[url] = None
+            if len(out) >= MAX_LINKS:
+                break
+    return list(out)
+
+
 def pieces(text: str, size: int = 900) -> list[str]:
     """正文切成段（按换行聚合到约 size 字），给排序挑相关段用。"""
     out: list[str] = []
@@ -334,6 +352,7 @@ class Page:
     title: str
     text: str
     note: str | None = None      # 读不了的原因（有它就没有正文）
+    links: list[str] = field(default_factory=list)      # 网页上的链接（接着打开它们不用再问用户，见 urlguard.py）
 
 
 def _system_resolver(host: str, port: int) -> list[str]:
@@ -443,9 +462,10 @@ class WebFetcher:
             return Page(url, host, "", "网站的防火墙把这次访问拦下了（回的是拦截页，不是正文），可以在新窗口打开原网页看")
         if "html" in media or "<html" in html.lower():
             title, text = extract_text(html)
+            links = page_links(html, url)
         else:
-            title, text = "", html
-        return Page(url, title.strip() or host, text)
+            title, text, links = "", html, []
+        return Page(url, title.strip() or host, text, links=links)
 
 
 def read_capped(chunks: Iterable[bytes], cap: int, seconds: float = 20) -> bytes:

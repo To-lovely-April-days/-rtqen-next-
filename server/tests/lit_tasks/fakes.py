@@ -28,8 +28,8 @@ class FakeModel:
         self.unavailable: str | None = None
         self._cancel: dict[str, asyncio.Event] = {}
 
-    async def new_session(self, cwd, enabled_extensions=None, mcp_servers=None):
-        self.sessions.append({"cwd": cwd, "enabled_extensions": enabled_extensions})
+    async def new_session(self, cwd, enabled_extensions=None, mcp_servers=None, *, hidden=False):
+        self.sessions.append({"cwd": cwd, "enabled_extensions": enabled_extensions, "hidden": hidden})
         sid = f"bg-{len(self.sessions)}"
         return NewSession(sid, {"sessionId": sid})
 

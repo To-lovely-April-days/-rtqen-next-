@@ -35,11 +35,27 @@ def _record(db: Session, record_id: uuid.UUID) -> PublishRecord:
     return r
 
 
+def _check_source(db: Session, me: CurrentUser, source: Document, confirm_confidential: bool) -> None:
+    """能不能拿这份去公开。发布等于把内容交给所有人（客户、不登录的门户），所以光有「知识库管理」的权限不够：
+    操作的人自己得能打开这份，而且它得是审过的、现在还在用的。"""
+    service.ensure_doc_access(db, me, source.id, "publish.draft")
+    if source.deleted_at is not None or source.is_withdrawn:
+        raise ApiError.rule("SOURCE_NOT_ACTIVE", "这份文档已经下架或在「最近删除」里，不能发布")
+    if source.superseded_at is not None:
+        raise ApiError.rule("SOURCE_SUPERSEDED", "这份文档已经被新版本换下来了，请发布新版本")
+    if source.review != ReviewStatus.APPROVED:
+        raise ApiError.rule("SOURCE_NOT_APPROVED", "这份文档还没审核通过，不能发布")
+    if source.classification == Classification.CONFIDENTIAL and not confirm_confidential:
+        raise ApiError.rule("CONFIDENTIAL_NEEDS_CONFIRM",
+                            "这份文档的密级是「机密」，不能直接发布到公开库。请去掉不能公开的内容，另外上传一份密级是「内部」或「公开」的，再发布那一份")
+
+
 def create_draft(db: Session, me: CurrentUser, kb: KbGateway, storage: FileStorage,
-                 source_doc_id: uuid.UUID) -> dict[str, Any]:
+                 source_doc_id: uuid.UUID, confirm_confidential: bool = False) -> dict[str, Any]:
     source = db.get(Document, source_doc_id)
     if source is None:
         raise ApiError.rule("DOC_NOT_FOUND", "源文档不存在")
+    _check_source(db, me, source, confirm_confidential)
     if source.kb.tier == KbTier.PUBLIC:
         raise ApiError.rule("ALREADY_PUBLIC", "源文档已在公开库")
     if source.parse_status != ParseStatus.PARSED:
@@ -76,14 +92,14 @@ def create_draft(db: Session, me: CurrentUser, kb: KbGateway, storage: FileStora
     record = PublishRecord(id=new_id(), source_doc_id=source.id, public_doc_id=copy.id, operator_id=me.id,
                            snapshot_key=copy_key, published_at=now)
     db.add(record)
-    source_title = source.title
+    source_title, source_level = source.title, source.classification
     try:
         db.commit()
     except Exception:
         db.rollback()
         storage.delete(copy_key)
         raise
-    _log("publish.draft", me, record.id, {"source": source_title})
+    _log("publish.draft", me, record.id, {"source": source_title, "sourceClassification": source_level})
     # 发布即单独送去读（下架着，读完也查不到，等确认）
     service._push_safely(db, kb, storage, copy, me.id)
     db.commit()

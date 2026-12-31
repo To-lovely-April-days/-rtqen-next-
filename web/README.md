@@ -19,6 +19,14 @@ pnpm dev        # http://127.0.0.1:5173，/api 代理到 127.0.0.1:5210
 pnpm build      # tsc -b && vite build
 ```
 
+走查（真后端、真 goose、假模型，自己起自己关，要先 `npx playwright install chromium`）：
+
+```bash
+pnpm walk                                   # 每一页都点一遍，几分钟
+node tests/smoke/stack.mjs node tests/smoke/walk.mjs admin   # 只走一部分：chat / front / biz / files / admin
+node tests/smoke/stack.mjs                  # 只起一整套环境，自己拿浏览器看，Ctrl+C 关掉
+```
+
 先按 `server/README.md` 起后端（PostgreSQL + 公司节点 :5210），再起前端。
 
 ## 批次进度

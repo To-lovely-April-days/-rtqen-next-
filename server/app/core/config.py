@@ -15,6 +15,7 @@
 """
 from __future__ import annotations
 
+import ipaddress
 import os
 from pathlib import Path
 
@@ -23,6 +24,8 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # 老系统的开发默认密钥：人人都知道，带着它上线等于令牌可以伪造
 DEV_SIGNING_KEY = "dev-only-signing-key-change-in-deployment!"
+# 系统管理员的开发默认口令：写在公开的说明里，带着它启动等于谁都能当管理员
+DEV_ADMIN_PASSWORD = "Admin@12345"
 
 
 class Settings(BaseSettings):
@@ -36,6 +39,7 @@ class Settings(BaseSettings):
 
     # ── 登录令牌（JWT）──
     jwt_signing_key: str = DEV_SIGNING_KEY
+    # 本机开发的总开关：true 才许用上面的默认密钥和系统管理员的默认口令（部署时 compose 写死成 false）
     jwt_allow_insecure_dev_key: bool = False
     jwt_issuer: str = "ht-agent"
     jwt_audience: str = "ht-agent"
@@ -46,7 +50,7 @@ class Settings(BaseSettings):
 
     # ── 第一次启动时放进库里的东西（和老系统 Seed:* 同名同默认值）──
     seed_admin_username: str = "admin"
-    seed_admin_password: str = "Admin@12345"
+    seed_admin_password: str = DEV_ADMIN_PASSWORD
     seed_company_code: str = "HT"
     seed_company_name: str = "上海霍桐实验仪器有限公司"
     seed_company_short_name: str = "上海霍桐"
@@ -56,6 +60,11 @@ class Settings(BaseSettings):
     # ── 给 goose 调工具用的身份令牌 ──
     tool_token_key: str = ""  # 空着就从 JWT 密钥派生
     tool_token_minutes: int = 720
+
+    # ── 不许来的网段 ──
+    # 从这些网段来的请求一律拒绝，逗号分开。写跑代码的容器、内置浏览器各自那张网的网段：后端要连它们，
+    # 所以和它们在同一张网上，但它们没有理由反过来找后端（compose 里已经填好）
+    blocked_client_nets: str = ""
 
     # ── 知识库（RAGFlow）。地址空着就用内存里的假知识库 ──
     ragflow_url: str = ""
@@ -104,6 +113,11 @@ class Settings(BaseSettings):
         return None if isinstance(v, str) and not v.strip() else v
 
     @property
+    def blocked_nets(self) -> list[ipaddress.IPv4Network | ipaddress.IPv6Network]:
+        """BLOCKED_CLIENT_NETS 里写的网段。写错了当场抛 ValueError（``check`` 在启动时就会查）。"""
+        return [ipaddress.ip_network(x.strip(), strict=False) for x in self.blocked_client_nets.split(",") if x.strip()]
+
+    @property
     def files_dir(self) -> Path:
         """存文件的根目录：FILES_ROOT，没配就是 ./data/files。"""
         return Path(self.files_root.strip() or os.environ.get("FILES_ROOT", "").strip() or "./data/files")
@@ -128,9 +142,17 @@ class Settings(BaseSettings):
             )
         if len(self.jwt_signing_key.encode("utf-8")) < 32:
             raise RuntimeError("JWT_SIGNING_KEY 长度不足 32 字节。")
+        try:
+            _ = self.blocked_nets
+        except ValueError as e:
+            raise RuntimeError(f"BLOCKED_CLIENT_NETS 写得不对（要是网段，如 172.31.92.0/24，逗号分开）：{e}") from e
         # 空口令的系统管理员谁都能登录；只在第一次建库时用，但那一次就够出事了
         if not self.seed_admin_password.strip():
             raise RuntimeError("SEED_ADMIN_PASSWORD 不能为空。请给系统管理员定一个初始口令。")
+        if self.seed_admin_password.strip() == DEV_ADMIN_PASSWORD and not self.jwt_allow_insecure_dev_key:
+            raise RuntimeError(
+                "SEED_ADMIN_PASSWORD 仍是公开的默认口令。请给系统管理员另定一个初始口令；确属本机开发请设 JWT_ALLOW_INSECURE_DEV_KEY=true。"
+            )
         if not self.seed_admin_username.strip():
             raise RuntimeError("SEED_ADMIN_USERNAME 不能为空。")
 

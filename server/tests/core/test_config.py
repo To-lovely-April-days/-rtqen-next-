@@ -7,6 +7,13 @@ from app.goose.settings import GooseSettings
 KEY = "k" * 40
 
 
+@pytest.fixture(autouse=True)
+def _no_dev_switch(monkeypatch):
+    """测试平时开着本机开发的开关（见 tests/conftest.py）；这里查的是部署时的样子，先关掉。"""
+    monkeypatch.delenv("JWT_ALLOW_INSECURE_DEV_KEY", raising=False)
+    monkeypatch.setenv("SEED_ADMIN_PASSWORD", "Own-first-pass-9")
+
+
 def make(**kw) -> Settings:
     return Settings(_env_file=None, jwt_signing_key=KEY, **kw)
 
@@ -125,3 +132,39 @@ def test_check_still_refuses_the_dev_key_and_short_keys():
 def test_goose_finds_our_tools_on_the_dev_port_by_default():
     """本机开发后端听 8290（界面的开发转发也指着它）；容器里后端听别的端口时要配 STEWARD_MCP_URL。"""
     assert GooseSettings.model_fields["steward_mcp_url"].default == "http://127.0.0.1:8290/mcp"
+
+
+def test_the_public_default_admin_password_is_refused():
+    with pytest.raises(RuntimeError, match="公开的默认口令"):
+        make(seed_admin_password="Admin@12345").check()
+    make(seed_admin_password="Admin@12345", jwt_allow_insecure_dev_key=True).check()      # 本机开发的开关开着才放行
+
+
+def test_seeded_admin_must_change_the_first_password(monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from app.core import db as core_db
+    from app.core.config import settings
+    from app.main import create_app
+    from tests import dbs
+
+    monkeypatch.setattr(settings, "jwt_allow_insecure_dev_key", False)
+    monkeypatch.setattr(settings, "seed_admin_password", "Own-first-pass-9")
+    dbs.init_fresh()
+    try:
+        c = TestClient(create_app())
+        body = c.post("/api/auth/login", json={"username": "admin", "password": "Own-first-pass-9", "terminalId": "t"}).json()
+        assert body["profile"]["mustChangePassword"] is True
+        c.headers.update({"Authorization": f"Bearer {body['token']}", "X-Terminal-Id": "t"})
+        assert c.get("/api/users").json()["code"] == "PASSWORD_CHANGE_REQUIRED"
+        assert c.post("/api/auth/change-password", json={"oldPassword": "Own-first-pass-9", "newPassword": "Another-pass-10"}).status_code == 200
+        assert c.get("/api/users").status_code == 200
+    finally:
+        core_db.dispose_engine()
+        dbs.drop_used()
+
+
+def test_blocked_nets_are_checked_at_start():
+    make(blocked_client_nets="172.31.92.0/24, 172.31.93.0/24").check()
+    with pytest.raises(RuntimeError, match="BLOCKED_CLIENT_NETS"):
+        make(blocked_client_nets="172.31.92").check()

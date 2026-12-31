@@ -463,16 +463,23 @@ class AcpClient:
     # 会话 ---------------------------------------------------------------
 
     async def new_session(self, cwd: str, enabled_extensions: list[dict[str, Any]] | None = None,
-                          mcp_servers: list[dict[str, Any]] | None = None) -> NewSession:
-        """新建会话。``enabled_extensions`` 点名这个会话只开哪几样工具（没点名的一样不带）::
+                          mcp_servers: list[dict[str, Any]] | None = None, *, hidden: bool = False) -> NewSession:
+        """新建会话。``hidden=True``：后台自己用的临时会话，goose 记成 hidden，不出现在它的会话清单里（1.64.0 实测）。
+
+        ``enabled_extensions`` 点名这个会话只开哪几样工具（没点名的一样不带）::
 
             [{"type": "platform", "name": "developer", "available_tools": ["shell", "write"]},
              {"type": "mcp", "server": {"type": "http", "name": "steward", "url": "...",
                                         "headers": [{"name": "Authorization", "value": "Bearer …"}]}}]
         """
         params: dict[str, Any] = {"cwd": cwd, "mcpServers": list(mcp_servers or [])}
+        meta: dict[str, Any] = {}
         if enabled_extensions is not None:
-            params["_meta"] = {"enabledExtensions": enabled_extensions}
+            meta["enabledExtensions"] = enabled_extensions
+        if hidden:
+            meta["hidden"] = True
+        if meta:
+            params["_meta"] = meta
         result = await self.request("session/new", params)
         created = NewSession(str(result.get("sessionId") or ""), result)
         self._note_options(created.session_id, result)

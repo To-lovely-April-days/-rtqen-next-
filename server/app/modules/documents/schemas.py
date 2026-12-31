@@ -37,6 +37,8 @@ class ReparseBody(CamelModel):
 
 class PublishDraftBody(CamelModel):
     doc_id: uuid.UUID
+    # 源文档是「机密」时必须明确写 true 才给发（界面现在不发这一项，所以机密的要另传一份能公开的）
+    confirm_confidential: bool = False
 
 
 class PublishWithdrawBody(CamelModel):

@@ -22,13 +22,18 @@ RAGFlow 的回答一律是 ``{"code": 0, "data": ...}``；HTTP 200 也可能 ``c
 from __future__ import annotations
 
 import json
+import logging
 import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any
 
 import httpx
 
 from app.core.kb_gateway import Chunk, KbDocStatus
+
+log = logging.getLogger("rtqen.ragflow")
 
 
 class RagflowError(RuntimeError):
@@ -159,6 +164,47 @@ class RagflowGateway:
                 return out
             page += 1
 
+    def _find_dataset(self, key: str) -> str | None:
+        suffix = f"[{key}]"
+        return next((str(d["id"]) for d in self.list_datasets()
+                     if d.get("id") and str(d.get("name") or "").endswith(suffix)), None)
+
+    def find_dataset(self, key: str) -> str | None:
+        """按键找资料库，只找不建（认法和 ``ensure_dataset`` 一样）。每次都去问，不用记着的编号；没有返回 None。"""
+        found = self._find_dataset(key)
+        with self._lock:
+            if found is None:
+                self._dataset_by_name.pop(key, None)
+            else:
+                self._dataset_by_name[key] = found
+        return found
+
+    @contextmanager
+    def _dataset_in_use(self, dataset_id: str) -> Iterator[None]:
+        """往资料库里写东西时套上：RAGFlow 说不行、而这个资料库确实已经不在了（有人在它那边删了），
+        就把记着的编号忘掉。错照样往外抛；调用的地方过一会儿重试时，``ensure_dataset`` 会重新找、没有就重建。"""
+        try:
+            yield
+        except RagflowError as e:
+            if e.code is not None:                  # 连不上、超时不算：那时候问什么都没用
+                self._forget_if_gone(dataset_id)
+            raise
+
+    def _forget_if_gone(self, dataset_id: str) -> None:
+        with self._lock:
+            if dataset_id not in self._dataset_by_name.values():
+                return
+        try:
+            alive = {str(d.get("id")) for d in self.list_datasets()}
+        except RagflowError:
+            return                                  # 问不到就先留着，下次出错再看
+        if dataset_id in alive:
+            return
+        with self._lock:
+            for key in [k for k, v in self._dataset_by_name.items() if v == dataset_id]:
+                del self._dataset_by_name[key]
+        log.warning("知识库（RAGFlow）里的资料库 %s 已经不在了，下次用到时重新找或重建", dataset_id)
+
     def ensure_dataset(self, key: str, name: str) -> str:
         """按我们自己的键找资料库，没有就建。
 
@@ -170,10 +216,10 @@ class RagflowGateway:
             hit = self._dataset_by_name.get(key)
             if hit:
                 return hit
-            for d in self.list_datasets():
-                if str(d.get("name") or "").endswith(suffix):
-                    self._dataset_by_name[key] = str(d["id"])
-                    return str(d["id"])
+            found = self._find_dataset(key)
+            if found is not None:
+                self._dataset_by_name[key] = found
+                return found
             # 名字太长 RAGFlow 不收（128 字）；键要完整留着
             head = (name or key).strip()[: max(1, 120 - len(suffix))]
             payload = {"name": f"{head} {suffix}", **self._dataset_options}
@@ -187,8 +233,9 @@ class RagflowGateway:
     def upload_document(self, dataset_id: str, filename: str, data: bytes, meta: dict[str, Any] | None = None) -> str:
         """传一份文件（还没解析）。``meta`` 有内容的话写成这份文件的元数据（查的时候可以按它筛）。"""
         files = {"file": (filename, data, "application/octet-stream")}
-        rows = self._call("POST", f"/api/v1/datasets/{dataset_id}/documents", what=f"传文件「{filename}」",
-                          files=files, timeout=self._upload_timeout)
+        with self._dataset_in_use(dataset_id):
+            rows = self._call("POST", f"/api/v1/datasets/{dataset_id}/documents", what=f"传文件「{filename}」",
+                              files=files, timeout=self._upload_timeout)
         doc = rows[0] if isinstance(rows, list) and rows and isinstance(rows[0], dict) else None
         if not doc or not doc.get("id"):
             raise RagflowError(f"传文件「{filename}」：知识库（RAGFlow）没给文件编号")
@@ -201,8 +248,9 @@ class RagflowGateway:
     def parse(self, dataset_id: str, doc_ids: list[str]) -> None:
         if not doc_ids:
             return
-        self._call("POST", f"/api/v1/datasets/{dataset_id}/chunks", what="开始解析",
-                   json={"document_ids": list(doc_ids)})
+        with self._dataset_in_use(dataset_id):
+            self._call("POST", f"/api/v1/datasets/{dataset_id}/chunks", what="开始解析",
+                       json={"document_ids": list(doc_ids)})
 
     def _document(self, dataset_id: str, doc_id: str) -> dict[str, Any] | None:
         data = self._call("GET", f"/api/v1/datasets/{dataset_id}/documents", what="看文件状态",
@@ -237,8 +285,9 @@ class RagflowGateway:
                            enabled=str(d.get("status", "1")).strip() != "0")
 
     def set_enabled(self, dataset_id: str, doc_id: str, enabled: bool) -> None:
-        self._call("PATCH", f"/api/v1/datasets/{dataset_id}/documents/{doc_id}", what="启用文件" if enabled else "停用文件",
-                   json={"enabled": 1 if enabled else 0})
+        with self._dataset_in_use(dataset_id):
+            self._call("PATCH", f"/api/v1/datasets/{dataset_id}/documents/{doc_id}",
+                       what="启用文件" if enabled else "停用文件", json={"enabled": 1 if enabled else 0})
 
     def delete_document(self, dataset_id: str, doc_id: str) -> None:
         """删掉；本来就没有也不报错。"""

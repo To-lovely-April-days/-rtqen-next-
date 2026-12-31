@@ -2,6 +2,8 @@
 //
 // 先把后端（8290）和界面开发服务（5173）起好，再跑：
 //   cd web && node tests/smoke/smoke.mjs
+// 或者整套现起现关：cd web && node tests/smoke/stack.mjs node tests/smoke/smoke.mjs
+// 每一页都点一遍的走查在 walk.mjs。
 // 可改的环境变量：
 //   SMOKE_BASE   界面地址，默认 http://localhost:5173
 //   SMOKE_SHOTS  截图和结果放哪，默认 tests/smoke/out
@@ -104,12 +106,11 @@ await step('对话：发一句话，等流式回答', async () => {
   const input = page.locator('textarea.composer-input').first();
   await input.waitFor({ timeout: 15000 });
   await settle();
-  // 第一次进首页会弹「先认识一下上面的菜单」和「你最近在做什么」，挡着输入框：有几个「跳过」就点几个（最上面那个先点）
-  const skip = page.getByRole('button', { name: '跳过' });
-  await skip.first().waitFor({ timeout: 3000 }).catch(() => {});
-  for (let i = 0; i < 4 && await skip.count() > 0; i++) {
-    await skip.last().click({ timeout: 3000 }).catch(() => {});
-    await page.waitForTimeout(400);
+  // 第一次进首页会弹「先认识一下上面的菜单」（等开场动画放完才出来）和「你最近在做什么」，挡着输入框。
+  // 菜单指引盖在上面，先跳过它；以前跳过了的就不会出来，等一会儿没有就往下走
+  for (const name of ['菜单指引', '你最近在做什么？']) {
+    const dlg = page.getByRole('dialog', { name });
+    await dlg.waitFor({ timeout: 12000 }).then(() => dlg.getByRole('button', { name: '跳过' }).click()).catch(() => {});
   }
   await shot('03-chat-home');
   await input.fill(ASK);

@@ -230,26 +230,16 @@ def test_search(body: TestSearchBody, me: CurrentUser = Depends(_config), db: Se
 
 @router.post("/tools/test-epo")
 def test_epo(_: CurrentUser = Depends(_config), db: Session = Depends(get_db)):
-    """试一下欧洲专利局的密钥。没填密钥直接说；填了的话交给查论文专利那块去验（那块没装时如实说验不了）。"""
+    """试一下欧洲专利局的密钥。没填密钥直接说；填了就真的去换一次令牌（app/tools/literature.py）。"""
     from app.core import runtime_config
 
     key = runtime_config.get_str(db, "assistant.epo_api_key", "").strip()
     secret = runtime_config.get_str(db, "assistant.epo_secret_api_key", "").strip()
     if not key or not secret:
         return {"ok": False, "error": "还没填密钥"}
-    check = None
-    for mod_name in ("app.modules.academic.literature", "app.modules.academic.service", "app.tools.literature"):
-        try:
-            mod = __import__(mod_name, fromlist=["check_patent_key"])
-        except Exception:  # noqa: BLE001
-            continue
-        check = getattr(mod, "check_patent_key", None)
-        if callable(check):
-            break
-        check = None
-    if check is None:
-        return {"ok": False, "error": "查专利那块还没接上，现在验不了这对密钥"}
+    from app.tools.literature import check_patent_key
+
     try:
-        return {"ok": bool(check(key, secret))}
+        return {"ok": check_patent_key(key, secret)}
     except Exception as e:  # noqa: BLE001
         return {"ok": False, "error": str(e)[:200]}

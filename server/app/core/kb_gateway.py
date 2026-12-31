@@ -52,6 +52,9 @@ class KbGateway(Protocol):
     def ensure_dataset(self, key: str, name: str) -> str:
         """按我们自己的键找资料库，没有就建；返回知识库那边的编号。"""
 
+    def find_dataset(self, key: str) -> str | None:
+        """按我们自己的键找资料库，只找不建；没有返回 None。只想查一下的地方用它，别为了查而建出空库。"""
+
     def upload_document(self, dataset_id: str, filename: str, data: bytes, meta: dict[str, Any] | None = None) -> str:
         """传一份文件进去（还没解析）；返回知识库那边的文件编号。"""
 
@@ -191,6 +194,10 @@ class InMemoryKbGateway:
     def list_datasets(self) -> list[dict[str, Any]]:
         with self._lock:
             return [{"id": ds_id, "name": ds["name"], "key": ds["key"]} for ds_id, ds in self.datasets.items()]
+
+    def find_dataset(self, key: str) -> str | None:
+        with self._lock:
+            return next((ds_id for ds_id, ds in self.datasets.items() if ds["key"] == key), None)
 
     def ensure_dataset(self, key: str, name: str) -> str:
         with self._lock:

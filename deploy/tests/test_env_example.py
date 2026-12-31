@@ -92,7 +92,7 @@ def test_找得到后端的设置():
     assert {"DATABASE_URL", "JWT_SIGNING_KEY", "RAGFLOW_URL"} <= cls
     assert {"OPENAI_HOST", "GOOSE_MODEL", "STEWARD_MCP_URL", "CHAT_MAX_RUNNING"} <= cls
     direct = direct_env_names()
-    assert {"FILES_ROOT", "DINGTALK_APP_KEY", "DINGTALK_APP_SECRET"} <= direct
+    assert {"FILES_ROOT", "NODE_IS_HEADQUARTERS"} <= direct
 
 
 def test_设置类和实际的类对得上():
@@ -190,9 +190,12 @@ def test_compose_把_env_整份交给后端():
     assert "host.docker.internal:host-gateway" in server["extra_hosts"]
     # compose 里写死的项不能把模型的设置盖掉
     assert not {"OPENAI_HOST", "GOOSE_MODEL", "OPENAI_API_KEY"} & set(server.get("environment", {}))
-    # 技能文件夹不在后端镜像里，靠挂进去
-    assert server["environment"]["SKILLS_DIR"] == "/app/skills"
-    assert any(v.startswith("../skills:/app/skills") for v in server["volumes"]) and (REPO / "skills").is_dir()
+    # 技能和规矩构建时装进镜像，不再另外挂（挂了会盖住镜像里的）
+    dockerfile = (SERVER / "Dockerfile").read_text(encoding="utf-8")
+    assert server["build"]["additional_contexts"]["skills"] == "../skills"
+    assert (REPO / "skills" / "_system" / "规矩.md").is_file() and "COPY --from=skills" in dockerfile
+    assert server["environment"]["SKILLS_DIR"] == "/app/skills" and "SKILLS_DIR=/app/skills" in dockerfile
+    assert not any("/app/skills" in v for v in server["volumes"])
     # 平时 goose 在后端容器里起，不能默认就换成每人一个容器
     assert "GOOSE_RUNNER" not in server.get("environment", {})
 
@@ -213,6 +216,25 @@ def test_工具地址对得上容器里的端口():
     assert server["environment"]["STEWARD_MCP_URL"] == "${STEWARD_MCP_URL:-http://127.0.0.1:8080/mcp}"
     assert server["ports"][0].endswith(":8080")
     assert doc["services"]["web"]["environment"]["API_TARGET"] == "http://server:8080"
+
+
+def test_只信界面那张网传来的来访地址():
+    """操作记录里的 IP、「从 goose 容器来的只放行两处」都靠来访地址；谁都信（*）的话跑代码的容器能冒充别人。"""
+    import ipaddress
+
+    from uvicorn.middleware.proxy_headers import _TrustedHosts
+
+    # 只看会执行的行，说明里提到 * 不算
+    lines = [ln for ln in (SERVER / "Dockerfile").read_text(encoding="utf-8").splitlines() if not ln.lstrip().startswith("#")]
+    text = "\n".join(lines)
+    assert "FORWARDED_ALLOW_IPS=127.0.0.1" in text and "STEWARD_MCP_URL=http://127.0.0.1:8080/mcp" in text
+    assert "--proxy-headers" in text and "--forwarded-allow-ips" not in text      # 命令里写死了，环境变量就不管用了
+    doc = compose()
+    allow = doc["services"]["server"]["environment"]["FORWARDED_ALLOW_IPS"]
+    assert allow == "${RTQEN_FRONT_SUBNET:-172.31.90.0/24}" == doc["networks"]["default"]["ipam"]["config"][0]["subnet"]
+    trusted = _TrustedHosts("172.31.90.0/24")                                       # uvicorn 认得网段这种写法
+    assert "172.31.90.3" in trusted and "10.213.0.2" not in trusted
+    assert ipaddress.ip_network("172.31.90.0/24").is_private
 
 
 def test_工具容器从搬来的文件夹构建():
@@ -256,7 +278,7 @@ def test_每人一个容器的叠加文件():
     assert env["STEWARD_MCP_URL"] == "http://server:8080/mcp"
     # 每人一张网：网是后端在起容器时建的，这里不能再有一张大家共用的，后端也不预先接在哪张 goose 网上
     assert env["GOOSE_DOCKER_ISOLATION"] == "${GOOSE_DOCKER_ISOLATION:-per-user}"
-    assert "goose" not in doc["networks"] and "networks" not in server
+    assert "networks" not in server
     assert "goose" not in compose()["services"]["server"]["networks"]
     from app.goose.docker_runner import DockerGooseSettings
 
@@ -265,15 +287,12 @@ def test_每人一个容器的叠加文件():
     assert env["GOOSE_DOCKER_NETWORK"] == conf.goose_docker_network == "rtqen-goose"
     assert env["GOOSE_DOCKER_POOL"] == "${GOOSE_DOCKER_POOL:-%s}" % conf.goose_docker_pool
     # 后端要看得到来访的真地址：不能信所有人传来的 X-Forwarded-For
-    cmd = server["command"]
-    allow = cmd[cmd.index("--forwarded-allow-ips") + 1]
-    assert allow != "*" and allow == "${RTQEN_FRONT_SUBNET:-172.31.90.0/24}"
-    assert doc["networks"]["default"]["ipam"]["config"][0]["subnet"] == allow
+    # 这两项在平时那一份里（见 test_只信界面那张网传来的来访地址），这里不另外写、也不盖掉
+    assert "command" not in server and "FORWARDED_ALLOW_IPS" not in env and "networks" not in doc
     # goose 用的那一大段和界面那张网不能重（后端按来源地址分是不是 goose 容器来的）
     import ipaddress
 
     assert not ipaddress.ip_network(conf.goose_docker_pool).overlaps(ipaddress.ip_network("172.31.90.0/24"))
-    assert '"--port", "8080"' in text.replace("'", '"')
     assert "/var/run/docker.sock:/var/run/docker.sock" in server["volumes"]
     # 平时那一份不挂 Docker 的 sock
     assert "docker.sock" not in (DEPLOY / "docker-compose.yml").read_text(encoding="utf-8")
@@ -320,3 +339,27 @@ def test_readme_说清了桌面客户端认死的端口():
     # .env.example 里 WEB_PORT 旁边也要提一句
     env_text = (DEPLOY / ".env.example").read_text(encoding="utf-8")
     assert "8080" in env_text.split("WEB_PORT=", 1)[0].rsplit("════", 1)[1]
+
+
+def test_工具容器的网和数据库那张网分开():
+    """跑代码的、内置浏览器的各自一张网，上面只有它和后端；从那两张网来的请求后端不接。"""
+    import ipaddress
+
+    doc = compose()
+    nets, services = doc["networks"], doc["services"]
+    assert services["browser"]["networks"] == ["browser"] and services["sandbox"]["networks"] == ["sandbox"]
+    assert {"default", "sandbox", "browser"} == set(services["server"]["networks"])
+    for name, svc in services.items():
+        if name not in ("server", "browser", "sandbox"):
+            assert not {"browser", "sandbox"} & set(svc.get("networks", [])), name
+    subnets = [nets[n]["ipam"]["config"][0]["subnet"] for n in ("default", "sandbox", "browser")]
+    assert services["server"]["environment"]["BLOCKED_CLIENT_NETS"] == f"{subnets[1]},{subnets[2]}"
+    real = [ipaddress.ip_network(re.search(r":-([^}]+)}", s).group(1)) for s in subnets]
+    from app.goose.docker_runner import DockerGooseSettings
+
+    real.append(ipaddress.ip_network(DockerGooseSettings(_env_file=None).goose_docker_pool))
+    assert not any(a.overlaps(b) for i, a in enumerate(real) for b in real[i + 1:])
+    # 出不去的网，服务器自己这一头的地址也要去掉
+    assert nets["sandbox"]["driver_opts"]["com.docker.network.bridge.gateway_mode_ipv4"] == "${SANDBOX_GATEWAY_MODE:-isolated}"
+    readme = (DEPLOY / "README.md").read_text(encoding="utf-8")
+    assert "Docker 版本" in readme and "GOOSE_DOCKER_GATEWAY" in readme and "SANDBOX_GATEWAY_MODE" in readme

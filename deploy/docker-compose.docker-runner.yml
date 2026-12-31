@@ -4,19 +4,19 @@
 #   docker compose -f docker-compose.yml -f docker-compose.docker-runner.yml --profile goose-image build goose-user
 #   docker compose -f docker-compose.yml -f docker-compose.docker-runner.yml up -d
 #
-# 它做五件事：
+# 它做三件事：
 #   1. 让后端用「每人一个容器」（GOOSE_RUNNER=docker），并把服务器的 Docker 交给后端用（挂 /var/run/docker.sock）。
 #      ！！能用 Docker 就等于能管整台服务器，所以这一项是整个办法里最要小心的：后端被攻破 = 服务器被攻破。
 #      后端容器不用 root 跑，要靠 DOCKER_GID 这个组才读得了 sock（在 .env 里填，查法见 README）。
 #   2. 每个人的 goose 容器接在他自己的一张出不去的网上（rtqen-goose-<账号编号>，internal）。这些网不写在这里：
 #      是后端在起容器时建的，建完把自己也接上去（在那张网上叫 server），容器关掉时删。
 #      一张网上只有后端和这一个人的容器，所以 goose 容器只连得到后端：连不到外网、公司内网、模型，也连不到别人的容器。
+#      （服务器自己那一头的地址也要去掉才算数：靠 GOOSE_DOCKER_GATEWAY=isolated，要 Docker 28 以上。）
 #      各人的网段从 GOOSE_DOCKER_POOL 这一大段里切。
 #   3. 模型经后端转（http://server:8080/internal/model/...）：真的模型地址和密钥不进 goose 容器。
-#   4. 让后端看得到来访的真地址：只信界面那张网上传来的 X-Forwarded-For（--forwarded-allow-ips 写成那张网的网段）。
-#      这样后端才分得出哪些请求是从 goose 容器来的，把它们限制在工具入口（/mcp）和模型转发两处。
-#   5. 把界面那张网的网段和 goose 用的那一大段固定下来（上一条要用）。和服务器上别的网段撞了就在 .env 里换。
-#      已经起过的话，改界面那张网的网段要先 docker compose down 再 up（数据卷不受影响）。
+# 从 goose 容器来的请求，后端只放行工具入口（/mcp）和模型转发两处。它是按来访地址认的，靠 docker-compose.yml 里那两项：
+# 只信界面那张网上传来的 X-Forwarded-For（FORWARDED_ALLOW_IPS）、界面那张网的网段是固定的（RTQEN_FRONT_SUBNET）。
+# goose 用的那一大段（GOOSE_DOCKER_POOL）不能和界面那张网重，和服务器上别的网段撞了也要在 .env 里换。
 services:
   server:
     environment:
@@ -26,11 +26,11 @@ services:
       GOOSE_DOCKER_ISOLATION: ${GOOSE_DOCKER_ISOLATION:-per-user}
       GOOSE_DOCKER_NETWORK: rtqen-goose
       GOOSE_DOCKER_POOL: ${GOOSE_DOCKER_POOL:-10.213.0.0/16}
+      # 那些网不给服务器这一头留地址，容器才真的够不着服务器上的服务。要 Docker 28 以上，见 README「Docker 版本」
+      GOOSE_DOCKER_GATEWAY: ${GOOSE_DOCKER_GATEWAY:-isolated}
       # 后端自己这个容器叫什么（接网用）。空着 = 后端按自己的主机名找，容器里的主机名默认就是容器编号
       GOOSE_DOCKER_BACKEND: ${GOOSE_DOCKER_BACKEND:-}
       GOOSE_DOCKER_IMAGE: ${GOOSE_DOCKER_IMAGE:-rtqen-goose-user}
-    command: ["uvicorn", "app.main:create_app", "--factory", "--host", "0.0.0.0", "--port", "8080",
-              "--proxy-headers", "--forwarded-allow-ips", "${RTQEN_FRONT_SUBNET:-172.31.90.0/24}"]
     group_add:
       - "${DOCKER_GID:-999}"
     volumes:
@@ -47,9 +47,3 @@ services:
     profiles: [goose-image]
     network_mode: none
     restart: "no"
-
-networks:
-  default:
-    ipam:
-      config:
-        - subnet: ${RTQEN_FRONT_SUBNET:-172.31.90.0/24}

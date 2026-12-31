@@ -317,3 +317,37 @@ def test_fetch_image_refuses_ids_that_could_reach_another_path(gw, fake, image_i
     with pytest.raises(RagflowError, match="图片编号不对"):
         gw.fetch_image(image_id)
     assert len(fake.requests) == before                         # 根本没发出去
+
+
+def test_find_dataset_never_creates(gw, fake):
+    assert gw.find_dataset("tech") is None and fake.datasets == {}
+    ds = gw.ensure_dataset("tech", "技术资料")
+    assert gw.find_dataset("tech") == ds and len(fake.datasets) == 1
+    del fake.datasets[ds]                                       # 有人在 RAGFlow 那边删了
+    assert gw.find_dataset("tech") is None and fake.datasets == {}
+
+
+@pytest.mark.parametrize("step", ["upload", "enable", "parse"])
+def test_dataset_deleted_on_the_ragflow_side_is_rebuilt_on_the_next_try(gw, fake, step):
+    """资料库在 RAGFlow 那边被删了、后端一直没重启：出错的那一次照样报错，下一次重新建，不会一直往没了的库里送。"""
+    old = gw.ensure_dataset("tech", "技术资料")
+    doc = gw.upload_document(old, "a.txt", MANUAL)
+    other = gw.ensure_dataset("biz", "商务资料")
+    del fake.datasets[old]
+    fake.docs.clear()
+    assert gw.ensure_dataset("tech", "技术资料") == old             # 还不知道
+    with pytest.raises(RagflowError):
+        {"upload": lambda: gw.upload_document(old, "b.txt", MANUAL), "enable": lambda: gw.set_enabled(old, doc, True),
+         "parse": lambda: gw.parse(old, [doc])}[step]()
+    new = gw.ensure_dataset("tech", "技术资料")
+    assert new != old and new in fake.datasets and gw.upload_document(new, "b.txt", MANUAL)
+    assert gw.ensure_dataset("biz", "商务资料") == other            # 别的库记着的不动
+
+
+def test_other_errors_keep_the_remembered_dataset(gw, fake):
+    ds = gw.ensure_dataset("tech", "技术资料")
+    with pytest.raises(RagflowError):
+        gw.set_enabled(ds, "没有这份", True)                        # 库在，只是文件不在
+    lists = sum(r["path"] == "/api/v1/datasets" and r["method"] == "GET" for r in fake.requests)
+    assert gw.ensure_dataset("tech", "技术资料") == ds
+    assert sum(r["path"] == "/api/v1/datasets" and r["method"] == "GET" for r in fake.requests) == lists

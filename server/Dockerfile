@@ -1,8 +1,8 @@
 # 管家后端（Python）的镜像。没在服务器上构建过，第一次构建请把屏幕上的结果贴回来。
 #
-# 构建要带上 deploy/goose-dist 这个文件夹（取 goose 的脚本在里面）。用 deploy/docker-compose.yml 构建时已经带好；
-# 单独构建这样写（在仓库根目录）：
-#   docker build --build-context goose-dist=deploy/goose-dist -t rtqen-server server
+# 构建要另外带上两个文件夹：deploy/goose-dist（取 goose 的脚本在里面）、仓库根的 skills（系统自带的技能和规矩）。
+# 用 deploy/docker-compose.yml 构建时已经带好；单独构建这样写（在仓库根目录）：
+#   docker build --build-context goose-dist=deploy/goose-dist --build-context skills=skills -t rtqen-server server
 #
 # 镜像和软件包都走国内的源：基础镜像 docker.m.daocloud.io，Python 包清华源，goose 走 npmmirror（不行再走官方）。
 
@@ -61,8 +61,18 @@ COPY --from=goose /out/goose /usr/local/bin/goose
 COPY --from=deps /app/.venv /app/.venv
 COPY pyproject.toml ./
 COPY app ./app
+# 系统自带的技能、每条对话都要守的规矩（仓库根的 skills/）。没有规矩的话对话会拒绝作答，所以装进镜像里
+COPY --from=skills . ./skills
+RUN chmod -R a+rX ./skills
 
+# STEWARD_MCP_URL：goose 找我们自己的工具的地址。goose 和后端在同一个容器里，后端听 8080（代码里的默认值 8290 是本机开发用的）
+# FORWARDED_ALLOW_IPS：信谁传来的 X-Forwarded-For（uvicorn 直接认这个环境变量，能写网段，逗号分开）。
+#   默认只信本机；前面有 nginx 时要写成 nginx 所在那张网的网段（compose 里已经设好）。不要写 *：
+#   跑代码的容器、各人的 goose 容器也连得到后端，谁都信就等于它们能冒充别的地址
 ENV PATH=/app/.venv/bin:$PATH \
+    SKILLS_DIR=/app/skills \
+    STEWARD_MCP_URL=http://127.0.0.1:8080/mcp \
+    FORWARDED_ALLOW_IPS=127.0.0.1 \
     PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     HOME=/home/rtqen \
@@ -77,5 +87,5 @@ HEALTHCHECK --interval=10s --timeout=5s --start-period=40s --retries=6 \
   CMD python -c "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=3).status == 200 else 1)"
 
 # 只起一个进程：每个人的 goose 是后端自己管着的，多个进程会各管各的、互相看不见。
-# --proxy-headers：前面有 nginx，按它传来的 X-Forwarded-For 记来访的地址（操作记录里的 IP）。
-CMD ["uvicorn", "app.main:create_app", "--factory", "--host", "0.0.0.0", "--port", "8080", "--proxy-headers", "--forwarded-allow-ips", "*"]
+# --proxy-headers：前面有 nginx，按它传来的 X-Forwarded-For 记来访的地址（操作记录里的 IP）。信谁传来的看上面的 FORWARDED_ALLOW_IPS。
+CMD ["uvicorn", "app.main:create_app", "--factory", "--host", "0.0.0.0", "--port", "8080", "--proxy-headers"]

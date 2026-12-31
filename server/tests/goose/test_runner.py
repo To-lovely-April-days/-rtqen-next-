@@ -167,3 +167,28 @@ async def test_acp_prompt_cancel_and_reload_against_real_goose(fake_services):
         assert not acp.connected
     finally:
         await runner.shutdown()
+
+
+@pytest.mark.goose
+async def test_hidden_session_is_marked_hidden_inside_goose_and_still_answers(fake_services):
+    """后台问模型用的临时会话：``_meta.hidden`` 真 goose 认（记成 hidden，不进它的会话清单），问答照常。"""
+    import sqlite3
+
+    runner = LocalProcessRunner(root=fake_services.root)
+    try:
+        inst = await runner.ensure("u1")
+        acp = await inst.acp()
+        cwd = str(inst.session_dir("_background"))
+        shown = await acp.new_session(cwd, enabled_extensions=[])
+        hidden = await acp.new_session(cwd, enabled_extensions=[], hidden=True)
+        for s in (shown, hidden):
+            events = [ev async for ev in acp.prompt(s.session_id, "你好")]
+            assert "".join(e.text for e in events if isinstance(e, MessageChunk)) == "你好，我是假模型。"
+        listed = {s["sessionId"] for s in (await acp.request("session/list", {}))["sessions"]}
+        assert shown.session_id in listed and hidden.session_id not in listed
+        (db_file,) = inst.root_dir.glob("**/sessions.db")
+        with sqlite3.connect(db_file) as conn:
+            kinds = dict(conn.execute("select id, session_type from sessions").fetchall())
+        assert kinds[hidden.session_id] == "hidden" and kinds[shown.session_id] != "hidden"
+    finally:
+        await runner.shutdown()

@@ -25,12 +25,12 @@ from sqlalchemy.orm import Session
 from app.core import runtime_config
 from app.core.audit import write_audit
 from app.core.db import get_db
-from app.core.deps import CurrentUser, current_user, require_permission
+from app.core.deps import CurrentUser, client_ip, current_user, require_permission
 from app.core.errors import ApiError
 from app.core.schemas import CamelModel
 from app.modules.accounts import service as accounts
 from app.modules.accounts.permissions import PermissionKeys
-from app.modules.remote import gate, service
+from app.modules.remote import service
 from app.modules.remote.throttle import throttle
 
 remote_router = APIRouter(prefix="/api/remote", tags=["remote"])
@@ -41,7 +41,23 @@ IMPORT_MAX_BYTES = 2 * 1024 * 1024
 
 
 def _real_ip(request: Request) -> str:
-    return (request.headers.get("X-Real-IP") or "").strip()
+    """来访地址：uvicorn 核过的那个（只信 FORWARDED_ALLOW_IPS 里的 nginx 传来的 X-Forwarded-For）。
+
+    不看 ``X-Real-IP``：谁直接连到后端都能自己写一个。跑代码的容器就能这样冒充内网电脑来骗暗号。
+    """
+    ip = (client_ip(request) or "").strip()
+    try:
+        ipaddress.ip_address(ip)
+    except ValueError:
+        return ""               # 认不出地址的，当不知道从哪来
+    return ip
+
+
+def _header_disagrees(request: Request, ip: str) -> bool:
+    """带了 ``X-Real-IP``、但和核过的地址对不上：要么是冒充的，要么是 FORWARDED_ALLOW_IPS 没配对
+    （后端看到的是 nginx 自己的地址，分不清请求是不是经中转来的）。两种都不能当成「从内网直接来的」。"""
+    header = (request.headers.get("X-Real-IP") or "").strip()
+    return bool(header) and header != ip
 
 
 def _bad(code: str, message: str, status: int = 400) -> ApiError:
@@ -84,7 +100,6 @@ def enroll(body: EnrollBody, request: Request, db: Session = Depends(get_db)):
         if e.status == 401 and e.code == "BAD_CREDENTIALS":
             throttle.fail(username)
         raise
-    throttle.clear(username)
 
     profile = result["profile"]
     conf = service.issue(db, uuid.UUID(str(profile["id"])), profile["username"], body.device_id or "",
@@ -130,7 +145,7 @@ def lan_proof(body: LanProofBody, request: Request, db: Session = Depends(get_db
     ip = _real_ip(request)
     g = service.load_gate(db)
     # 没导入过钥匙的节点不答：没有钥匙就没有客户端，用不着答题；而且它不知道通道是哪个网段，分不清请求是不是经中转来的
-    if not ip or not g.nets or g.from_tunnel(ip):
+    if not ip or not g.nets or g.from_tunnel(ip) or _header_disagrees(request, ip):
         raise ApiError(403, "NOT_ON_LAN", "只答从公司内网直接来的")
     nonce = body.nonce or ""
     try:

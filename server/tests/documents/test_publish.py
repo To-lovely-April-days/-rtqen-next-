@@ -106,3 +106,55 @@ def test_unconfirmed_copy_cannot_be_put_live_by_unwithdraw(admin_client, auth_cl
     assert found_ids(customer, "密封圈 更换") == set()
     assert corpus.post(f"/api/documents/{copy}/unwithdraw").status_code == 204
     assert found_ids(customer, "密封圈 更换") == {copy}
+
+
+def _set(doc_id, **cols):
+    import uuid
+
+    from app.core import db as core_db
+    from app.modules.documents.models import Document
+
+    with core_db.session_scope() as s:
+        d = s.get(Document, uuid.UUID(str(doc_id)))
+        for k, v in cols.items():
+            setattr(d, k, v)
+
+
+def test_publisher_must_be_able_to_read_the_source(admin_client, auth_client, kbs, audit_rows):
+    """只有「知识库管理」权限的人，不能靠发布把自己打不开的文件变成公开的。"""
+    src = upload_admin(admin_client, kbs["Private"], text="客户底价")["docId"]
+    admin_client.post("/api/documents/parse", json={"docIds": [src]})
+    publisher = auth_client(permissions=["kb.manage"], classifications=["Public"])
+    r = publisher.post("/api/publish", json={"docId": src})
+    assert r.status_code == 403 and r.json()["code"] == "FORBIDDEN_DOCUMENT"
+    assert audit_rows("publish.draft")[-1].result == "Denied"
+    # 只给本人看的，也一样
+    _set(src, visibility="Owner", classification="Public")
+    assert publisher.post("/api/publish", json={"docId": src}).status_code == 403
+    assert admin_client.get("/api/publish").json() == []
+    _set(src, visibility="Company")
+    assert publisher.post("/api/publish", json={"docId": src}).status_code == 200
+
+
+def test_only_approved_current_sources_can_be_published(admin_client, kbs):
+    from app.core.db import utcnow
+
+    src = upload_admin(admin_client, kbs["Private"])["docId"]
+    admin_client.post("/api/documents/parse", json={"docIds": [src]})
+
+    def code(**body):
+        return admin_client.post("/api/publish", json={"docId": src, **body}).json().get("code")
+
+    for state, back, want in (
+            ({"review": "Pending"}, {"review": "Approved"}, "SOURCE_NOT_APPROVED"),
+            ({"review": "Rejected"}, {"review": "Approved"}, "SOURCE_NOT_APPROVED"),
+            ({"deleted_at": utcnow()}, {"deleted_at": None}, "SOURCE_NOT_ACTIVE"),
+            ({"superseded_at": utcnow()}, {"superseded_at": None}, "SOURCE_SUPERSEDED"),
+            ({"is_withdrawn": True}, {"is_withdrawn": False}, "FORBIDDEN_DOCUMENT")):     # 下架的谁也打不开
+        _set(src, **state)
+        assert code() == want, state
+        _set(src, **back)
+    # 机密的要明确说「我知道是机密」
+    _set(src, classification="Confidential")
+    assert code() == "CONFIDENTIAL_NEEDS_CONFIRM" and admin_client.get("/api/publish").json() == []
+    assert code(confirmConfidential=True) is None and len(admin_client.get("/api/publish").json()) == 1

@@ -137,24 +137,16 @@ def search_knowledge(ctx: ToolContext, args: dict) -> ToolOutcome:
 
 def _all_chunks(ctx: ToolContext, dataset_id: str, kb_doc_id: str) -> tuple[list[Chunk], int]:
     """这份文件的分块，按原文顺序（最多翻 READ_SCAN_LIMIT 段）。返回（分块, 一共多少段）。"""
-    lister = getattr(ctx.kb, "list_chunks", None)
-    if callable(lister):
-        out: list[Chunk] = []
-        total = 0
-        page = 1
-        while len(out) < READ_SCAN_LIMIT:
-            rows, total = lister(dataset_id, kb_doc_id, page=page, page_size=200)
-            out.extend(rows)
-            if len(rows) < 200 or page * 200 >= total:
-                break
-            page += 1
-        return out, max(total, len(out))
-    # 内存里的假知识库：直接看它存的分块
-    doc = getattr(ctx.kb, "docs", {}).get(kb_doc_id)
-    if doc is None or doc.dataset_id != dataset_id:
-        raise KeyError(kb_doc_id)
-    rows = [Chunk(doc_id=doc.id, doc_name=doc.filename, text=text, page=page) for page, text in doc.chunks]
-    return rows, len(rows)
+    out: list[Chunk] = []
+    total = 0
+    page = 1
+    while len(out) < READ_SCAN_LIMIT:
+        rows, total = ctx.kb.list_chunks(dataset_id, kb_doc_id, page=page, page_size=200)
+        out.extend(rows)
+        if len(rows) < 200 or page * 200 >= total:
+            break
+        page += 1
+    return out, max(total, len(out))
 
 
 @tool(

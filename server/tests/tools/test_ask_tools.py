@@ -21,7 +21,7 @@ def test_ask_user_hands_the_question_card_over_and_ends_the_turn(run_tool, make_
     assert ask == {"question": "你说的 50L 釜是哪个项目的？", "multiple": False,
                    "options": [{"label": "HT-2024-018 · 50L 加氢釜", "detail": "2024 年，C276"}, {"label": "HT-2023-007 · 50L 聚合釜", "detail": None}],
                    "more": [{"question": "要含税价还是未税价？", "options": [{"label": "含税", "detail": None}, {"label": "未税", "detail": None}], "multiple": False}]}
-    assert rtqen(r)["events"] == [{"kind": "ask", "payload": ask}]
+    assert "events" not in rtqen(r)                      # 问题卡只走 rtqen.ask 这一处
     text = text_of(r)
     assert "这一轮到此为止：不要再调用工具，也不要替用户选" in text
     assert "· HT-2024-018 · 50L 加氢釜（2024 年，C276）" in text and "要含税价还是未税价？\n· 含税\n· 未税" in text
