@@ -133,18 +133,19 @@ docker compose exec ragflow-cpu curl -s http://172.17.0.1:8001/v1/models
 docker compose exec ragflow-cpu curl -s http://172.17.0.1:8002/v1/models
 ```
 
-然后在 RAGFlow 网页上注册第一个账号，进「模型提供商」，选 **VLLM**，加三个：
+然后在 RAGFlow 网页上注册第一个账号，打开 `http://服务器地址:8180/integrations/model`，选 **VLLM**，加三个。**实例名称要照表里填**，我们的程序按这个名字找重排模型：
 
-| 类型 | 模型名 | 地址 |
+| 实例名称 | 模型 | 基础 URL |
 |---|---|---|
-| 对话（chat） | `meta-models/Muse-Glimmer-1.5-30B-NVFP4` | `http://172.17.0.1:8000/v1` |
-| 向量（embedding） | `BAAI/bge-m3` | `http://172.17.0.1:8001/v1` |
-| 重排（rerank） | `BAAI/bge-reranker-v2-m3` | `http://172.17.0.1:8002/v1` |
+| `chat` | `meta-models/Muse-Glimmer-1.5-30B-NVFP4` | `http://host.docker.internal:8000/v1` |
+| `embedding` | `BAAI/bge-m3` | `http://host.docker.internal:8001/v1` |
+| `rerank` | `BAAI/bge-reranker-v2-m3` | `http://host.docker.internal:8002/v1` |
 
-密钥随便填一个（比如 `x`）。加完在「系统模型设置」里把这三个设成默认。
+API Key 随便填一个（比如 `x`）。三个都保存后，在同一页的「设置默认模型」里各选上。没设默认的向量模型，资料库建不起来。
 
-这一步页面上具体叫什么、点哪里，我没见过 v1.1.0 的实际页面，到时候你截图给我，我跟着说。
-模型名以第 8 步 curl 返回的为准；如果 VLLM 这一项加不上，换「OpenAI-API-Compatible」那一项，填法一样。
+重排那个的名字要是和表里不一样，`/srv/rtqen-next/deploy/.env` 里的 `RAGFLOW_RERANK_ID` 要跟着改（`模型名@实例名称@VLLM`）。
+
+最后到 `http://服务器地址:8180/user-setting/api` 创建一个密钥，填进 `/srv/rtqen-next/deploy/.env` 的 `RAGFLOW_API_KEY`。
 
 ### 9. 注册完第一个账号后，把注册关掉
 
@@ -153,6 +154,18 @@ sed -i 's/^REGISTER_ENABLED=1$/REGISTER_ENABLED=0/; s/^ENABLE_REGISTER=1$/ENABLE
 ```
 
 同事不直接用 RAGFlow 的页面，它只给我们的后端调用。
+
+### 10. 让它读得快一些、收得下大文件
+
+它默认一次只读一份、认字只用一个核心，单个文件最多 128 MB（我们自己允许 200 MB）。下面是按 24 核的服务器定的，认字最多用 12 个核心：
+
+```bash
+cd /srv/ragflow/ragflow-1.1.0/docker && cp .env .env.before-speed && printf '\nMAX_DOCUMENT_UPLOAD_SIZE=536870912\nRAGFLOW_INGESTOR_CONCURRENT_WORKERS=6\nRAGFLOW_INGESTOR_PAGE_CONCURRENCY=8\nRAGFLOW_DEEPDOC_INFERENCE_CONCURRENCY=6\nRAGFLOW_DEEPDOC_INFERENCE_CPU_CORES=12\n' >> .env && docker compose up -d
+```
+
+只执行一次。数字写错它会起不来：`WORKERS` 1～256，`PAGE_CONCURRENCY` 1～16，`INFERENCE_CONCURRENCY` 不能大于 `CPU_CORES`，`CPU_CORES` 不能大于服务器核心数。大小要写纯数字，写 `512MB` 不认。
+
+有文件把它弄得反复重启的话，在它网页上停掉那一份，再 `docker compose restart ragflow-cpu`。
 
 ## 还没定、装好后要试的
 

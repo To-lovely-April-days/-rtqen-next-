@@ -29,6 +29,7 @@ from app.core.kb_gateway import KbGateway
 from app.modules.accounts.models import Company
 from app.modules.cases import rules
 from app.modules.cases.models import CaseSyncStatus, FaultCase
+from app.modules.documents import kbsync
 
 log = logging.getLogger("rtqen.cases.kb")
 
@@ -90,7 +91,11 @@ def _drop(kb: KbGateway, dataset_id: str | None, doc_id: str | None) -> bool:
 def _put(kb: KbGateway, key: str, name: str, filename: str, text: str, meta: dict[str, Any]) -> tuple[str, str]:
     dataset_id = kb.ensure_dataset(key, name)
     doc_id = kb.upload_document(dataset_id, filename, text.encode("utf-8"), meta)
-    kb.parse(dataset_id, [doc_id])
+    try:
+        kb.parse(dataset_id, [doc_id])
+    except Exception:
+        _drop(kb, dataset_id, doc_id)       # 编号还没记下：不删的话每重试一次就多一份
+        raise
     return dataset_id, doc_id
 
 
@@ -106,7 +111,7 @@ def push_local(db: Session, kb: KbGateway, case: FaultCase) -> bool:
         return False
     case.kb_dataset_id, case.kb_doc_id, case.kb_dirty = dataset_id, doc_id, False
     if old[1] and old[1] != doc_id:
-        _drop(kb, old[0], old[1])
+        kbsync.remove(db, kb, old[0], old[1])
     return True
 
 
@@ -131,7 +136,7 @@ def push_shared(db: Session, kb: KbGateway, case: FaultCase) -> bool:
         return False
     case.shared_kb_dataset_id, case.shared_kb_doc_id, case.shared_kb_dirty = dataset_id, doc_id, False
     if old[1] and old[1] != doc_id:
-        _drop(kb, old[0], old[1])
+        kbsync.remove(db, kb, old[0], old[1])
     return True
 
 

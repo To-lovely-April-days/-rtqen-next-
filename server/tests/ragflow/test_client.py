@@ -1,4 +1,4 @@
-"""RagflowGateway 对着假 RAGFlow（fake_ragflow.py，照接口说明的形状写的）跑。没有连过真的 RAGFlow。"""
+"""RagflowGateway 对着假 RAGFlow（fake_ragflow.py，照 v1.1.0 源码写的）跑。没有连过真的 RAGFlow。"""
 from __future__ import annotations
 
 import httpx
@@ -50,7 +50,7 @@ def test_every_request_carries_the_api_key(gw, fake):
     bad = RagflowGateway(base_url="http://ragflow.test:9380", api_key="wrong", transport=httpx.MockTransport(fake))
     with pytest.raises(RagflowError, match="不认我们的密钥") as e:
         bad.list_datasets()
-    assert e.value.status == 401 and e.value.code == 109
+    assert e.value.status == 401 and e.value.code == 401
 
 
 def test_ensure_dataset_creates_once_and_finds_it_again(gw, fake):
@@ -91,6 +91,7 @@ def test_upload_parse_status_cycle(gw, fake):
     st = gw.status(ds, doc)
     assert st.state == "running" and st.progress == pytest.approx(0.4) and st.message == "Parsing…"
 
+    fake.docs[doc]["ingestion_status"] = "UNSTART"
     gw.parse(ds, [doc])
     assert next(r for r in fake.requests if r["path"] == f"/api/v1/datasets/{ds}/chunks")["json"] == {"document_ids": [doc]}
     st = gw.status(ds, doc)
@@ -223,17 +224,17 @@ def test_list_chunks_reads_a_document_in_order(gw, fake):
     doc = _ready(gw, fake, ds)
     fake.chunks[doc][1]["available"] = False        # 停用的分块不给
     rows, total = gw.list_chunks(ds, doc, page=1, page_size=3)
-    assert total == 4 and [c.text for c in rows] == ["第一页 总则。", "第二页 升压。"]
+    assert total == 3 and [c.text for c in rows] == ["第一页 总则。", "第二页 升压。", "升压速率不超过 0.5 MPa/min。"]
     assert all(c.doc_id == doc and c.dataset_id == ds and c.doc_name == "高压釜操作规程.txt" for c in rows)
-    assert [c.page for c in rows] == [1, 2]
-    rows, _ = gw.list_chunks(ds, doc, page=2, page_size=3)
+    assert [c.page for c in rows] == [1, 2, 2]
+    rows, _ = gw.list_chunks(ds, doc, page=2, page_size=2)
     assert [c.text for c in rows] == ["升压速率不超过 0.5 MPa/min。"]
 
 
 def test_errors_are_clear_and_keep_ragflows_reason(gw, fake):
-    with pytest.raises(RagflowError, match="You don't own the dataset") as e:
-        gw.retrieve("密封面", ["not-mine"])
-    assert e.value.code == 102 and "查资料" in str(e.value)
+    with pytest.raises(RagflowError, match="Image|没给这张图") as e:
+        gw.fetch_image("nope")
+    assert e.value.status == 404 and gw.retrieve("密封面", ["not-mine"]) == []
     with pytest.raises(RagflowError, match="传文件「a.txt」"):
         gw.upload_document("not-mine", "a.txt", b"x")
 
@@ -351,3 +352,108 @@ def test_other_errors_keep_the_remembered_dataset(gw, fake):
     lists = sum(r["path"] == "/api/v1/datasets" and r["method"] == "GET" for r in fake.requests)
     assert gw.ensure_dataset("tech", "技术资料") == ds
     assert sum(r["path"] == "/api/v1/datasets" and r["method"] == "GET" for r in fake.requests) == lists
+
+
+# ── v1.1.0 源码里和接口说明不一样的地方 ──
+
+def _gw(fake, **kw):
+    g = RagflowGateway(base_url="http://ragflow.test", api_key=KEY, transport=httpx.MockTransport(fake), **kw)
+    g.delete_wait = 0
+    return g
+
+
+def test_new_datasets_say_how_to_parse_and_need_an_embedding_model(gw, fake):
+    ds = gw.ensure_dataset("tech", "技术资料")
+    sent = fake.requests[-1]["json"]
+    assert (sent["parse_type"], sent["parser_id"], sent["language"]) == (1, "general", "Chinese") and ds in fake.datasets
+    fake.default_embedding = ""
+    with pytest.raises(RagflowError, match="默认的向量模型"):
+        gw.ensure_dataset("biz", "商务资料")
+    assert list(fake.datasets) == [ds]                          # 坏的没留下
+    fake.default_embedding = "model-1"
+    assert gw.ensure_dataset("biz", "商务资料") in fake.datasets
+
+
+@pytest.mark.parametrize("name, sent", [("宏.xlsm", "宏.xlsm.xlsx"), ("模板.DOTX", "模板.DOTX.docx"), ("运行.log", "运行.log.txt"),
+                                        ("说明", "说明.txt"), ("a.pdf", "a.pdf"), ("名" * 260 + ".pdf", "名" * 200 + ".pdf")])
+def test_names_are_sent_with_an_extension_ragflow_knows(gw, fake, name, sent):
+    assert fake.docs[gw.upload_document(gw.ensure_dataset("tech", "技术资料"), name, b"x")]["name"] == sent
+
+
+def test_permanent_refusals_and_missing_files_are_told_apart(gw, fake):
+    ds = gw.ensure_dataset("tech", "技术资料")
+    with pytest.raises(RagflowError) as e:
+        gw.upload_document(ds, "a.wps", b"x")
+    assert "另存为" in e.value.refused and not e.value.gone
+    with pytest.raises(RagflowError) as e:
+        gw.set_enabled(ds, "没有这份", True)
+    assert e.value.gone and e.value.refused is None
+    with pytest.raises(KeyError):
+        gw.list_chunks(ds, "没有这份")
+
+
+def test_queued_and_restarted_files_are_not_mistaken_for_failed(gw, fake):
+    ds = gw.ensure_dataset("tech", "技术资料")
+    fake.instant = False
+    doc = _ready(gw, fake, ds)
+    fake.docs[doc]["progress"] = -1                             # 上次停掉时留下的
+    st = gw.status(ds, doc)
+    assert (st.state, st.progress) == ("queued", 0.0)
+
+
+def test_deleting_a_file_being_read_stops_it_first(fake):
+    gw = _gw(fake)
+    ds = gw.ensure_dataset("tech", "技术资料")
+    doc = _ready(gw, fake, ds)
+    fake.docs[doc]["ingestion_status"] = "RUNNING"
+    gw.delete_document(ds, doc)
+    assert doc not in fake.docs
+
+    doc = _ready(gw, fake, ds)
+    fake.docs[doc]["ingestion_status"] = "STOPPING"
+    real = fake.__class__.__call__
+    stuck = RagflowGateway(base_url="http://ragflow.test", api_key=KEY, transport=httpx.MockTransport(
+        lambda r: httpx.Response(200, json={"code": 0}) if r.url.path.endswith("/stop") else real(fake, r)))
+    stuck.delete_wait = 0
+    with pytest.raises(RagflowError, match="没删掉"):
+        stuck.delete_document(ds, doc)
+
+
+def test_upload_is_undone_when_the_metadata_cannot_be_written(gw, fake, monkeypatch):
+    ds = gw.ensure_dataset("tech", "技术资料")
+    monkeypatch.setattr(fake, "_update_document", lambda *a: httpx.Response(200, json={"code": 500, "message": "es down"}))
+    with pytest.raises(RagflowError, match="元数据"):
+        gw.upload_document(ds, "a.txt", b"x", {"k": "v"})
+    assert fake.docs == {}
+
+
+def test_retrieve_reranks_and_still_works_without_the_reranker_or_a_dataset(fake):
+    gw = _gw(fake, rerank_id=fake.rerank_id, vector_weight=0.8)
+    ds = gw.ensure_dataset("tech", "技术资料")
+    doc = _ready(gw, fake, ds)
+    assert [c.doc_id for c in gw.retrieve("密封面", [ds], top_k=90)] == [doc]
+    sent = fake.requests[-1]["json"]
+    assert (sent["rerank_id"], sent["vector_similarity_weight"], sent["page_size"], sent["rerank_candidates_count"]) == (
+        fake.rerank_id, 0.8, 90, 90)
+    fake.rerank_id = "换了"                                       # 重排模型没了：不重排，照样查得到
+    assert [c.doc_id for c in gw.retrieve("密封面", [ds])] == [doc] and "rerank_id" not in fake.requests[-1]["json"]
+    assert [c.doc_id for c in gw.retrieve("密封面", [ds, "被人删了的库"])] == [doc]
+
+
+def test_spreadsheet_positions_are_not_pages(gw, fake):
+    ds = gw.ensure_dataset("tech", "技术资料")
+    _ready(gw, fake, ds, "价格表.xlsx", "密封面 128 元".encode())
+    c = gw.retrieve("密封面", [ds])[0]
+    assert c.page is None and c.positions == []
+
+
+def test_retrieve_goes_on_without_a_hanging_reranker(fake):
+    def hang(request):
+        if b"rerank_id" in request.content:
+            raise httpx.ReadTimeout("too slow", request=request)
+        return fake(request)
+
+    gw = RagflowGateway(base_url="http://ragflow.test", api_key=KEY, rerank_id="x", transport=httpx.MockTransport(hang))
+    ds = gw.ensure_dataset("tech", "技术资料")
+    doc = _ready(gw, fake, ds)
+    assert [c.doc_id for c in gw.retrieve("密封面", [ds])] == [doc]

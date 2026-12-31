@@ -795,8 +795,9 @@ def reparse_all(db: Session, me: CurrentUser, kb: KbGateway, storage: FileStorag
         Document.parse_status.in_([ParseStatus.PARSED, ParseStatus.FAILED]))).all()
     docs = [d for d in docs if formats.can_read(d.file_name)]
     for d in docs:
-        kbsync.push(db, kb, storage, d, me.id, JobKind.REPARSE)
+        kbsync.ask_again(db, d, me.id)
     db.commit()
+    kbsync.sync_pending(db, kb, storage, limit=10)      # 先送几份，剩下的后台接着送
     write_audit("doc.reparse_all", user=me, detail={"count": len(docs)})
     return len(docs)
 
@@ -847,7 +848,7 @@ def delete_document(db: Session, me: CurrentUser, kb: KbGateway, storage: FileSt
         raise ApiError.rule("VIRTUAL_DOC_NO_DELETE", "该条目由业务模块自动维护（故障案例等），请在对应模块中处理")
     if doc.parse_status in (ParseStatus.PARSING, ParseStatus.REPARSING, ParseStatus.QUEUED) and doc.kb_doc_id:
         kbsync.refresh(db, kb, doc)
-        if doc.parse_status in (ParseStatus.PARSING, ParseStatus.REPARSING):
+        if doc.parse_status in (ParseStatus.PARSING, ParseStatus.REPARSING) and not kbsync.is_stuck(db, doc):
             db.commit()
             raise ApiError.rule("DOC_PARSING", "该文档正在解析中，等本轮结束或失败后再删除")
     title, kb_name, file_key = audit_name(doc), kb_row.name, doc.file_key
@@ -863,7 +864,8 @@ def delete_document(db: Session, me: CurrentUser, kb: KbGateway, storage: FileSt
         storage.delete(file_key)
     except OSError:
         log.exception("原件没删掉：%s", file_key)   # 孤儿文件不挡删除
-    kbsync.remove(kb, dataset_id, kb_doc_id)
+    kbsync.remove(db, kb, dataset_id, kb_doc_id)
+    db.commit()
     if audit:
         write_audit("doc.delete", user=me, target_type="document", target_id=doc_id,
                     detail={"title": title, "kb": kb_name, "files": 1})

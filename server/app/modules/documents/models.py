@@ -147,11 +147,24 @@ class ParseJob(Base):
     chunk_id: Mapped[int | None] = mapped_column(BigInteger().with_variant(Integer, "sqlite"))   # 老库有，现在不用
     status: Mapped[str] = mapped_column(Text, default=JobStatus.QUEUED)
     attempts: Mapped[int] = mapped_column(Integer, default=0)
+    # 送到了、读的时候因为模型连不上而没读成的次数。和 attempts（送了几次）分开数
+    read_failures: Mapped[int | None] = mapped_column(Integer)
     last_error: Mapped[str | None] = mapped_column(Text)
     queued_by: Mapped[uuid.UUID] = mapped_column(Uuid)
     queued_at: Mapped[datetime] = mapped_column(UtcDateTime, default=utcnow)
     started_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
     finished_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
+
+
+class KbRemoval(Base):
+    """该从知识库里删、当时没删掉的（知识库连不上、正在读停不下来）。后台接着删，删掉了这一行就没了。"""
+
+    __tablename__ = "kb_removal"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=new_id)
+    dataset_id: Mapped[str] = mapped_column(Text)
+    kb_doc_id: Mapped[str] = mapped_column(Text)
+    tried_at: Mapped[datetime] = mapped_column(UtcDateTime, default=utcnow)
 
 
 class PublishRecord(Base):

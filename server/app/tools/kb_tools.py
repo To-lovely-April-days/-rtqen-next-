@@ -151,9 +151,9 @@ def _all_chunks(ctx: ToolContext, dataset_id: str, kb_doc_id: str) -> tuple[list
     total = 0
     page = 1
     while len(out) < READ_SCAN_LIMIT:
-        rows, total = ctx.kb.list_chunks(dataset_id, kb_doc_id, page=page, page_size=200)
+        rows, total = ctx.kb.list_chunks(dataset_id, kb_doc_id, page=page, page_size=100)
         out.extend(rows)
-        if len(rows) < 200 or page * 200 >= total:
+        if not rows or page * 100 >= total:
             break
         page += 1
     return out, max(total, len(out))

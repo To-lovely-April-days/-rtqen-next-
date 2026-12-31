@@ -7,8 +7,8 @@
 权限不在这里管：调用的地方先算出这个人能看的资料库和文件，再用 ``dataset_ids`` / ``document_ids`` 限定范围，
 拿回来的每条再核一遍。
 
-两种实现在「没有」时报的错不一样：假的抛 ``KeyError``，真的抛 ``app.ragflow.client.RagflowError``
-（它不是 KeyError）。调用的地方两种都要接住，或者接 ``Exception``。
+两种实现在「没有」时报的错不一样：假的抛 ``KeyError``，真的多半抛 ``app.ragflow.client.RagflowError``
+（它不是 KeyError；没有这份文件时 ``gone`` 是 True）。调用的地方两种都要接住，或者接 ``Exception``。
 """
 from __future__ import annotations
 
@@ -38,7 +38,7 @@ class Chunk:
 
 @dataclass
 class KbDocStatus:
-    """一份文件在知识库里处理到哪了。state：pending（没开始）/ running / done / failed。"""
+    """一份文件在知识库里处理到哪了。state：pending（没开始）/ queued（那边在排队）/ running / done / failed。"""
 
     state: str = "pending"
     progress: float = 0.0
@@ -344,5 +344,6 @@ def get_kb_gateway() -> KbGateway:
     if _real is None:
         from app.ragflow.client import RagflowGateway  # 配了才引，没写好之前不影响别的
 
-        _real = RagflowGateway(base_url=settings.ragflow_url, api_key=settings.ragflow_api_key)
+        _real = RagflowGateway(base_url=settings.ragflow_url, api_key=settings.ragflow_api_key,
+                               rerank_id=settings.ragflow_rerank_id, vector_weight=settings.ragflow_vector_weight)
     return _real

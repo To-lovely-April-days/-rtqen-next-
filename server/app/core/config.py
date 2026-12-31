@@ -70,6 +70,10 @@ class Settings(BaseSettings):
     # ── 知识库（RAGFlow）。地址空着就用内存里的假知识库 ──
     ragflow_url: str = ""
     ragflow_api_key: str = ""
+    # 重排模型：模型名@实例名@厂家，和 RAGFlow「模型」页上建的对得上（docs/RAGFlow安装.md）。空着 = 不重排
+    ragflow_rerank_id: str = "BAAI/bge-reranker-v2-m3@rerank@VLLM"
+    # 排名时意思相近占多大比重（0～1），剩下的是字面重合
+    ragflow_vector_weight: float = 0.8
 
     # ── 存文件 ──
     # 原件、头像等存在本机磁盘的哪个目录。空着 = ./data/files（取的时候用 files_dir）。

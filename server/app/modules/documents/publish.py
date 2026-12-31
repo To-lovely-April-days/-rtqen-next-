@@ -154,7 +154,8 @@ def withdraw(db: Session, me: CurrentUser, kb: KbGateway, record_id: uuid.UUID, 
     record.withdrawn_by = me.id
     record.withdraw_reason = reason
     db.commit()
-    kbsync.remove(kb, dataset_id, kb_doc_id)
+    kbsync.remove(db, kb, dataset_id, kb_doc_id)
+    db.commit()
     _log("publish.withdraw", me, record.id, {"reason": reason})
 
 

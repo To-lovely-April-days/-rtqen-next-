@@ -16,7 +16,7 @@ from app.modules.documents.models import Document
 
 log = logging.getLogger("rtqen.documents.kb")
 
-PAGE = 200
+PAGE = 100               # RAGFlow 一页最多给 100
 MAX_CHUNKS = 3000        # 一份文件最多取这么多块，免得特别大的文件把页面拖死
 
 MSG_KB_DOWN = "知识库现在连不上，分块暂时看不了，请稍后再试"

@@ -292,7 +292,7 @@ def pull(db: Session, me: CurrentUser, kb: KbGateway, storage: FileStorage, full
                     storage.delete(old_key)
                 # 原件是新的：知识库里旧的那份拿掉，重新送去读
                 if doc.kb_doc_id:
-                    kbsync.remove(kb, doc.kb_dataset_id, doc.kb_doc_id)
+                    kbsync.remove(db, kb, doc.kb_dataset_id, doc.kb_doc_id)
                     doc.kb_doc_id = None
                     doc.kb_enabled = False
                 if docs._push_safely(db, kb, storage, doc, me.id, JobKind.PARSE):

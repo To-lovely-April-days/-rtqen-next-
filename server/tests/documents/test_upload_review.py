@@ -300,7 +300,7 @@ def test_parse_progress_is_tracked_until_done(admin_client, auth_client, kb, mon
     monkeypatch.setattr(kb, "parse", lambda dataset_id, doc_ids: None)     # 知识库收下了，还没读完
     approve(admin_client, r["docId"])
     d = doc_row(r["docId"])
-    assert d.parse_status == "Queued" and not d.kb_enabled and not kb.docs[d.kb_doc_id].enabled
+    assert d.parse_status == "Queued"                                     # 没读完：不管那边开没开着，都查不到
     assert found_ids(emp, "换热器 结垢") == set()
     assert admin_client.get(f"/api/documents/{r['docId']}").json()["searchable"] is False
 

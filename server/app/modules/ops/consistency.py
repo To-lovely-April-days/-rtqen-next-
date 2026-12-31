@@ -205,7 +205,7 @@ def view(report: Report, kb_label: str) -> dict[str, Any]:
 # ── 重新送 ──────────────────────────────────────────────────
 
 def repush(db: Session, kb: KbGateway, storage: FileStorage, by: uuid.UUID, items: list[Mismatch]) -> dict[str, int]:
-    """把对不上的重新送一遍。一份一提交；一份出错不耽误别的。返回送了几份、涉及多少分块、几份没成。"""
+    """把对不上的重新送一遍（排上队，后台慢慢送）。一份一提交；一份出错不耽误别的。返回排了几份、涉及多少分块、几份没成。"""
     pushed = switched = chunks = failed = 0
     for m in items:
         doc = db.get(Document, m.doc_id)
@@ -213,7 +213,8 @@ def repush(db: Session, kb: KbGateway, storage: FileStorage, by: uuid.UUID, item
             continue
         try:
             if m.reason == "switch":
-                if kbsync.apply_enabled(kb, doc):
+                kbsync.apply_enabled(kb, doc, again=True)
+                if bool(doc.kb_enabled) == kbsync.should_be_enabled(doc):
                     switched += 1
                 else:
                     failed += 1
@@ -225,15 +226,15 @@ def repush(db: Session, kb: KbGateway, storage: FileStorage, by: uuid.UUID, item
                 if m.reason in ("missing", "never_pushed"):
                     doc.kb_doc_id = None                    # 那边没有了：当成没送过，重新上传
                     doc.kb_enabled = False
-                if kbsync.push(db, kb, storage, doc, by, JobKind.REPARSE):
-                    pushed += 1
-                    chunks += before
-                else:
-                    failed += 1
+                    doc.parse_status = ParseStatus.WAITING
+                kbsync.ask_again(db, doc, by)
+                pushed += 1
+                chunks += before
             db.commit()
         except Exception:  # noqa: BLE001
             db.rollback()
             failed += 1
             log.exception("重新送进知识库时出错：%s", m.doc_id)
+    kbsync.sync_pending(db, kb, storage, limit=10)      # 先送几份，剩下的后台接着送
     forget()
     return {"documents": pushed, "chunks": chunks, "switched": switched, "failed": failed}
