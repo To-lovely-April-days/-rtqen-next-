@@ -171,6 +171,13 @@ def rename_customer(db: Session, me: CurrentUser | None, old: str, new: str, req
 
 
 def sensitive_terms(db: Session, user: CurrentUser) -> tuple[list[str], list[str]]:
-    """出外网前要隐去的词：客户名单里的全部客户名（停用的也算，停用不等于可以外传）。"""
-    names = values(db, VocabKeys.CUSTOMER_NAME, active_only=False)
+    """出外网前要隐去的词：客户名单里的全部客户名和它们的简称（别名那一栏；停用的也算，停用不等于可以外传）。
+    老系统全称、简称都隐。不满两个字的简称隐的时候不算（太短，会把不相干的字也盖掉）。"""
+    rows = db.execute(select(VocabTerm.value, VocabTerm.aliases).where(VocabTerm.vocab_key == VocabKeys.CUSTOMER_NAME)
+                      .order_by(VocabTerm.sort_order, VocabTerm.value)).all()
+    names = [v for v, _ in rows]
+    for _, aliases in rows:
+        for a in split_aliases(aliases):
+            if a not in names:
+                names.append(a)
     return names + [n for n in _approved_request_names(db, None) if n not in names], []

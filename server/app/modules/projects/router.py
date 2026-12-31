@@ -112,12 +112,29 @@ def update(project_no: str, body: EditBody, me: CurrentUser = Depends(require_pe
 # ═══ 启停 ═════════════════════════════════════════════════
 
 def wire() -> None:
-    """把台账里的客户名、项目编号登记成「出外网前要隐去的词」。能反复调。"""
+    """把台账接到别的块上，能反复调：
+    - 台账里的客户名、项目编号登记成「出外网前要隐去的词」（工具那块）；
+    - 对话项目关联台账项目号时来这里查（对话项目那块）；
+    - 首页「今天的正事」里「我负责的项目有变动」（首页那块）。
+    哪一块没装就不登记那一样。"""
     try:
         from app.tools.outbound import register_sensitive_terms
     except ImportError:
-        return
-    register_sensitive_terms(service.sensitive_terms)
+        pass
+    else:
+        register_sensitive_terms(service.sensitive_terms)
+    try:
+        from app.modules.chat_projects import service as chat_projects
+    except ImportError:
+        pass
+    else:
+        chat_projects.register_ledger_lookup(service.ledger_lookup)
+    try:
+        from app.modules.home import service as home
+    except ImportError:
+        pass
+    else:
+        home.register_candidates(service.home_candidates)
 
 
 def on_startup(app) -> None:  # noqa: ANN001

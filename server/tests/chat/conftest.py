@@ -2,7 +2,8 @@
 
 - ``fake_goose``：假的 goose（``ScriptedAcp``）。问的话里有「查资料」就演「调工具要批准」那一段，
   有「慢慢说」就一直说到被喊停，有「出错」就报错，有「再说说」就不查、直接引前一轮的 [1]（「说错数」同样但数字是错的），
-  有「白查」就查了资料却一条不引用，别的演「你好」那一段。
+  有「白查」就查了资料却一条不引用，有「问用户」就演「工具停下来问用户」（结果里带 rtqen.ask，然后一直写到被喊停），
+  别的演「你好」那一段。
 - ``chat``：登录好、能聊天的 TestClient（开着应用的事件循环，一轮回答能跨两次请求接着做）。``chat.user`` 是账号。
 - ``ask(client, 问题, 对话编号=None)`` → [(事件名, 内容)]。
 """
@@ -21,6 +22,10 @@ from app.goose.acp import (AcpError, MessageChunk, NewSession, PermissionRequest
 from app.goose.runner import GooseInstance, GooseRunner, GooseUnavailable
 from tests.conftest import DEFAULT_PASSWORD
 from tests.goose.harness import load_frames, parse_sse
+
+
+ASK_CARD = {"question": "要哪一台？", "multiple": False, "more": None,
+            "options": [{"label": "50L 加氢釜", "detail": "2024 年，316L"}, {"label": "100L 反应釜", "detail": None}]}
 
 
 class ScriptedAcp:
@@ -106,6 +111,17 @@ class ScriptedAcp:
                 mpa = 12 if "说错数" in text else 10
                 yield MessageChunk(session_id, f"按规程，压力不超过 {mpa} MPa [1]。")
                 yield PromptDone(session_id, "end_turn", {"outputTokens": 9})
+                return
+            if "问用户" in text:
+                # 工具自己停下来问用户（ask_user）：结果里带 rtqen.ask。真 goose 这时会接着让模型往下写，直到被喊停
+                yield MessageChunk(session_id, "我先确认一下。")
+                yield ToolCall(session_id, "call_a1", "steward: ask user", "steward__ask_user", "steward",
+                               {"question": "要哪一台？"})
+                yield ToolCallUpdate(session_id, "call_a1", "completed", text="问题已经交给用户",
+                                     raw_output={"rtqen": {"result": "2 个选项，等你选", "ask": ASK_CARD}})
+                yield MessageChunk(session_id, "（模型接着写的字，不该到用户那里）")
+                await cancel.wait()
+                yield PromptDone(session_id, "cancelled", {})
                 return
             if "白查" in text:
                 # 查了资料（不用批准），回答里一条都没引用

@@ -16,6 +16,15 @@ from tests.goose.harness import kinds, load_frames, of_kind
 AUTO_RESUME = "接着做：刚才连接断了一下，从中断的地方继续，前面查到的直接用，不用重新查。"
 
 
+def wait_until(cond, timeout: float = 5.0) -> None:
+    import time
+
+    deadline = time.monotonic() + timeout
+    while not cond():
+        assert time.monotonic() < deadline, "等太久了"
+        time.sleep(0.02)
+
+
 def messages(db, session_id):
     db.expire_all()
     return list(db.scalars(select(QaMessage).where(QaMessage.session_id == uuid.UUID(session_id))
@@ -195,6 +204,42 @@ def test_tool_turn_asks_then_continues_when_option_is_sent_as_next_message(chat,
     assert (rows[1].question, rows[1].answer) == ("允许这一次", "密封面每次开釜后都要检查，压力不超过 10 MPa [1]。")
     assert rows[1].payload["prompt"] == rows[0].payload["prompt"] == 0
     assert chat.get(f"/api/chat/pending?sessionId={sid}").json() == {"running": False, "ask": None, "options": []}
+
+
+def test_tool_ask_shows_a_card_stops_the_turn_and_the_answer_is_the_next_question(chat, fake_goose, db):
+    """工具自己停下来问用户（ask_user）：出问题卡，这一轮停下；用户点的选项是下一问，不是「让不让用工具」那种回话。"""
+    from tests.chat.conftest import ASK_CARD
+
+    first = ask(chat, "帮我报价，先问用户")
+    ks = kinds(first)
+    assert ks[-2:] == ["ask", "done"] and "error" not in ks and "verify" not in ks
+    sid = first[0][1]["sessionId"]
+    assert of_kind(first, "ask")[0] == ASK_CARD
+    assert "".join(p["text"] for p in of_kind(first, "delta")) == "我先确认一下。"       # 问了以后模型再写的字没有发出来
+    step = [p for p in of_kind(first, "step") if p["id"] == "call_a1"][-1]
+    assert step["status"] == "done" and step["result"] == "2 个选项，等你选"
+    wait_until(lambda: fake_goose.acp.cancels == ["g-1"])                              # goose 那边这一问被停掉了
+    wait_until(lambda: chat.get(f"/api/chat/pending?sessionId={sid}").json()["running"] is False)
+    (row,) = messages(db, sid)
+    assert str(row.id) == first[-1][1]["messageId"]
+    assert row.payload["ask"] == ASK_CARD and "answered" not in row.payload and "interrupted" not in row.payload
+    assert row.answer == "要哪一台？\n· 50L 加氢釜\n· 100L 反应釜"
+    # 不是等 goose 回话的那种：没有挂着的确认
+    assert chat.get(f"/api/chat/pending?sessionId={sid}").json() == {"running": False, "ask": None, "options": []}
+
+    second = ask(chat, "50L 加氢釜", sid)
+    assert kinds(second)[-1] == "done" and "error" not in kinds(second)
+    assert len(fake_goose.acp.prompts) == 2 and fake_goose.acp.prompts[1][0] == "g-1"   # 同一个 goose 会话里的下一问
+    assert fake_goose.acp.prompts[1][1][-1]["text"].endswith("50L 加氢釜")
+    assert fake_goose.acp.permission_answers == []
+    db.expire_all()
+    rows = messages(db, sid)
+    assert len(rows) == 2 and rows[0].payload["answered"] == "50L 加氢釜"
+    assert rows[1].payload["prompt"] == rows[0].payload["prompt"] + 1
+    # 再问一句：前面那张卡的回答不会被改掉
+    ask(chat, "你好", sid)
+    db.expire_all()
+    assert messages(db, sid)[0].payload["answered"] == "50L 加氢釜"
 
 
 def test_reject_option(chat, fake_goose, db):

@@ -851,23 +851,27 @@ class GooseNetGate:
         await self.app(scope, receive, send)
 
 
-def install_gate(app) -> bool:  # noqa: ANN001
-    """把 ``GooseNetGate`` 套到应用最外面。只在 ``GOOSE_RUNNER=docker`` 时套；返回套了没有。
-
-    地基现在没有「加中间件」的口子，所以是在启动钩子里把已经搭好的中间件栈再包一层
-    （``app.middleware_stack``）。地基以后有了正式的口子，改成在那里 ``app.add_middleware(GooseNetGate, ...)``。
-    """
+def _subnet_now():  # noqa: ANN202
+    """现在这份 goose 管理是「每人一个容器」的就给它的网段，不是就 None（不挡）。每个请求问一次，换了管理也跟得上。"""
     from app.goose.runner import get_runner
 
-    if (goose_settings.goose_runner or "local").lower() != "docker":
+    try:
+        runner = get_runner()
+    except Exception:  # noqa: BLE001 管理都建不起来时没有容器可挡
+        return None
+    return runner.goose_subnet() if isinstance(runner, DockerRunner) else None
+
+
+def install_gate(app) -> bool:  # noqa: ANN001
+    """把 ``GooseNetGate`` 加到应用上。只在 ``GOOSE_RUNNER=docker`` 时加；返回加了没有。
+
+    建应用时由 ``app/goose/middleware.py`` 调（``app/main.py`` 收各包的 ``middleware.py``）。网段到有请求时才去问，
+    所以这时候 Docker 连不连得上都不要紧。
+    """
+    if (goose_settings.goose_runner or "local").strip().lower() != "docker":
         return False
-    runner = get_runner()
-    if not isinstance(runner, DockerRunner):
-        return False
-    stack = getattr(app, "middleware_stack", None)
-    if stack is None:
-        stack = app.build_middleware_stack()
-    if isinstance(stack, GooseNetGate):
+    if getattr(app.state, "goose_net_gate_installed", False):
         return True
-    app.middleware_stack = GooseNetGate(stack, runner.goose_subnet)
+    app.add_middleware(GooseNetGate, subnet=_subnet_now)
+    app.state.goose_net_gate_installed = True
     return True

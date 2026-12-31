@@ -14,7 +14,10 @@
 - 工具：``app/tools/*_tools.py`` 和 ``app/modules/<块>/tools.py`` 在挂 /mcp 之前自动引入（里面用 ``@tool`` 登记的工具
   就进了清单，不用去改 ``app/tools/server.py``）；
 - 上面任何一个 router.py / server.py / startup.py 里有 ``on_startup(app)``、``on_shutdown(app)``（普通函数或 async 都行）就在启停时调；
-  有 ``lifespan(app)``（返回 async 上下文管理器，比如 ``@asynccontextmanager`` 包的）就在整个运行期间开着。
+  有 ``lifespan(app)``（返回 async 上下文管理器，比如 ``@asynccontextmanager`` 包的）就在整个运行期间开着；
+- 中间件：哪个包（各块、``app/goose``、``app/tools``）里有 ``middleware.py``、里面有 ``install(app)``，建应用时就调它，
+  在里面 ``app.add_middleware(...)``。按包的先后调（各块按名字，然后 goose、工具），后加的套在更外面。
+  不要在启动钩子里去包 ``app.middleware_stack``。
 
 模块还没写的不影响启动；写了但引入时报错的会直接报出来，不会被吞掉。
 """
@@ -130,6 +133,18 @@ async def _call(fn: Any, app: FastAPI) -> None:
         await result
 
 
+def install_middleware(app: FastAPI) -> list[str]:
+    """各包的 ``middleware.py`` 里有 ``install(app)`` 就调；返回调了哪几个包的。"""
+    done: list[str] = []
+    for pkg in packages():
+        mod = _import_if_exists(f"{pkg}.middleware")
+        fn = getattr(mod, "install", None) if mod else None
+        if callable(fn):
+            fn(app)
+            done.append(pkg)
+    return done
+
+
 def create_app() -> FastAPI:
     settings.check()
 
@@ -194,5 +209,8 @@ def create_app() -> FastAPI:
             if callable(getattr(mod, "mount", None)):
                 mod.mount(app)
             hooked.append(mod)
+
+    # 各包要加的中间件（应用还没开始收请求，这时候加才是正路）
+    install_middleware(app)
 
     return app

@@ -334,3 +334,43 @@ def sensitive_terms(db: Session, user: CurrentUser) -> tuple[list[str], list[str
     names = db.scalars(select(Project.customer_name).where(Project.company_id == user.company_id).distinct().limit(2000)).all()
     nos = db.scalars(select(Project.project_no).where(Project.company_id == user.company_id).limit(5000)).all()
     return list(names), list(nos)
+
+
+# ── 给别的块用的（启动时在 router.wire 里登记）────────────────────
+
+def ledger_lookup(db: Session, me: CurrentUser, project_no: str) -> dict[str, Any] | None:
+    """对话项目关联台账用（``chat_projects.service.register_ledger_lookup``）：这个项目号在台账里的那一行。
+    没有查台账的权限抛 403；台账里没有（或这个人看不到）返回 None。不记操作记录：每一问发给模型之前都会来取一次。"""
+    if not can_read(me):
+        raise ApiError.forbidden("FORBIDDEN", "你没有查台账的权限")
+    p = db.scalar(_base(me).where(Project.project_no == _text(project_no)))
+    if p is None:
+        return None
+    owner = _owner_names(db, {p.owner_id}).get(p.owner_id) if p.owner_id else None
+    return {"no": p.project_no, "customer": p.customer_name, "year": p.year, "device": p.device_type,
+            "model": p.device_model, "status": p.delivery_status, "owner": owner, "params": p.spec_params}
+
+
+def home_candidates(db: Session, me: CurrentUser, hay: list[str], now: Any) -> list[Any]:  # noqa: ARG001
+    """首页「今天的正事」：他负责的项目近 3 天台账有变动的（最多 2 个）。老系统 HomeService.CandidatesAsync 的第 ③ 段。"""
+    from datetime import timedelta, timezone
+
+    from app.modules.home import brief
+
+    if not me.has(P.PROJECT_SEARCH):
+        return []
+    since = now.astimezone(timezone.utc) - timedelta(days=3)
+    rows = db.scalars(select(Project).where(Project.company_id == me.company_id, Project.owner_id == me.id,
+                                            Project.updated_at >= since)
+                      .order_by(Project.updated_at.desc()).limit(2)).all()
+    labels = {DeliveryStatus.IN_PROGRESS: "进行中", DeliveryStatus.DELIVERED: "已交付", DeliveryStatus.CLOSED: "已关闭"}
+    out: list[Any] = []
+    for i, p in enumerate(rows, start=1):
+        status = labels.get(p.delivery_status or "", "有更新")
+        at = p.updated_at.astimezone(timezone(timedelta(hours=8)))
+        out.append(brief.Candidate(
+            f"J{i}", "project", "⏰", status, "warn",
+            f"他负责的项目 {p.project_no}（{p.customer_name} · {p.device_type}）台账 {at.month}月{at.day}日 有更新，状态：{status}",
+            f"{p.project_no} {p.customer_name} 有更新", f"{p.device_type} · {status}", "看看",
+            f"项目 {p.project_no} 最近有什么变化？现在进展到哪一步？"))
+    return out

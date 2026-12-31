@@ -26,6 +26,7 @@ import httpx
 from sqlalchemy.orm import Session
 
 from app.core import runtime_config
+from app.core.config import settings
 from app.core.deps import CurrentUser
 from app.tools.base import release_db as _release_db
 
@@ -531,8 +532,8 @@ def parse_searx(root: Any, take: int) -> SearchResult:
 
 
 def searx_url(db: Session) -> str:
-    """SearXNG 的地址：环境变量 SEARXNG_URL → 系统设置 assistant.searx_url → 默认 http://searxng:8080。"""
-    return (os.environ.get("SEARXNG_URL") or "").strip() or runtime_config.get_str(db, CONFIG_SEARX_URL, DEFAULT_SEARX_URL)
+    """SearXNG 的地址：部署配置 SEARXNG_URL（``settings.searxng_url``）→ 系统设置 assistant.searx_url → 默认 http://searxng:8080。"""
+    return settings.searxng_url.strip() or runtime_config.get_str(db, CONFIG_SEARX_URL, DEFAULT_SEARX_URL)
 
 
 def searx_search(base_url: str, query: str, engines: str, take: int = 8, time_range: str | None = None) -> SearchResult:

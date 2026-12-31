@@ -567,6 +567,17 @@ def mark_answered(message_id: uuid.UUID, text: str) -> None:
             m.payload = {**m.payload, "answered": text}
 
 
+def answer_open_ask(session_id: uuid.UUID, text: str) -> bool:
+    """这条对话最后一轮是一张还没答的问题卡（工具停下来问用户的那种）：记下用户答了什么。返回记了没有。"""
+    with session_scope() as db:
+        m = db.scalar(select(QaMessage).where(QaMessage.session_id == session_id)
+                      .order_by(QaMessage.at.desc()).limit(1))
+        if m is None or not isinstance(m.payload, dict) or "ask" not in m.payload or m.payload.get("answered"):
+            return False
+        m.payload = {**m.payload, "answered": text}
+        return True
+
+
 # ── 历史 ────────────────────────────────────────────────
 
 def for_client(payload: Any) -> str | None:

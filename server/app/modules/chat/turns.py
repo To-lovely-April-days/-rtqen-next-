@@ -6,6 +6,9 @@
 - goose 停下来问「让不让用这个工具」→ 发一张确认卡（``ask``），这一段回答先结束；goose 那边的这一问还挂着。
   用户点了选项（聊天页会把选项上的字当成下一句话发来）→ 回给 goose，新开一段回答接着收后面的事件。
   回的不是选项里的话 → 当成不同意、这一问作罢，再把这句话当新的一问。过了时间没人答也作罢。
+- 工具自己要问用户（ask_user、内置浏览器点提交之前；工具结果里的 ``rtqen.ask``）→ 发一张问题卡（``ask``），这一段回答结束，
+  并让 goose 把这一问停下：模型不再往下写、往下做。用户的回答（点的选项、或者自己写的话）就是下一问，
+  goose 那边的会话里留着刚才的工具调用和结果，模型接着做。和上面那种不一样：这里 goose 没有东西挂着等回话。
 - 中途出错 → 发 ``error`` 事件，做完的部分照样存。
 
 工具那边要知道「这一问带了什么设置」（只查哪几个库、关了哪些插件……）用 ``turn_context(对话编号)``。
@@ -145,6 +148,7 @@ class TurnRun:
         self._ask_message_id: uuid.UUID | None = None
         self._slot: asyncio.Semaphore | None = None      # 占着的并发名额（等用户确认时让出来）
         self.level: str | None = None             # 这一问定下来的思考档位（fast / standard / deep / max）
+        self.asked = False                        # 工具停下来问用户了：问题卡已发、这一段已存，只等 goose 收住
 
     # 给外面用的 ----------------------------------------------------------
 
@@ -276,6 +280,13 @@ class TurnRun:
                             stop_reason, usage = ev.stop_reason, ev.usage
                             break
                         self._emit_all(tr.feed(ev))
+                        if self.asked:
+                            continue                                 # 已经停下来问用户了：等 goose 收住，后面的不要
+                        if tr.tool_ask is not None:
+                            await self._on_tool_ask(tr.tool_ask)
+                            with contextlib.suppress(AcpClosed):
+                                await acp.cancel(self.goose_session_id)
+                            continue
                         if isinstance(ev, ToolCallUpdate) and ev.status in ("completed", "failed"):
                             await self._save(interrupted=True)       # 做完一步存一次进度：后端这时候挂了也不白做
             await self._finish(stop_reason, usage)
@@ -341,6 +352,17 @@ class TurnRun:
         self._ask_timer = loop.call_later(
             max(0.05, goose_settings.chat_ask_minutes * 60),
             lambda: self.manager.spawn(self.abandon_ask(None)))
+
+    async def _on_tool_ask(self, ask: dict[str, Any]) -> None:
+        """工具自己停下来问用户：发问题卡，这一段到此结束（存成等回答的一轮）。用户的回答是下一问。"""
+        self.asked = True
+        seg = self.segment
+        self._emit_all(self.translator.finish("ask"))
+        seg.emit("ask", ask)
+        # 操作记录由工具自己记过了（qa.assistant.ask），这里不再记
+        await self._save(ask=ask)
+        seg.emit("done", {"messageId": str(seg.message_id)})
+        seg.close()
 
     async def _finish(self, stop_reason: str, usage: dict[str, Any]) -> None:
         tr = self.translator
@@ -440,6 +462,8 @@ class ChatManager:
                 old = self.run_of(sid)
                 if old is not None:
                     await old.stop()
+                # 上一轮是工具停下来问用户的：这一句就是回答（打开历史时那张卡显示「已回答」）
+                await service.in_thread(service.answer_open_ask, sid, question)
                 prompt_no, goose_session_id = await service.in_thread(service.turn_start, sid)
                 run = TurnRun(self, me, sid, goose_session_id, question, prompt_no, body)
                 self.runs[sid] = run

@@ -610,16 +610,43 @@ def test_gate_is_open_when_subnet_unknown_and_accepts_a_callable():
 
 
 async def test_install_gate_only_for_docker_runner(model, monkeypatch):
-    app = FastAPI()
+    def gates(app) -> int:
+        return sum(1 for m in app.user_middleware if m.cls is GooseNetGate)
+
     set_runner(None)
     try:
         monkeypatch.setattr(goose_settings, "goose_runner", "local")
-        assert dr.install_gate(app) is False
-        runner, _, _ = make()
-        runner._subnet = ipaddress.ip_network("172.31.91.0/24")
+        app = FastAPI()
+        assert dr.install_gate(app) is False and gates(app) == 0
+        runner, _, _ = make()                                            # 每人一张网：挡的是切网用的那一大段
         set_runner(runner)
         monkeypatch.setattr(goose_settings, "goose_runner", "docker")
-        assert dr.install_gate(app) is True and isinstance(app.middleware_stack, GooseNetGate)
-        assert dr.install_gate(app) is True and not isinstance(app.middleware_stack.app, GooseNetGate)   # 不重复套
+        assert dr.install_gate(app) is True and gates(app) == 1
+        assert dr.install_gate(app) is True and gates(app) == 1          # 不重复加
+
+        @app.get("/api/x")
+        @app.get("/mcp")
+        def ok():
+            return {"ok": True}
+
+        inside = TestClient(app, client=(str(runner.goose_subnet()[7]), 5000))
+        assert inside.get("/api/x").status_code == 403 and inside.get("/mcp").status_code == 200
+        assert TestClient(app, client=("172.31.90.3", 5000)).get("/api/x").status_code == 200
+        # 换成本机进程那种管理：不挡了（网段是每个请求现问的）
+        set_runner(None)
+        monkeypatch.setattr(goose_settings, "goose_runner", "local")
+        assert inside.get("/api/x").status_code == 200
     finally:
         set_runner(None)
+
+
+def test_create_app_adds_the_gate_through_the_middleware_hook(app, monkeypatch):   # app：先把测试用的库备好
+    from app.main import create_app
+
+    monkeypatch.setattr(goose_settings, "goose_runner", "docker")
+    app = create_app()
+    names = [m.cls.__name__ for m in app.user_middleware]
+    # 后加的在前面（更外面）：先看是不是从 goose 容器来的，再轮到桌面端的通道把关
+    assert names.index("GooseNetGate") < names.index("RemoteGateMiddleware")
+    monkeypatch.setattr(goose_settings, "goose_runner", "local")
+    assert "GooseNetGate" not in [m.cls.__name__ for m in create_app().user_middleware]

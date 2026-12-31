@@ -10,6 +10,7 @@
 - 是不是总部那一套：``settings.is_headquarters``
 - 多久对一次知识库进度：``settings.kb_sync_seconds``
 - SearXNG 地址：``settings.searxng_url``（空着按系统设置 assistant.searx_url）
+- 流程模拟（DWSIM）的口令：``settings.dwsim_token_value``
 - 钉钉：``settings.dingtalk_app_key`` / ``settings.dingtalk_app_secret``
 """
 from __future__ import annotations
@@ -75,6 +76,10 @@ class Settings(BaseSettings):
     # SearXNG 的地址。这里填了就盖过系统设置里的 assistant.searx_url；都没有时工具那块用 http://searxng:8080
     searxng_url: str = ""
 
+    # ── 流程模拟（DWSIM）──
+    # 调 DWSIM 服务时带的口令（X-MCP-Token），和那边的 --token 要一致。空着就不带（取的时候用 dwsim_token_value）
+    dwsim_token: str = ""
+
     # ── 钉钉（同步组织架构用）。不进数据库、不进日志 ──
     dingtalk_app_key: str = ""
     dingtalk_app_secret: str = ""
@@ -110,6 +115,11 @@ class Settings(BaseSettings):
             return self.node_is_headquarters
         return os.environ.get("NODE_IS_HEADQUARTERS", "").strip().lower() in ("1", "true", "yes", "on")
 
+    @property
+    def dwsim_token_value(self) -> str:
+        """调流程模拟服务带的口令：DWSIM_TOKEN，没配就是空（不带）。"""
+        return self.dwsim_token.strip() or os.environ.get("DWSIM_TOKEN", "").strip()
+
     def check(self) -> None:
         """启动前的兜底检查（和老系统 Program.cs 一样）：默认密钥不许上线，密钥至少 32 字节。"""
         if self.jwt_signing_key == DEV_SIGNING_KEY and not self.jwt_allow_insecure_dev_key:
@@ -125,18 +135,4 @@ class Settings(BaseSettings):
             raise RuntimeError("SEED_ADMIN_USERNAME 不能为空。")
 
 
-# 还直接读环境变量的两处（资料那块的 KB_SYNC_SECONDS、工具那块的 SEARXNG_URL）：
-# server/.env 里写了、而真正的环境变量里没有时，替它们放进环境变量，这样写在哪边都认。
-# 那两处改成读 settings 以后这一段就可以删。
-_ENV_BRIDGE = {"KB_SYNC_SECONDS": "kb_sync_seconds", "SEARXNG_URL": "searxng_url"}
-
-
-def export_for_env_readers(s: Settings, environ: dict[str, str] | None = None) -> None:
-    env = os.environ if environ is None else environ
-    for name, field in _ENV_BRIDGE.items():
-        if field in s.model_fields_set and name not in env:
-            env[name] = str(getattr(s, field))
-
-
 settings = Settings()
-export_for_env_readers(settings)

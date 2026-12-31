@@ -188,6 +188,22 @@ def test_customer_names_are_hidden_from_outbound_searches(wired, db, meta):
     assert changed and "东海大学" not in text and "青山化工" not in text
 
 
+def test_customer_aliases_are_hidden_too(wired, db, meta):
+    """客户的简称（别名那一栏）出外网前也隐去，停用的客户也算；一个字的简称太短，不拿来隐。"""
+    from app.modules.vocab import service
+    from app.tools import outbound
+
+    term_id = meta.post("/api/vocab/customer_name", json={"value": "东海大学", "aliases": "东大、ECU；东"}).json()["id"]
+    meta.post("/api/vocab/customer_name", json={"value": "青山化工有限公司", "aliases": "青山化工"})
+    meta.delete(f"/api/vocab/items/{term_id}")
+    me = me_of(db, meta.user)
+    names, nos = service.sensitive_terms(db, me)
+    assert names[:2] == ["东海大学", "青山化工有限公司"] and set(names[2:]) == {"东大", "ECU", "东", "青山化工"} and nos == []
+    text, changed = outbound.redact_for(db, me, "东大 要的加氢釜，ECU 和 青山化工 都问过，往东走")
+    assert changed and "东大" not in text and "ECU" not in text and "青山化工" not in text
+    assert "往东走" in text                                   # 一个字的简称没有把不相干的字盖掉
+
+
 def test_approved_customer_requests_are_backfilled_by_seed(app, db, make_user):
     from app.core.db import new_id, utcnow
     from app.modules.org.models import CustomerRequest

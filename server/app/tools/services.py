@@ -26,6 +26,7 @@ import httpx
 from sqlalchemy.orm import Session
 
 from app.core import runtime_config
+from app.core.config import settings
 from app.tools.base import release_db
 
 # 运行参数的键（和老系统同名，导老配置不用改）
@@ -434,14 +435,14 @@ def dwsim_unwrap(text: str) -> Any:
 
 
 def dwsim_call(base_url: str, tool: str, args: dict[str, Any]) -> Any:
-    """调 DWSIM 的一个工具：POST /mcp 发 JSON-RPC 的 tools/call，口令（环境变量 DWSIM_TOKEN）放 X-MCP-Token。"""
+    """调 DWSIM 的一个工具：POST /mcp 发 JSON-RPC 的 tools/call，口令（部署配置 DWSIM_TOKEN）放 X-MCP-Token。"""
     global _dwsim_id
     with _dwsim_lock:
         _dwsim_id += 1
         call_id = _dwsim_id
     data, headers = json_body({"jsonrpc": "2.0", "id": call_id, "method": "tools/call",
                                "params": {"name": tool, "arguments": args}})
-    token = (os.environ.get("DWSIM_TOKEN") or "").strip()
+    token = settings.dwsim_token_value
     if token:
         headers["X-MCP-Token"] = token
     try:

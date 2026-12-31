@@ -1,7 +1,7 @@
 """部署配置：新搬进地基的几项，和启动前的兜底检查。"""
 import pytest
 
-from app.core.config import Settings, export_for_env_readers
+from app.core.config import Settings
 from app.goose.settings import GooseSettings
 
 KEY = "k" * 40
@@ -78,24 +78,29 @@ def test_modules_read_the_moved_settings_from_core(monkeypatch, tmp_path):
     assert doc_service.is_headquarters() is False and settings.is_headquarters is False
 
 
-def test_env_file_values_reach_the_two_places_that_still_read_the_environment(tmp_path, monkeypatch):
-    monkeypatch.delenv("KB_SYNC_SECONDS", raising=False)
-    monkeypatch.delenv("SEARXNG_URL", raising=False)
+def test_env_file_values_reach_the_code_that_uses_them(tmp_path, monkeypatch):
+    """server/.env 里写的 KB_SYNC_SECONDS、SEARXNG_URL、DWSIM_TOKEN：资料、工具两块都从 settings 取，所以写在哪边都认。"""
+    from app.core.config import settings
+    from app.modules.documents import router as doc_router
+    from app.tools import outbound
+
+    for name in ("KB_SYNC_SECONDS", "SEARXNG_URL", "DWSIM_TOKEN"):
+        monkeypatch.delenv(name, raising=False)
     env = tmp_path / ".env"
-    env.write_text("KB_SYNC_SECONDS=40\nSEARXNG_URL=http://searx.file\n", encoding="utf-8")
+    env.write_text("KB_SYNC_SECONDS=40\nSEARXNG_URL=http://searx.file\nDWSIM_TOKEN=tok\n", encoding="utf-8")
     s = Settings(_env_file=str(env), jwt_signing_key=KEY)
+    assert (s.kb_sync_seconds, s.searxng_url, s.dwsim_token_value) == (40, "http://searx.file", "tok")
 
-    target: dict[str, str] = {}
-    export_for_env_readers(s, target)
-    assert target == {"KB_SYNC_SECONDS": "40.0", "SEARXNG_URL": "http://searx.file"}
-
-    already = {"KB_SYNC_SECONDS": "5"}                 # 真正的环境变量里有的不盖
-    export_for_env_readers(s, already)
-    assert already == {"KB_SYNC_SECONDS": "5", "SEARXNG_URL": "http://searx.file"}
-
-    nothing: dict[str, str] = {}                       # 两边都没配：不往环境变量里塞默认值
-    export_for_env_readers(Settings(_env_file=None, jwt_signing_key=KEY), nothing)
-    assert nothing == {}
+    for field in ("kb_sync_seconds", "searxng_url", "dwsim_token"):
+        monkeypatch.setattr(settings, field, getattr(s, field))
+    assert doc_router._sync_seconds() == 40
+    assert outbound.searx_url(None) == "http://searx.file"            # 配了就不去看系统设置
+    assert settings.dwsim_token_value == "tok"
+    # 没配的：口令在环境变量里临时改也认（测试里常这么用）
+    monkeypatch.setattr(settings, "dwsim_token", "")
+    assert settings.dwsim_token_value == ""
+    monkeypatch.setenv("DWSIM_TOKEN", " s3cret ")
+    assert settings.dwsim_token_value == "s3cret"
 
 
 @pytest.mark.parametrize("password", ["", "   "])

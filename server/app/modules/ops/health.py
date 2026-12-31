@@ -154,7 +154,7 @@ def tools_health(db: Session, me: CurrentUser) -> dict[str, Any]:
     cfg = lambda key, default="": runtime_config.get_str(db, key, default).strip()  # noqa: E731
     image_base = services.image_gen_url(db)
     dwsim_headers = {}
-    token = os.environ.get("DWSIM_TOKEN", "").strip()
+    token = settings.dwsim_token_value
     if token:
         dwsim_headers["X-MCP-Token"] = token
     out: dict[str, Any] = {

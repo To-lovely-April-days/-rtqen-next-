@@ -18,7 +18,10 @@ import pytest
 
 from tests.tools.conftest import free_port
 
-GOOSE = Path(os.environ.get("GOOSE_BIN") or
+from app.goose.settings import resolve_goose_bin
+
+# 和后端自己找 goose 用同一个办法：npm 装的那个壳要 node 才能跑，这里直接拿旁边的真程序
+GOOSE = Path(resolve_goose_bin(os.environ.get("GOOSE_BIN") or None) or
              Path(__file__).resolve().parents[3] / "spike" / "goose" / "node_modules" / ".bin" / "goose")
 SECRET = "tools-test-secret"
 

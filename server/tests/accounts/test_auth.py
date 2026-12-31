@@ -246,6 +246,7 @@ def test_login_reports_pending_signup_only_via_hook(client):
             return {"status": "Rejected", "approverName": "王主管", "note": "工号不对"}
         return None
 
+    before = service._signup_lookup                    # 用完放回原来登记的那个（组织那块登记的），不要清成 None
     service.register_signup_lookup(lookup)
     try:
         r = _login(client, "applicant", "Signup-pass1")
@@ -257,7 +258,7 @@ def test_login_reports_pending_signup_only_via_hook(client):
         # 口令对不上：和没这个账号一个样
         assert _login(client, "applicant", "guess-guess1").json()["code"] == "BAD_CREDENTIALS"
     finally:
-        service.register_signup_lookup(None)
+        service.register_signup_lookup(before)
 
 
 def test_jwt_lifetime_follows_runtime_config(make_user, client, set_config):

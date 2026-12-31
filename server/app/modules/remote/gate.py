@@ -5,9 +5,8 @@
 门铃钥匙（编在客户端里、人人相同）只能碰「登录换钥匙」这一个入口；没发出去的、已经收回的钥匙什么都碰不了。
 不是从通道来的请求（公司内网）地址对不上任何一把钥匙，不受影响。
 
-写成纯 ASGI 的中间件。地基现在没有「加中间件」的口子，所以由这块的启动钩子（router.py 的 ``on_startup``）
-调 ``install(app)``，把已经搭好的中间件栈再包一层。地基以后有了正式的口子，改成在那里
-``app.add_middleware(RemoteGateMiddleware)`` 就行，这个类不用动。
+写成纯 ASGI 的中间件，由这块的 ``middleware.py`` 在建应用时 ``app.add_middleware(RemoteGateMiddleware)`` 加上
+（``app/main.py`` 收各包的 ``middleware.py``）。
 """
 from __future__ import annotations
 
@@ -77,11 +76,8 @@ class RemoteGateMiddleware:
 
 
 def install(app) -> None:  # noqa: ANN001
-    """把通道把关套到应用最外面（套过了就不再套）。"""
+    """把通道把关加到应用上（加过了就不再加）。要在应用开始收请求之前调。"""
     if getattr(app.state, "remote_gate_installed", False):
         return
-    stack = getattr(app, "middleware_stack", None)
-    if stack is None:
-        stack = app.build_middleware_stack()
-    app.middleware_stack = RemoteGateMiddleware(stack)
+    app.add_middleware(RemoteGateMiddleware)
     app.state.remote_gate_installed = True

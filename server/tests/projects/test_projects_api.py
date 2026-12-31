@@ -317,3 +317,73 @@ def test_ledger_names_and_numbers_are_hidden_from_outbound_searches(ledger, db):
         outbound.clear_sensitive_terms()
         for fn in saved:
             outbound.register_sensitive_terms(fn)
+
+
+# ── 接到别的块上的 ─────────────────────────────────────────
+
+def test_ledger_lookup_for_chat_projects(ledger, auth_client, db, make_user):
+    from app.modules.chat_projects import service as chat_projects
+    from app.modules.projects import router, service
+
+    owner = make_user("owner", display_name="王工")
+    assert ledger.put("/api/projects/P-2026-001", json=body(ownerId=str(owner.id))).status_code == 204
+    reader = auth_client(permissions=["project.search", "qa.internal"])
+    got = service.ledger_lookup(db, me_of(db, reader.user), " P-2026-001 ")
+    assert got == {"no": "P-2026-001", "customer": "东海大学", "year": 2026, "device": "反应釜", "model": "HT-50L",
+                   "status": "InProgress", "owner": "王工", "params": "50L · 16MPa · C276 · 上海"}
+    assert "contractAmount" not in got and "amount" not in got           # 金额不往对话项目里带
+    assert service.ledger_lookup(db, me_of(db, reader.user), "P-0000") is None
+    with pytest.raises(ApiError) as e:
+        service.ledger_lookup(db, me_of(db, auth_client(permissions=["qa.internal"]).user), "P-2026-001")
+    assert e.value.status == 403
+
+    # 登记以后，对话项目就能关联台账项目号了
+    chat_projects.register_ledger_lookup(None)
+    try:
+        router.wire()
+        r = reader.post("/api/chat-projects", json={"name": "东海大学加氢", "ledgerNo": "P-2026-001"})
+        assert r.status_code == 200, r.text
+        d = reader.get(f"/api/chat-projects/{r.json()['id']}").json()
+        assert d["ledger"] == {"no": "P-2026-001", "customer": "东海大学", "year": 2026, "device": "反应釜",
+                               "model": "HT-50L", "status": "InProgress", "owner": "王工"}
+        assert reader.post("/api/chat-projects", json={"name": "x", "ledgerNo": "P-0000"}).json()["message"] == \
+            "台账里没有项目号「P-0000」"
+        plain = auth_client(permissions=["qa.internal"])
+        assert plain.post("/api/chat-projects", json={"name": "x", "ledgerNo": "P-2026-001"}).json()["message"] == \
+            "你没有查台账的权限，关联不了台账项目号"
+    finally:
+        chat_projects.register_ledger_lookup(None)
+
+
+def test_home_candidates_for_projects_i_own(ledger, auth_client, db):
+    from datetime import datetime, timedelta, timezone
+
+    from app.core import db as core_db
+    from app.modules.home import service as home
+    from app.modules.projects import router, service
+    from app.modules.projects.models import Project
+
+    mine = auth_client(permissions=["project.search", "qa.internal"])
+    assert ledger.put("/api/projects/P-2026-001", json=body(ownerId=str(mine.user.id))).status_code == 204
+    assert ledger.put("/api/projects/P-2025-007", json=body(
+        "P-2025-007", customerName="青山化工有限公司", year=2025, deviceType="光化学反应仪", deliveryStatus="Delivered",
+        ownerId=str(mine.user.id))).status_code == 204
+    with core_db.session_scope() as s:                                    # 这个是很久以前改的
+        s.get(Project, "P-2025-007").updated_at = datetime.now(timezone.utc) - timedelta(days=10)
+    now = datetime.now(timezone(timedelta(hours=8)))
+    (c,) = service.home_candidates(db, me_of(db, mine.user), [], now)
+    assert (c.id, c.kind, c.badge, c.tone) == ("J1", "project", "进行中", "warn")
+    assert c.title == "P-2026-001 东海大学 有更新" and c.detail == "反应釜 · 进行中"
+    assert "他负责的项目 P-2026-001（东海大学 · 反应釜）台账" in c.facts and c.facts.endswith("有更新，状态：进行中")
+    assert service.home_candidates(db, me_of(db, ledger.user), [], now) == []          # 不是他负责的
+    saved = list(home._candidate_providers)
+    try:
+        router.wire()
+        router.wire()
+        assert home._candidate_providers.count(service.home_candidates) == 1
+        assert "project" in [x.kind for x in home.candidates(db, me_of(db, mine.user), [], now)]
+    finally:
+        home._candidate_providers[:] = saved
+        from app.modules.chat_projects import service as chat_projects
+
+        chat_projects.register_ledger_lookup(None)

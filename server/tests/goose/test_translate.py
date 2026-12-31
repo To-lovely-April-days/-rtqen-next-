@@ -423,3 +423,35 @@ def test_think_line_carries_the_level():
     quick.start()
     quick.feed(MessageChunk("s", "答"))
     assert [o.payload for o in quick.finish("end_turn") if o.kind == "step"][-1]["detail"] == "快速 · 不思考，直接答"
+
+
+def test_tool_ask_is_noted_only_when_the_card_is_well_formed():
+    from app.goose.translate import ask_from_tool
+
+    good = {"question": "要哪一台？", "multiple": True,
+            "options": [{"label": "A", "detail": "甲"}, {"label": "B"}, "乱写的", {"label": ""}],
+            "more": [{"question": "材质？", "options": [{"label": "316L"}, {"label": "哈氏合金", "detail": None}]},
+                     {"question": "选项不够的不要", "options": [{"label": "只有一个"}]}]}
+    assert ask_from_tool(good) == {
+        "question": "要哪一台？", "multiple": True,
+        "options": [{"label": "A", "detail": "甲"}, {"label": "B", "detail": None}],
+        "more": [{"question": "材质？", "multiple": False,
+                  "options": [{"label": "316L", "detail": None}, {"label": "哈氏合金", "detail": None}]}]}
+    for bad in (None, "x", {}, {"question": "", "options": good["options"]}, {"question": "q", "options": [{"label": "A"}]}):
+        assert ask_from_tool(bad) is None
+
+    def run(raw):
+        tr = Translator()
+        tr.start()
+        tr.feed(ToolCall("s", "c1", "", "steward__ask_user", "steward", {"question": "q"}))
+        outs = tr.feed(ToolCallUpdate("s", "c1", "completed", text="已交给用户", raw_output={"rtqen": raw}))
+        return tr, outs
+
+    tr, outs = run({"ask": good, "events": [{"kind": "ask", "payload": good}]})
+    assert tr.tool_ask["question"] == "要哪一台？"
+    assert [o.kind for o in outs] == ["step"]                       # 卡由对话那块发；工具结果里夹带的 ask 事件不认
+    assert [o.kind for o in tr.finish("ask")] == ["step"]           # 停下来问用户：不核对、没有依据就不发依据
+    tr, _ = run({"ask": {"question": "q", "options": []}})
+    assert tr.tool_ask is None
+    tr, _ = run({"step": {"status": "error"}, "ask": good})        # 这一步没做成：不问
+    assert tr.tool_ask is None

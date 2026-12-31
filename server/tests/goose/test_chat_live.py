@@ -64,7 +64,7 @@ def test_hello_turn(live, user, fake_services):
     assert (fake_services.root / str(user.id) / "work" / sid).is_dir()
     # goose 交给模型的工具：只有我们点名的（加载技能关不掉），没有跑命令、写文件、装扩展那些
     tools = [t["function"]["name"] for t in read_jsonl(fake_services.log_dir / "requests.jsonl")[-1]["body"].get("tools") or []]
-    assert sorted(tools) == ["load_skill", "steward__kb_search"]
+    assert sorted(tools) == ["load_skill", "steward__ask_user", "steward__kb_search"]
 
 
 def test_tool_turn_with_approval(live, user, fake_services):
@@ -105,6 +105,46 @@ def test_tool_turn_with_approval(live, user, fake_services):
     rows = saved(sid)
     assert len(rows) == 2 and rows[0].payload["answered"] == "允许这一次" and rows[1].answer == answer
     assert rows[1].payload["artifacts"][0]["kind"] == "table"
+
+
+def test_tool_asks_the_user_turn_stops_and_the_answer_continues_the_same_session(live, user, fake_services, monkeypatch):
+    """工具停下来问用户（ask_user）：真 goose 上，问题卡出来、这一问被停掉（假模型这时还想接着写一大段）；
+    用户的回答是同一个 goose 会话里的下一问，模型那时还看得到刚才的工具调用和结果。"""
+    from app.goose.settings import goose_settings
+    from app.modules.chat.turns import manager
+
+    monkeypatch.setattr(goose_settings, "goose_mode", "auto")                    # 工具不用批准，只看工具自己问的这一种
+    c = live.login(user.username)
+    first = live.ask(c, "帮我报价，先问问用户哪一台")
+    ks = kinds(first)
+    assert ks[-2:] == ["ask", "done"] and "error" not in ks
+    sid = first[0][1]["sessionId"]
+    card = of_kind(first, "ask")[0]
+    assert card["question"] == "要哪一台？" and [o["label"] for o in card["options"]] == ["50L 加氢釜", "100L 反应釜"]
+    assert "".join(p["text"] for p in of_kind(first, "delta")) == "我先确认一下。"   # 问了以后模型接着写的没有发出来
+    step = [p for p in of_kind(first, "step") if p["tool"] == "ask_user"][-1]
+    assert step["status"] == "done" and step["result"] == "2 个选项，等你选"
+    (row,) = saved(sid)
+    assert row.payload["ask"]["question"] == "要哪一台？" and "answered" not in row.payload
+    wait_for(lambda: manager.runs.get(uuid.UUID(sid)) is None)                    # goose 那边真的停了，没有等它写完 199 句
+    assert c.get(f"/api/chat/pending?sessionId={sid}").json() == {"running": False, "ask": None, "options": []}
+
+    second = live.ask(c, "50L 加氢釜", sid)
+    assert second[-1][0] == "done" and "error" not in kinds(second)
+    assert "".join(p["text"] for p in of_kind(second, "delta")) == "你好，我是假模型。"
+    rows = saved(sid)
+    assert len(rows) == 2 and rows[0].payload["answered"] == "50L 加氢釜"
+    with core_db.session_scope() as db:
+        assert len({s.goose_session_id for s in db.scalars(select(QaSession)).all()}) == 1   # 没有另开 goose 会话
+    # 模型收到的最后一个请求：前面那次工具调用和它的结果都还在，后面跟着用户的回答
+    msgs = read_jsonl(fake_services.log_dir / "requests.jsonl")[-1]["body"]["messages"]
+    roles = [m["role"] for m in msgs]
+    call_at = next(i for i, m in enumerate(msgs) if m["role"] == "assistant" and m.get("tool_calls"))
+    assert msgs[call_at]["tool_calls"][0]["function"]["name"].endswith("ask_user")
+    tool_at = next(i for i, m in enumerate(msgs) if m["role"] == "tool")
+    assert tool_at > call_at and "问题已经交给用户" in json.dumps(msgs[tool_at], ensure_ascii=False)
+    assert roles[-1] == "user" and "50L 加氢釜" in json.dumps(msgs[-1], ensure_ascii=False)
+    assert "rtqen" not in json.dumps(msgs, ensure_ascii=False)                    # 问题卡只给界面
 
 
 def test_cancel_by_disconnect_saves_half_answer_and_session_stays_usable(live, user, fake_services):

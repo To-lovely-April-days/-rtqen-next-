@@ -4,6 +4,7 @@
 - 有「跑命令」：先想、说一句，再调 shell 工具；拿到结果后说一句收尾的话。
 - 有「查资料」：先想、说一句，再调查资料的工具（假工具叫 kb_search，真的叫 search_knowledge；参数 {"query": "高压釜 密封"}）；拿到结果后答一句带引用编号 [1] 的话。
 - 有「用技能 <代号>」：调 goose 自带的 load_skill 加载这个技能；拿到结果后回一句「技能看过了：」加技能正文的开头。
+- 有「问问用户哪一台」：调 ask_user 工具；拿到结果后**接着一点点写很长的话**（真模型也可能不听话接着写：后端应当已经把这一问停掉了）。
 - 有「慢慢说」：一点点吐很长的思考和回答（给「中途喊停」用）。
 - 其它：想两句，回一句「你好，我是假模型。」
 
@@ -78,7 +79,9 @@ class Handler(BaseHTTPRequestHandler):
         want_skill = bool(load) and bool(skill_code) and not has_tool_result
         want_shell = bool(shell) and not has_tool_result and "跑命令" in user_text
         want_kb = bool(kb) and not has_tool_result and "查资料" in user_text
-        slow = "慢慢说" in user_text
+        ask_tool = _tool(tools, "ask_user")
+        want_ask = bool(ask_tool) and not has_tool_result and "问问用户哪一台" in user_text
+        slow = "慢慢说" in user_text or (has_tool_result and "问问用户哪一台" in user_text)
         delay = 0.05
 
         chunks = []
@@ -99,6 +102,12 @@ class Handler(BaseHTTPRequestHandler):
                 text = "技能看过了：" + " ".join(result.split())[:60]
                 chunks += [{"content": text[i:i + 8]} for i in range(0, len(text), 8)]
                 finish = "stop"
+            elif want_ask:
+                chunks += [{"content": "我先确认一下。"}]
+                chunks.append({"tool_calls": [{"index": 0, "id": "call_fake_ask", "type": "function",
+                                               "function": {"name": ask_tool,
+                                                            "arguments": json.dumps({"question": "要哪一台？"}, ensure_ascii=False)}}]})
+                finish = "tool_calls"
             elif want_shell or want_kb:
                 chunks += [{"content": "好的，"}, {"content": "我来查一下。" if want_kb else "我来跑一下。"}]
                 args = json.dumps({"query": "高压釜 密封"} if want_kb else {"command": "echo hello-from-goose"},

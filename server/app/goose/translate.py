@@ -23,6 +23,9 @@
 - ``searches``：这一步搜了哪些词（可不给：名字是「……_search」的工具按参数里的 query 记）；
 - ``label`` / ``detail``：改这一步显示的名字和说明（可不给）；
 - ``step``：``{"status": "error"}`` 表示这一步没做成；
+- ``ask``：工具要停下来问用户的问题卡（AskSpec：``question`` / ``options[{label, detail}]`` / ``multiple`` / ``more``；
+  ask_user、内置浏览器点提交之前）。这里只把它整理好记在 ``Translator.tool_ask`` 上；发 ``ask`` 事件、把这一轮停下
+  是对话那块（``app/modules/chat/turns.py``）看到它以后做的。形状不对的（没有问题、选项不够两个）不认；
 - ``events``：另外要发给界面的事件 ``[{"kind": "websearch", "payload": {...}}]``，只认 ``TOOL_EVENT_KINDS`` 里的几种，
   形状不对的（聊天页拿到会出错的）丢掉，见 ``tool_event``：
   ``websearch {url, title?}``、``browser {url, title?, tab?}``、``ppt_live {state, …}``、``plan``（PlanState：``items`` 是列表）、
@@ -236,6 +239,32 @@ def ask_from_permission(req: PermissionRequest, tool_name: str = "", extension: 
     return {"question": question, "options": options, "multiple": False, "more": None}
 
 
+def _ask_question(node: Any) -> dict[str, Any] | None:
+    if not isinstance(node, dict):
+        return None
+    question = node.get("question")
+    if not isinstance(question, str) or not question.strip():
+        return None
+    options: list[dict[str, Any]] = []
+    for o in node.get("options") if isinstance(node.get("options"), list) else []:
+        if isinstance(o, dict) and isinstance(o.get("label"), str) and o["label"].strip():
+            detail = o.get("detail")
+            options.append({"label": o["label"], "detail": detail if isinstance(detail, str) and detail else None})
+    if len(options) < 2:
+        return None
+    return {"question": question, "options": options, "multiple": node.get("multiple") is True}
+
+
+def ask_from_tool(node: Any) -> dict[str, Any] | None:
+    """工具结果里的 ``rtqen.ask`` → 聊天页的 ``ask``（AskSpec）。形状不对返回 None（聊天页拿到会出错）。"""
+    first = _ask_question(node)
+    if first is None:
+        return None
+    more = [q for q in (_ask_question(m) for m in (node.get("more") if isinstance(node.get("more"), list) else []))
+            if q is not None]
+    return {**first, "more": more or None}
+
+
 def match_option(answer: str, req: PermissionRequest) -> str | None:
     """用户回的话对上了哪个选项（聊天页点选项时发来的就是选项上的字）；对不上返回 None。"""
     text = (answer or "").strip()
@@ -284,6 +313,7 @@ class Translator:
         self._after_tool = False                # 上一段话之后调过工具了
         self._after_thought_break = False       # 上一段思考之后说过话、调过工具了（再想就另起一段）
         self._started_out = False
+        self.tool_ask: dict[str, Any] | None = None         # 工具要停下来问用户的问题卡（见 ask_from_tool）
 
     # 小工具 -------------------------------------------------------------
 
@@ -498,6 +528,8 @@ class Translator:
                 self.computed.append(float(v))
             except (TypeError, ValueError):
                 continue
+        if self.tool_ask is None and not self.replay and rt.get("ask") is not None:
+            self.tool_ask = ask_from_tool(rt["ask"])  # 只记下；发卡、停这一轮由对话那块做
         for extra in rt.get("events") or []:         # 工具另外要发给界面的事件（如联网搜索后右侧打开网页）
             if not isinstance(extra, dict):
                 continue
@@ -530,6 +562,7 @@ class Translator:
         self.final_evidence = self.final_verify = None
         self.plan, self.agents, self.wrap, self.unfinished = None, {}, None, None
         self._started_out = False
+        self.tool_ask = None
         self._after_tool = bool(pending)
         outs = self.start()
         for s in pending:                        # 等着批准的那一步接着显示
@@ -581,7 +614,8 @@ class Translator:
                         "result": "没做完", "status": "error"}
                 outs.append(self._step(done))
         outs.append(self._step(self._think_step("done")))
-        ok = stop_reason not in ("cancelled", "error")
+        # ``ask``：工具停下来问用户了，这一轮没有答完，不核对
+        ok = stop_reason not in ("cancelled", "error", "ask")
         if self.evidence or ok:
             self.final_evidence = self.evidence_event()
             outs.append(Out("evidence", self.final_evidence))

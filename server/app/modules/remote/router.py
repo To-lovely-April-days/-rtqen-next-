@@ -40,10 +40,6 @@ routers = [remote_router, keys_router]
 IMPORT_MAX_BYTES = 2 * 1024 * 1024
 
 
-def on_startup(app) -> None:  # noqa: ANN001
-    gate.install(app)
-
-
 def _real_ip(request: Request) -> str:
     return (request.headers.get("X-Real-IP") or "").strip()
 

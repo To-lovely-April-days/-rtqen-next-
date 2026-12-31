@@ -55,10 +55,7 @@ EMPTY_ID = uuid.UUID(int=0)
 
 def is_headquarters() -> bool:
     """是不是总部那一套。不是总部的不能往共享库里写（共享库由总部下发）。"""
-    v = getattr(settings, "node_is_headquarters", None)
-    if v is None:
-        v = os.environ.get("NODE_IS_HEADQUARTERS", "")
-    return v is True or str(v).strip().lower() in ("1", "true", "yes", "on")
+    return settings.is_headquarters
 
 
 def _chunks(ids: Sequence[Any], size: int = 900) -> Iterable[Sequence[Any]]:

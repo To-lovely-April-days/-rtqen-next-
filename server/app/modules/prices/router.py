@@ -145,3 +145,12 @@ def delete_table(table_id: uuid.UUID, me: CurrentUser = Depends(current_user), d
     _manager(db, me, "delete")
     service.delete_table(db, me, table_id)
     return Response(status_code=204)
+
+
+# ═══ 启停 ═════════════════════════════════════════════════
+
+def on_startup(app) -> None:  # noqa: ANN001, ARG001
+    """把价格库概况接到后台首页、把价格的近况接到首页（见 wiring.py）。"""
+    from app.modules.prices import wiring
+
+    wiring.wire()

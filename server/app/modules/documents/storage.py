@@ -22,7 +22,7 @@ class StorageKeyError(ValueError):
 
 
 def files_root() -> str:
-    return getattr(settings, "files_root", None) or os.environ.get("FILES_ROOT") or "./data/files"
+    return str(settings.files_dir)
 
 
 class FileStorage:

@@ -65,7 +65,6 @@ async def on_startup(app) -> None:  # noqa: ANN001
     _stop = asyncio.Event()
     _worker = asyncio.create_task(backup.worker(_stop), name="backup-worker")
     if (goose_settings.goose_runner or "local").strip().lower() == "docker":
-        docker_runner.install_gate(app)
         try:
             from app.goose.runner import get_runner
 

@@ -30,6 +30,7 @@ from fastapi import APIRouter, Depends, File, Form, Query, Response, UploadFile
 from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 
+from app.core.config import settings
 from app.core.audit import write_audit
 from app.core.db import get_db
 from app.core.deps import CurrentUser, current_user, require_permission
@@ -383,10 +384,7 @@ def on_startup(app) -> None:  # noqa: ANN001
 
 
 def _sync_seconds() -> float:
-    try:
-        return float(os.environ.get("KB_SYNC_SECONDS", "15"))
-    except ValueError:
-        return 15.0
+    return float(settings.kb_sync_seconds)
 
 
 async def _sync_loop(seconds: float) -> None:
@@ -402,7 +400,7 @@ async def _sync_loop(seconds: float) -> None:
 async def lifespan(app):  # noqa: ANN001
     """后台每隔一会儿去知识库问一遍：没读完的读到哪了、等着的再送一次、开关没对上的对上。
 
-    间隔看环境变量 KB_SYNC_SECONDS（默认 15 秒，设成 0 就不跑）。
+    间隔看配置 KB_SYNC_SECONDS（``settings.kb_sync_seconds``，默认 15 秒，设成 0 就不跑）。
     """
     seconds = _sync_seconds()
     task = asyncio.create_task(_sync_loop(seconds)) if seconds > 0 else None

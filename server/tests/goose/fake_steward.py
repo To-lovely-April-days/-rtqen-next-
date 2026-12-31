@@ -1,4 +1,4 @@
-"""假的管家工具：只用标准库写的一个 MCP 服务（HTTP），开一个 kb_search 工具。测试用，代替真的 app/tools。
+"""假的管家工具：只用标准库写的一个 MCP 服务（HTTP），开 kb_search 和 ask_user（结果里带问题卡）两个工具。测试用，代替真的 app/tools。
 
 - 每次被调工具，把带来的请求头（看身份令牌带没带）和参数记到 <日志目录>/tool_calls.jsonl；
 - 干活中途报三次进度；
@@ -19,6 +19,14 @@ TOOLS = [{
     "description": "在公司资料库里查资料，返回带出处的片段。",
     "inputSchema": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]},
 }]
+
+TOOLS.append({
+    "name": "ask_user",
+    "description": "请用户确认或选择。调用后这一轮就停下，等用户回答再继续。",
+    "inputSchema": {"type": "object", "properties": {"question": {"type": "string"}}, "required": ["question"]},
+})
+ASK = {"question": "要哪一台？", "multiple": False, "more": None,
+       "options": [{"label": "50L 加氢釜", "detail": "2024 年，316L"}, {"label": "100L 反应釜", "detail": None}]}
 
 SOURCE = {"n": 1, "kind": "doc", "title": "高压釜操作规程.pdf", "fileName": "高压釜操作规程.pdf",
           "docId": "11111111-1111-1111-1111-111111111111", "chunkId": 7, "section": "4.2 密封", "pageNo": 12,
@@ -102,7 +110,12 @@ class Handler(BaseHTTPRequestHandler):
                       "params": {"progressToken": token, "progress": i + 1, "total": 3,
                                  "message": f"正在查第 {i + 1} 个资料库"}})
                 time.sleep(0.1)
-        if params.get("name") != "kb_search":
+        if params.get("name") == "ask_user":
+            send({"jsonrpc": "2.0", "id": rid, "result": {
+                "content": [{"type": "text", "text": "问题已经交给用户，这一轮到此为止，等用户回答了再继续。"}],
+                "structuredContent": {"rtqen": {"result": "2 个选项，等你选", "ask": ASK}},
+                "isError": False}})
+        elif params.get("name") != "kb_search":
             send({"jsonrpc": "2.0", "id": rid, "result": {
                 "content": [{"type": "text", "text": "没有这个工具"}], "isError": True}})
         else:

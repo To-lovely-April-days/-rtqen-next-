@@ -44,8 +44,7 @@ def _clean():
 
 @pytest.fixture()
 def gated(app):
-    """套上通道把关的应用（平时由启动钩子套；TestClient 不用 with 时钩子不跑，这里自己套）。"""
-    gate.install(app)
+    """套上通道把关的应用（建应用时就由这块的 middleware.py 加好了）。"""
     return app
 
 
@@ -188,12 +187,16 @@ def test_unissued_and_revoked_keys_are_blocked_lan_is_not(gated, imported, make_
     assert c.get("/healthz", headers={"X-Real-IP": "10.8.0.11"}).headers.get("X-Rtqen-Key") == "revoked"
 
 
-def test_gate_is_installed_by_the_startup_hook(app, imported):
-    with TestClient(app) as c:                                            # with：启停钩子会跑
-        assert c.get("/healthz", headers={"X-Real-IP": DOOR}).status_code == 403
-        assert c.get("/healthz").status_code == 200
+def test_gate_is_installed_when_the_app_is_created(app, imported):
+    def gates() -> int:
+        return sum(1 for m in app.user_middleware if m.cls is gate.RemoteGateMiddleware)
+
+    assert gates() == 1                                                   # app/main.py 调了 remote/middleware.py
     gate.install(app)
-    assert not isinstance(app.middleware_stack.app, gate.RemoteGateMiddleware)   # 不重复套
+    assert gates() == 1                                                   # 不重复加
+    c = TestClient(app)                                                   # 不用 with（启停钩子没跑）也拦得住
+    assert c.get("/healthz", headers={"X-Real-IP": DOOR}).status_code == 403
+    assert c.get("/healthz").status_code == 200
 
 
 def test_gate_cache_and_stale_fallback(app, imported, monkeypatch):
