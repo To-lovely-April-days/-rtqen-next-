@@ -27,6 +27,7 @@ from sqlalchemy.orm import Session
 
 from app.core import runtime_config
 from app.core.deps import CurrentUser
+from app.tools.base import release_db as _release_db
 
 # 运行参数的键（和老系统同名，导老配置不用改）
 CONFIG_SEARX_URL = "assistant.searx_url"
@@ -393,6 +394,7 @@ class WebFetcher:
         url = (url or "").strip()
         if not is_allowed_url(url):
             raise FetchError("只能打开 http/https 的公开网页")
+        _release_db()
         with self._client() as client:
             for _ in range(self.MAX_HOPS):
                 target, headers, extensions = self._pin(url)
@@ -541,9 +543,45 @@ def searx_search(base_url: str, query: str, engines: str, take: int = 8, time_ra
     if time_range and time_range.strip():
         url += f"&time_range={quote(time_range, safe='')}"
     try:
+        _release_db()
         with httpx.Client(transport=http_transport, timeout=httpx.Timeout(20.0, connect=8.0), trust_env=False) as client:
             resp = client.get(url, headers={"User-Agent": USER_AGENT})
             resp.raise_for_status()
             return parse_searx(resp.json(), take)
     except (httpx.HTTPError, json.JSONDecodeError, ValueError) as e:
         raise SearchUnavailable(str(e)) from e
+
+
+# ── 调公开的接口（PubChem、OpenAlex、欧洲专利局）────
+
+def public_request(method: str, url: str, *, headers: dict[str, str] | None = None, data: dict[str, str] | None = None,
+                   seconds: float = 20.0) -> httpx.Response:
+    """调一个公开的接口，返回读完了的响应（状态码由调用的地方自己看）。
+
+    和读网页一样过「只连公网」这一关：网址要合规矩，连接那一刻按真实解析出的地址判断，每次跳转重新查。
+    连不上、被拦下抛 FetchError。
+    """
+    url = (url or "").strip()
+    if not is_allowed_url(url):
+        raise FetchError("只能连 http/https 的公开地址")
+    fetcher = get_fetcher()
+    transport = fetcher._transport or http_transport
+    _release_db()
+    with httpx.Client(transport=transport, follow_redirects=False, trust_env=False,
+                      timeout=httpx.Timeout(seconds, connect=8.0)) as client:
+        for _ in range(WebFetcher.MAX_HOPS):
+            target, pinned, extensions = fetcher._pin(url)
+            pinned.update({"User-Agent": USER_AGENT, **(headers or {})})
+            try:
+                resp = client.request(method, target, headers=pinned, data=data, extensions=extensions)
+            except httpx.TimeoutException as e:
+                raise FetchError("等了很久对方没有回应") from e
+            except httpx.HTTPError as e:
+                raise FetchError(f"连接失败（{type(e).__name__}）") from e
+            if method.upper() == "GET" and 300 <= resp.status_code < 400 and resp.headers.get("location"):
+                url = urljoin(url, resp.headers["location"])
+                if not is_allowed_url(url):
+                    raise FetchError("接口跳转到了不允许的地址")
+                continue
+            return resp
+    raise FetchError("接口跳转次数太多")

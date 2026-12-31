@@ -23,7 +23,14 @@
 - ``searches``：这一步搜了哪些词（可不给：名字是「……_search」的工具按参数里的 query 记）；
 - ``label`` / ``detail``：改这一步显示的名字和说明（可不给）；
 - ``step``：``{"status": "error"}`` 表示这一步没做成；
-- ``events``：另外要发给界面的事件 ``[{"kind": "websearch", "payload": {...}}]``，只认 ``TOOL_EVENT_KINDS`` 里的几种。
+- ``events``：另外要发给界面的事件 ``[{"kind": "websearch", "payload": {...}}]``，只认 ``TOOL_EVENT_KINDS`` 里的几种，
+  形状不对的（聊天页拿到会出错的）丢掉，见 ``tool_event``：
+  ``websearch {url, title?}``、``browser {url, title?, tab?}``、``ppt_live {state, …}``、``plan``（PlanState：``items`` 是列表）、
+  ``agents {id, items}``（``kind`` 自动补成 agents）、``notice {message}``、``wrap``（WrapData）、``unfinished {left: [...]}``、
+  ``artifact_draft`` / ``artifact_settle``（要有 ``draft``）。plan / agents / wrap / unfinished 同时记进存下来的那份，打开历史时还在。
+
+边跑边出的输出（goose 自带的跑命令）：最新的一行放在这一步的说明后面（「echo hi（输出：hi）」），做完时说明回到原样；
+整段输出的末尾存在这一步的 ``output`` 里（聊天页现在不显示，留着备查）。
 """
 from __future__ import annotations
 
@@ -66,6 +73,49 @@ DECLINED_PREFIX = "The user has declined to run this tool"
 # 工具结果里的 ``events`` 只许带这几种（聊天页认的、由工具引出来的）；meta / delta / done / error 这些不许工具发
 TOOL_EVENT_KINDS = frozenset({"websearch", "browser", "ppt_live", "plan", "agents", "notice", "wrap", "unfinished",
                               "artifact_draft", "artifact_settle"})
+
+
+def tool_event(kind: Any, payload: Any) -> dict[str, Any] | None:
+    """工具结果里另外要发的一条事件：形状对就返回整理好的内容，不对返回 None（不发）。
+    只查聊天页直接拿来用、缺了会出错的那几个字段。"""
+    if kind not in TOOL_EVENT_KINDS:
+        return None
+    p = dict(payload) if isinstance(payload, dict) else {}
+    if kind == "websearch":
+        return p if isinstance(p.get("url"), str) and p["url"].startswith(("http://", "https://")) else None
+    if kind == "browser":
+        if not isinstance(p.get("url"), str) or not p["url"]:
+            return None
+        p.setdefault("title", p["url"])
+        return p
+    if kind == "ppt_live":
+        return p if isinstance(p.get("state"), str) else None
+    if kind == "plan":
+        if not isinstance(p.get("items"), list):
+            return None
+        items = []
+        for it in p["items"]:
+            if isinstance(it, dict) and isinstance(it.get("title"), str):
+                status = it.get("status") if it.get("status") in ("todo", "now", "done", "skip") else "todo"
+                items.append({**it, "status": status, "steps": it.get("steps") if isinstance(it.get("steps"), list) else []})
+        p["items"] = items
+        p["revisions"] = p["revisions"] if isinstance(p.get("revisions"), int) else 0
+        p["reasons"] = p["reasons"] if isinstance(p.get("reasons"), list) else []
+        p["finished"] = bool(p.get("finished"))
+        return p
+    if kind == "agents":
+        if not isinstance(p.get("id"), str) or not p["id"] or not isinstance(p.get("items"), list):
+            return None
+        p["kind"] = "agents"
+        return p
+    if kind == "notice":
+        return p if isinstance(p.get("message"), str) and p["message"].strip() else None
+    if kind == "unfinished":
+        left = p.get("left")
+        return {"left": [str(x) for x in left]} if isinstance(left, list) else None
+    if kind in ("artifact_draft", "artifact_settle"):
+        return p if isinstance(p.get("draft"), str) and p["draft"] else None
+    return p                                    # wrap：字段都是可有可无的
 
 
 def register_tool_labels(labels: dict[str, str]) -> None:
@@ -225,6 +275,11 @@ class Translator:
         self.stop_reason: str | None = None
         self.final_evidence: dict[str, Any] | None = None
         self.final_verify: dict[str, Any] | None = None
+        self.plan: dict[str, Any] | None = None             # 工具发来的任务清单（最新的一份）
+        self.agents: dict[str, dict[str, Any]] = {}         # 工具发来的「分头查」卡片，按 id
+        self.wrap: dict[str, Any] | None = None
+        self.unfinished: list[str] | None = None
+        self.level_head: str | None = None      # 思考那一行开头的档位说明，如「标准（自动：问题里有「选型」）」
         self._tools: dict[str, dict[str, Any]] = {}
         self._after_tool = False                # 上一段话之后调过工具了
         self._after_thought_break = False       # 上一段思考之后说过话、调过工具了（再想就另起一段）
@@ -241,6 +296,8 @@ class Translator:
             return {"id": THINK_ID, "tool": "think", "label": "思考", "detail": "正在想", "status": "running"}
         secs = round(self.think_seconds, 1)
         detail = (f"想了 {secs:g} 秒" if secs >= 0.1 else "想过了") if self.thought else "直接回答，没有单独的思考过程"
+        if self.level_head:                      # 带上这次用的档位（照老系统 ThinkLevels.Describe 的样子）
+            detail = f"{self.level_head} · " + (detail if self.thought else "不思考，直接答")
         return {"id": THINK_ID, "tool": "think", "label": "思考", "detail": detail, "result": None,
                 "status": "done", "seconds": secs, "more": self.thought or None}
 
@@ -366,8 +423,11 @@ class Translator:
             step_note = rt.get("step") if isinstance(rt.get("step"), dict) else {}
             failed = (ev.status == "failed" or step_note.get("status") == "error"
                       or (isinstance(ev.raw_output, dict) and ev.raw_output.get("isError") is True))
-            outs = [self._step({**base, "detail": info["detail"], "result": self._result_text(ev, rt, failed),
-                                "status": "error" if failed else "done", "seconds": seconds})]
+            done = {**base, "detail": info["detail"], "result": self._result_text(ev, rt, failed),
+                    "status": "error" if failed else "done", "seconds": seconds}
+            if info.get("live"):
+                done["output"] = info["live"][-2000:]
+            outs = [self._step(done)]
             if not failed:
                 self._note_search(info, rt)
                 outs += self._take_rtqen(ev.tool_call_id, rt)
@@ -378,7 +438,16 @@ class Translator:
         if msg:                                  # 工具中途报的进度：放进这一步的说明里
             detail = f"{info['detail']}（{_clip(msg, 60)}）" if info["detail"] else _clip(msg, 60)
             return [self._step({**base, "detail": detail, "status": "running"})]
-        return []                                # 边跑边出的输出：不一条条转，做完时有结果
+        live = ev.live_output
+        if live:                                 # 边跑边出的输出：最新的一行放在这一步的说明后面
+            info["live"] = (info.get("live", "") + live)[-20000:]
+            lines = [ln.strip() for ln in info["live"].splitlines() if ln.strip()]
+            last = _clip(lines[-1], 80) if lines else ""
+            if last and last != info.get("live_last"):
+                info["live_last"] = last
+                detail = f"{info['detail']}（输出：{last}）" if info["detail"] else f"输出：{last}"
+                return [self._step({**base, "detail": detail, "status": "running"})]
+        return []
 
     def _note_search(self, info: dict[str, Any], rt: dict[str, Any]) -> None:
         """记下这一步搜了什么（回答完看「查了资料却一条没用上」用）。工具自己在 ``searches`` 里报了就用它报的；
@@ -430,8 +499,21 @@ class Translator:
             except (TypeError, ValueError):
                 continue
         for extra in rt.get("events") or []:         # 工具另外要发给界面的事件（如联网搜索后右侧打开网页）
-            if isinstance(extra, dict) and extra.get("kind") in TOOL_EVENT_KINDS:
-                outs.append(Out(str(extra["kind"]), extra.get("payload") if extra.get("payload") is not None else {}))
+            if not isinstance(extra, dict):
+                continue
+            kind = extra.get("kind")
+            payload = tool_event(kind, extra.get("payload"))
+            if payload is None:
+                continue
+            if kind == "plan":
+                self.plan = payload
+            elif kind == "agents":
+                self.agents[payload["id"]] = payload
+            elif kind == "wrap":
+                self.wrap = payload
+            elif kind == "unfinished":
+                self.unfinished = payload["left"]
+            outs.append(Out(str(kind), payload))
         return outs
 
     def resume_after_ask(self) -> list[Out]:
@@ -446,6 +528,7 @@ class Translator:
         self.artifacts = []
         self.tokens = None
         self.final_evidence = self.final_verify = None
+        self.plan, self.agents, self.wrap, self.unfinished = None, {}, None, None
         self._started_out = False
         self._after_tool = bool(pending)
         outs = self.start()
@@ -549,6 +632,14 @@ class Translator:
             p["verify"] = self.final_verify
         if self.stop_reason == "max_tokens":
             p["truncated"] = True
+        if self.plan is not None:
+            p["plan"] = self.plan
+        if self.agents:
+            p["agents"] = list(self.agents.values())
+        if self.wrap is not None:
+            p["wrap"] = self.wrap
+        if self.unfinished is not None:
+            p["unfinished"] = self.unfinished
         if interrupted:
             p["interrupted"] = True
         if ask is not None:

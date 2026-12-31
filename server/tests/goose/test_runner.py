@@ -45,15 +45,6 @@ async def test_clear_errors_when_goose_cannot_start(tmp_path, monkeypatch):
         await LocalProcessRunner(root=tmp_path, goose_bin=str(fake_bin), start_timeout=3).ensure("u1")
 
 
-async def test_docker_runner_is_a_marked_placeholder():
-    runner = DockerRunner()
-    for call in (runner.ensure("u"), runner.stop("u"), runner.reap_idle(), runner.shutdown()):
-        with pytest.raises(NotImplementedError, match="还没做"):
-            await call
-    with pytest.raises(NotImplementedError, match="还没做"):
-        runner.get("u")
-
-
 def test_runner_choice_follows_settings(monkeypatch):
     set_runner(None)
     monkeypatch.setattr(goose_settings, "goose_runner", "docker")

@@ -3,7 +3,7 @@
 跑法（在 server 文件夹里）：
     ~/.local/bin/uv run pytest ../deploy/tests -q -p no:cacheprovider
 
-查三件事：
+查这几件事（另有 test_migrate.py 测老数据搬迁的脚本）：
 1. 后端认的每一项设置（core/config.py 的 Settings、goose/settings.py 的 GooseSettings、
    以及各模块直接从环境变量读的），.env.example 里都有一行（启用的或带 # 的都算）。
    以后谁在后端加了新设置而没补到 .env.example，这里就会不过。
@@ -98,9 +98,12 @@ def test_找得到后端的设置():
 def test_设置类和实际的类对得上():
     """按源码找出来的字段，和真的把类导进来看到的字段要一样。"""
     from app.core.config import Settings
+    from app.goose.docker_runner import DockerGooseSettings
     from app.goose.settings import GooseSettings
 
-    real = {n.upper() for n in Settings.model_fields} | {n.upper() for n in GooseSettings.model_fields}
+    real = set()
+    for cls in (Settings, GooseSettings, DockerGooseSettings):
+        real |= {n.upper() for n in cls.model_fields}
     assert real <= settings_class_names()
 
 
@@ -137,7 +140,7 @@ def test_模型三项是填好的():
 
 def test_危险和不用填的设置没有启用():
     keys = env_example_keys()
-    # 跑命令、写文件：现在 goose 和后端同一个容器，不能开
+    # 跑命令、写文件：平时 goose 和后端同一个容器，不能开
     assert keys["GOOSE_DEVELOPER_TOOLS"] == (False, "")
     # 这几项默认值就是对的，启用了反而容易填错
     for name in ("GOOSE_BIN", "GOOSE_ROOT", "GOOSE_RUNNER", "STEWARD_MCP_URL", "FILES_ROOT", "DATABASE_URL"):
@@ -147,17 +150,19 @@ def test_危险和不用填的设置没有启用():
 def test_带井号的默认值和后端的默认值一样():
     """.env.example 里「# NAME=默认值」写的默认值，要和后端代码里的一样，免得说明骗人。"""
     from app.core.config import Settings
+    from app.goose.docker_runner import DockerGooseSettings
     from app.goose.settings import GooseSettings
 
     keys = env_example_keys()
-    for cls in (Settings, GooseSettings):
+    for cls in (Settings, GooseSettings, DockerGooseSettings):
         for field, info in cls.model_fields.items():
             name = field.upper()
             active, shown = keys[name]
             default = info.default
             if active or shown == "" or isinstance(default, (dict, list)):
                 continue
-            if name == "DATABASE_URL" or default == "":      # 默认是空的那些，写的是填法的例子，不是默认值
+            # 默认是空的、没配的那些，写的是填法的例子，不是默认值
+            if name == "DATABASE_URL" or default == "" or default is None:
                 continue
             if isinstance(default, bool):
                 assert shown == str(default).lower(), name
@@ -185,24 +190,116 @@ def test_compose_把_env_整份交给后端():
     assert "host.docker.internal:host-gateway" in server["extra_hosts"]
     # compose 里写死的项不能把模型的设置盖掉
     assert not {"OPENAI_HOST", "GOOSE_MODEL", "OPENAI_API_KEY"} & set(server.get("environment", {}))
+    # 技能文件夹不在后端镜像里，靠挂进去
+    assert server["environment"]["SKILLS_DIR"] == "/app/skills"
+    assert any(v.startswith("../skills:/app/skills") for v in server["volumes"]) and (REPO / "skills").is_dir()
+    # 平时 goose 在后端容器里起，不能默认就换成每人一个容器
+    assert "GOOSE_RUNNER" not in server.get("environment", {})
 
 
-def test_默认的工具地址对得上容器里的端口():
-    """goose 找我们的工具默认走 127.0.0.1:8080；后端在容器里就得听 8080，不然默认值就不对了。"""
+def compose(name: str = "docker-compose.yml") -> dict:
+    return yaml.safe_load((DEPLOY / name).read_text(encoding="utf-8"))
+
+
+def test_工具地址对得上容器里的端口():
+    """后端代码里 goose 找工具的默认地址是本机开发的 8290；容器里后端听 8080，所以 compose 必须把它换掉。"""
     from app.goose.settings import GooseSettings
 
-    assert GooseSettings.model_fields["steward_mcp_url"].default == "http://127.0.0.1:8080/mcp"
+    assert GooseSettings.model_fields["steward_mcp_url"].default == "http://127.0.0.1:8290/mcp"
     dockerfile = (SERVER / "Dockerfile").read_text(encoding="utf-8")
     assert '"--port", "8080"' in dockerfile
-    doc = yaml.safe_load((DEPLOY / "docker-compose.yml").read_text(encoding="utf-8"))
-    assert doc["services"]["server"]["ports"][0].endswith(":8080")
+    doc = compose()
+    server = doc["services"]["server"]
+    assert server["environment"]["STEWARD_MCP_URL"] == "${STEWARD_MCP_URL:-http://127.0.0.1:8080/mcp}"
+    assert server["ports"][0].endswith(":8080")
     assert doc["services"]["web"]["environment"]["API_TARGET"] == "http://server:8080"
+
+
+def test_工具容器从搬来的文件夹构建():
+    doc = compose()
+    for name, port in (("sandbox", None), ("office", None), ("browser", None)):
+        svc = doc["services"][name]
+        ctx = DEPLOY / svc["build"]["context"]
+        assert ctx.is_dir() and (ctx / "Dockerfile").is_file(), f"{name} 的构建文件夹不在"
+        assert svc["image"] == f"rtqen-{name}" and svc["profiles"] == ["tools"]
+        assert svc["cap_drop"] == ["ALL"] and "no-new-privileges:true" in svc["security_opt"]
+        assert "ports" not in svc, f"{name} 不该往服务器上开端口"
+    # 跑代码的：只接出不去的那张网、只读、有上限
+    sandbox = doc["services"]["sandbox"]
+    assert sandbox["networks"] == ["sandbox"] and doc["networks"]["sandbox"]["internal"] is True
+    assert sandbox["read_only"] is True and sandbox["pids_limit"] and sandbox["mem_limit"]
+    assert "sandbox" in doc["services"]["server"]["networks"]
+    # 联网搜索：设置文件在
+    searx = doc["services"]["searxng"]
+    assert searx["profiles"] == ["tools"] and "ports" not in searx
+    assert (DEPLOY / "searxng" / "settings.yml").is_file()
+    assert any(v.startswith("./searxng/settings.yml:") and v.endswith(":ro") for v in searx["volumes"])
+    # 画图：构建文件夹在（里面有没有 Dockerfile 见 compose 里的说明），自己一个开关，不跟着 tools 一起起
+    imagegen = doc["services"]["imagegen"]
+    assert (DEPLOY / imagegen["build"]["context"]).is_dir() and imagegen["profiles"] == ["imagegen"]
+    assert doc["services"]["dwsim"]["profiles"] == ["dwsim"]
+    # 平时起的三个不带开关
+    for name in ("pg", "server", "web"):
+        assert "profiles" not in doc["services"][name]
+
+
+def test_每人一个容器的叠加文件():
+    text = (DEPLOY / "docker-compose.docker-runner.yml").read_text(encoding="utf-8")
+    doc = yaml.safe_load(text)
+    keys = env_example_keys()
+    missing = sorted(set(re.findall(r"\$\{([A-Z][A-Z0-9_]*)", text)) - set(keys))
+    assert not missing, f"docker-compose.docker-runner.yml 用到、但 .env.example 里没有的变量：{missing}"
+    server = doc["services"]["server"]
+    env = server["environment"]
+    assert env["GOOSE_RUNNER"] == "docker"
+    # goose 容器靠这个地址找后端：不能是本机地址，要是那张网上后端的名字
+    assert env["STEWARD_MCP_URL"] == "http://server:8080/mcp"
+    # 每人一张网：网是后端在起容器时建的，这里不能再有一张大家共用的，后端也不预先接在哪张 goose 网上
+    assert env["GOOSE_DOCKER_ISOLATION"] == "${GOOSE_DOCKER_ISOLATION:-per-user}"
+    assert "goose" not in doc["networks"] and "networks" not in server
+    assert "goose" not in compose()["services"]["server"]["networks"]
+    from app.goose.docker_runner import DockerGooseSettings
+
+    conf = DockerGooseSettings(_env_file=None)
+    assert conf.goose_docker_isolation == "per-user"
+    assert env["GOOSE_DOCKER_NETWORK"] == conf.goose_docker_network == "rtqen-goose"
+    assert env["GOOSE_DOCKER_POOL"] == "${GOOSE_DOCKER_POOL:-%s}" % conf.goose_docker_pool
+    # 后端要看得到来访的真地址：不能信所有人传来的 X-Forwarded-For
+    cmd = server["command"]
+    allow = cmd[cmd.index("--forwarded-allow-ips") + 1]
+    assert allow != "*" and allow == "${RTQEN_FRONT_SUBNET:-172.31.90.0/24}"
+    assert doc["networks"]["default"]["ipam"]["config"][0]["subnet"] == allow
+    # goose 用的那一大段和界面那张网不能重（后端按来源地址分是不是 goose 容器来的）
+    import ipaddress
+
+    assert not ipaddress.ip_network(conf.goose_docker_pool).overlaps(ipaddress.ip_network("172.31.90.0/24"))
+    assert '"--port", "8080"' in text.replace("'", '"')
+    assert "/var/run/docker.sock:/var/run/docker.sock" in server["volumes"]
+    # 平时那一份不挂 Docker 的 sock
+    assert "docker.sock" not in (DEPLOY / "docker-compose.yml").read_text(encoding="utf-8")
+    # 构建镜像用的那一项不会被启动、也不挂任何东西
+    gu = doc["services"]["goose-user"]
+    assert gu["profiles"] == ["goose-image"] and "volumes" not in gu and gu["image"] == "rtqen-goose-user"
+    assert (DEPLOY / gu["build"]["context"] / "Dockerfile").is_file()
+
+
+def test_goose_用户镜像不带多余的东西():
+    raw = (DEPLOY / "goose-user" / "Dockerfile").read_text(encoding="utf-8")
+    text = "\n".join(ln for ln in raw.splitlines() if not ln.lstrip().startswith("#"))      # 说明不算
+    assert "USER goose" in text and '"--host", "0.0.0.0"' in text and "3284" in text
+    for word in ("apt-get install", "pip install", "curl", "sudo"):
+        assert word not in text, f"每人一个容器的镜像里不该有 {word}"
+    from app.goose import docker_runner
+
+    assert docker_runner.GOOSE_PORT == 3284 and str(docker_runner.WORK) == "/work"
+    assert f"GOOSE_PATH_ROOT={docker_runner.WORK}/.goose" in text
 
 
 def test_readme_讲了模型怎么配():
     text = (DEPLOY / "README.md").read_text(encoding="utf-8")
     assert "还在写" not in text and "等它写完" not in text
-    for word in ("OPENAI_HOST", "GOOSE_MODEL", "DINGTALK_APP_KEY", "GOOSE_DEVELOPER_TOOLS"):
+    for word in ("OPENAI_HOST", "GOOSE_MODEL", "DINGTALK_APP_KEY", "GOOSE_DEVELOPER_TOOLS", "DOCKER_GID",
+                 "docker-compose.docker-runner.yml", "pg_restore", "migrate_old.py", "--profile tools"):
         assert word in text, f"README 里没提 {word}"
 
 
@@ -211,3 +308,15 @@ def test_readme_一个代码块只有一条命令():
     for block in re.findall(r"```bash\n(.*?)```", text, flags=re.S):
         lines = [ln for ln in block.splitlines() if ln.strip()]
         assert len(lines) == 1, f"这个代码块不止一条命令：{block!r}"
+
+
+def test_readme_说清了桌面客户端认死的端口():
+    """已经发出去的客户端连的是「公司服务器在通道里的地址:8080」，写死在客户端里；中转只是通道，转不了端口。"""
+    text = (DEPLOY / "README.md").read_text(encoding="utf-8")
+    part = text.split("## 桌面客户端", 1)[1].split("\n## ", 1)[0]
+    assert "10.8.0.3:8080" in part and "WEB_PORT" in part and "RTQEN_TARGET" in part
+    assert "中转那头要把请求转到" not in text                 # 以前写错的那句话不能回来
+    assert "wg-lockdown.sh on 8080 8280" in part
+    # .env.example 里 WEB_PORT 旁边也要提一句
+    env_text = (DEPLOY / ".env.example").read_text(encoding="utf-8")
+    assert "8080" in env_text.split("WEB_PORT=", 1)[0].rsplit("════", 1)[1]

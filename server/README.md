@@ -8,15 +8,23 @@
 cd server
 ~/.local/bin/uv sync                      # 装依赖（Python 3.12）
 ~/.local/bin/uv run pytest -q             # 跑全部测试
+~/.local/bin/uv run ruff check app tests  # 只查真的错（没定义的名字、没用到的引入），不管排版；不要拿它整理全仓库的格式
 
 # 本机启动（不配数据库就用 ./data/rtqen.db 这个 SQLite 文件）
 JWT_SIGNING_KEY=<至少 32 个字符> \
-  ~/.local/bin/uv run uvicorn app.main:create_app --factory --port 8080
+  ~/.local/bin/uv run uvicorn app.main:create_app --factory --port 8290
 ```
+
+**本机开发一律用 8290 端口**：界面的开发转发（`web/vite.config.ts`）和 goose 找我们工具的默认地址（`STEWARD_MCP_URL`）都指着它。
+容器里后端听的是 8080，所以部署时要配 `STEWARD_MCP_URL=http://127.0.0.1:8080/mcp`。
 
 第一次启动会建表，并放进：公司、六个内置角色、系统管理员（默认 `admin` / `Admin@12345`）。
 
-## 环境变量（都在 `app/core/config.py`）
+## 环境变量
+
+写在真正的环境变量里，或者 `server/.env` 里，都认。
+
+### 地基的（`app/core/config.py`，`from app.core.config import settings`）
 
 | 变量 | 默认 | 说明 |
 |---|---|---|
@@ -24,15 +32,62 @@ JWT_SIGNING_KEY=<至少 32 个字符> \
 | `DB_AUTO_CREATE` | `true` | 启动时建表 |
 | `JWT_SIGNING_KEY` | 开发默认值 | 必须换，至少 32 字节；确实是本机开发才设 `JWT_ALLOW_INSECURE_DEV_KEY=true` |
 | `JWT_LIFETIME_MINUTES` | `480` | 库里 `auth.jwt_lifetime_minutes` 有值就按库里的 |
-| `SEED_ADMIN_USERNAME` / `SEED_ADMIN_PASSWORD` | `admin` / `Admin@12345` | 只在第一次初始化时用 |
+| `SEED_ADMIN_USERNAME` / `SEED_ADMIN_PASSWORD` | `admin` / `Admin@12345` | 只在第一次初始化时用。**不能为空**，空着启动直接报错 |
 | `SEED_COMPANY_CODE` / `SEED_COMPANY_NAME` / `SEED_COMPANY_SHORT_NAME` | `HT` / 上海霍桐实验仪器有限公司 / 上海霍桐 | 同上 |
 | `SEED_CONFIG` | `{}` | 第一次初始化时写进 `sys_config` 的配置，JSON，如 `{"app.drive_only":"off"}` |
 | `TOOL_TOKEN_KEY` / `TOOL_TOKEN_MINUTES` | 从 JWT 密钥派生 / `720` | 给 goose 调工具用的身份令牌 |
 | `RAGFLOW_URL` / `RAGFLOW_API_KEY` | 空 | 空着用内存里的假知识库 |
+| `FILES_ROOT` | 空（= `./data/files`） | 原件、头像存在本机磁盘的哪个目录。代码里取 `settings.files_dir` |
+| `NODE_IS_HEADQUARTERS` | 没配（= 不是） | 是不是「总部」那一套；不是总部的不能往共享库里写。代码里取 `settings.is_headquarters` |
+| `KB_SYNC_SECONDS` | `15` | 后台每隔几秒去知识库问一遍进度；`0` 不跑 |
+| `SEARXNG_URL` | 空 | 联网搜索用的 SearXNG 地址。填了就盖过系统设置里的 `assistant.searx_url`；都没有时用 `http://searxng:8080` |
+| `DINGTALK_APP_KEY` / `DINGTALK_APP_SECRET` | 空 | 钉钉同步组织架构用；不进数据库、不进日志 |
 | `PASSWORD_ITERATIONS` | `210000` | 新算口令哈希的迭代数（测试里调成 1000） |
 | `AUDIT_STRICT` | `false` | 操作记录写不进去时是否直接报错（测试里开着） |
 
+`FILES_ROOT`、`NODE_IS_HEADQUARTERS` 故意不写死默认值：没配时资料、组织两块取的时候会再看一眼环境变量（测试里临时改它们要管用）。
+新代码不要自己读 `os.environ`，用 `settings.files_dir`、`settings.is_headquarters`、`settings.kb_sync_seconds`、
+`settings.searxng_url`、`settings.dingtalk_app_key` / `settings.dingtalk_app_secret`。
+
+### 接 goose 的（`app/goose/settings.py`，`from app.goose.settings import goose_settings`）
+
+这一组单独放，没有并进地基的配置。
+
+| 变量 | 默认 | 说明 |
+|---|---|---|
+| `GOOSE_BIN` | 自动找 | goose 程序的路径。不给就依次找：PATH 里的 goose、仓库里 `spike/goose` 装的那份 |
+| `GOOSE_ROOT` | `./data/goose` | 每人一份的数据放哪：`<这里>/<账号编号>/root`（goose 自己的数据）和 `/work`（工作文件夹） |
+| `GOOSE_RUNNER` | `local` | `local` = 本机进程；`docker` = 每人一个容器（还没做） |
+| `GOOSE_PROVIDER` | `openai` | 公司模型按 OpenAI 兼容接口接 |
+| `OPENAI_HOST` / `OPENAI_API_KEY` | 空 | 公司模型的地址（如 `http://10.0.0.5:8000`）和密钥 |
+| `GOOSE_MODEL` | 空 | 模型名 |
+| `GOOSE_CONTEXT_LIMIT` | `1000000` | 模型一次能装多少（goose 默认当 12.8 万） |
+| `GOOSE_MODE` | `auto` | `auto` 工具不用问；`approve` 每个工具都问用户；`smart_approve` 只问敏感的 |
+| `GOOSE_IDLE_MINUTES` | `30` | 一个人这么久没用，他那份 goose 就关掉 |
+| `GOOSE_START_TIMEOUT` | `30` | 等 goose 起来最多几秒 |
+| `GOOSE_DEVELOPER_TOOLS` | 空 | goose 自带的「跑命令、写文件」开哪几个，逗号隔开（如 `shell,write`）。空着就不开。**只在隔离环境里开** |
+| `STEWARD_MCP_URL` | `http://127.0.0.1:8290/mcp` | 我们自己的工具对 goose 的地址。后端不听在 8290（容器里是 8080）就必须配 |
+| `CHAT_MAX_RUNNING` | `6` | 同时在答的对话最多几路（多的排队），免得把模型打满 |
+| `CHAT_ASK_MINUTES` | `30` | 助手停下来问「让不让用这个工具」，这么久没人答就当不同意、这一轮结束 |
+
 注意：老系统「只开资料夹」（`app.drive_only`）默认是开的，这里照旧。开着时普通员工只剩上传资料和后台管理的权限，不能聊天。要开放就在 `SEED_CONFIG` 或系统设置里关掉。
+
+## 依赖（`pyproject.toml`）
+
+各块只用这里已有的；确实缺的不要自己加，告诉管地基的人。
+
+| 库 | 干什么用 |
+|---|---|
+| fastapi / uvicorn / python-multipart | 接口、上传 |
+| sqlalchemy / psycopg | 数据库 |
+| pydantic-settings / pyjwt | 配置、登录令牌 |
+| httpx / websockets | 调别的服务、连 goose |
+| mcp | 给 goose 用的工具入口 |
+| openpyxl | 读写 .xlsx（价格表也是它。老的 .xls 不读：老系统就是让人另存成 .xlsx 再传，所以没加 xlrd） |
+| python-docx / python-pptx / pypdf | 读写 Word、PPT，读 PDF（没加 pdfplumber，pypdf 够用） |
+| pillow | 图片 |
+| docker | Docker 的 Python 库，「每人一个容器」那种 goose 管理用 |
+| 开发用：pytest、pytest-asyncio、anyio、ruff | |
 
 ## 新加一块怎么挂上来（不用改 `app/main.py`）
 
@@ -43,9 +98,23 @@ JWT_SIGNING_KEY=<至少 32 个字符> \
 | `models.py` | 表（继承 `app.core.db.Base`），建表前自动引入 |
 | `router.py` | `router`（一个 `APIRouter`）和/或 `routers`（一组）。地址自己写全（`prefix="/api/xxx"`） |
 | `seed.py`（可选） | `seed(db)`：启动时跑，要能反复跑。可选 `ORDER`（小的先跑，默认 100；账号是 0） |
+| `tools.py`（可选） | 这块给 goose 用的工具，用 `@tool` 登记（见下面「工具」）。挂 `/mcp` 之前自动引入 |
 
-另外：`app/tools/server.py` 里有 `mount(app)` 就调；`app/goose/router.py` 里有 `router` / `routers` 就挂。
-这些文件里如果有 `on_startup(app)`、`on_shutdown(app)`（普通函数或 async）或 `lifespan(app)`（async 上下文管理器），启停时会调。
+`router.py` 里如果有 `on_startup(app)`、`on_shutdown(app)`（普通函数或 async）或 `lifespan(app)`（async 上下文管理器），启停时会调。
+要接到别的块上的事（登记审批、登记监听……）放在 `on_startup` 里做，不要在引入时做：各块引入的先后不保证。
+
+`app/goose` 和 `app/tools` 这两个包也一样收：
+
+| 文件 | 要有什么 |
+|---|---|
+| `models.py` / `seed.py` | 和各块的一样（工具那块的 `tool_conv`、`tool_conv_item` 两张表就是这样和别的表一起建的） |
+| `startup.py` | 只放启停钩子（`on_startup` / `on_shutdown` / `lifespan`），没有接口要挂时用 |
+| `router.py` | `router` / `routers`，也可以带启停钩子 |
+| `server.py` | `mount(app)`（`app/tools/server.py` 用它把工具挂在 `/mcp`），也可以带启停钩子 |
+| `app/tools/*_tools.py` | 名字以 `_tools` 结尾的文件自动引入，新加工具不用改 `server.py` |
+
+顺序：引入全部 `models.py` → 建表 → 跑 `seed` → 挂各块的接口 → 引入工具文件 → `app/goose` 的 startup / router / server → `app/tools` 的。
+没写的文件不碍事；写了但引入时报错的会直接报出来。
 
 ## 地基给了什么（`app/core`）
 
@@ -57,7 +126,7 @@ from app.core.schemas import CamelModel
 from app.core.deps import CurrentUser, current_user, require_permission, require_any_permission, deny
 from app.core.audit import write_audit
 from app.core.identity import issue_tool_token, verify_tool_token, user_from_tool_token
-from app.core.kb_gateway import KbGateway, Chunk, KbDocStatus, get_kb_gateway
+from app.core.kb_gateway import KbGateway, Chunk, KbDocStatus, get_kb_gateway, match_metadata
 from app.core import runtime_config          # get_str / get_int / set_value / register_defaults
 from app.core.security import hash_password, verify_password, issue_jwt, decode_jwt
 from app.modules.accounts.models import AppUser, Role, Company, Department, Position, UserTerminal, SysConfig, AuditLog
@@ -74,8 +143,15 @@ from app.modules.accounts.permissions import PermissionKeys, RoleCodes, Classifi
 - **操作记录**：`write_audit("doc.upload", user=me, target_type="document", target_id=doc.id, detail={...})`。它单独开连接写，业务回滚也不丢。**调它之前先 `db.commit()`**（或者这个请求还没写过库）：PostgreSQL 上无所谓，SQLite（测试）同一时刻只让一个连接写，业务里有没提交的写时它写不进去，测试会直接报错。
 - **空字符**：写库前自动去掉字符串和 JSON 里的 0x00，不用自己管。
 - **运行参数**（`sys_config`）：`runtime_config.get_str(db, "键", "默认")`；自己这块的默认值用 `runtime_config.register_defaults({...})` 登记。
-- **工具里认人**：`me = user_from_tool_token(db, 请求头里的 Authorization)`，不过会抛 401 的 `ApiError`。权限按当下库里的算；`me.extra["goose_session_id"]` 是 goose 会话编号。
-- **知识库**：`kb: KbGateway = Depends(get_kb_gateway)`。`status()` 返回 `KbDocStatus(state, progress, message, chunk_count, enabled)`，`state` 是 `pending` / `running` / `done` / `failed`。真实现写在 `app/ragflow/client.py`，类名 `RagflowGateway`，用 `RagflowGateway(base_url=..., api_key=...)` 建。
+- **工具里认人**：`me = user_from_tool_token(db, 请求头里的 Authorization)`，不过会抛 401 的 `ApiError`。权限按当下库里的算；令牌里记的会话编号是 **我们自己的对话编号**（`qa_session.id`），不是 goose 那边的会话编号，在 `me.extra["session_id"]`（老键名 `me.extra["goose_session_id"]` 还留着，值一样）。要拿到这条对话，用 `app.modules.chat.service.session_for_tool(db, me)`，不要自己拿它去查。
+- **知识库**：`kb: KbGateway = Depends(get_kb_gateway)`。真实现在 `app/ragflow/client.py`（`RagflowGateway(base_url=..., api_key=...)`），配了 `RAGFLOW_URL` 才用；没配就是内存里的假知识库。方法：
+  - `ensure_dataset(key, name) -> dataset_id`、`list_datasets() -> [{"id","name",…}]`
+  - `upload_document(dataset_id, filename, data, meta) -> doc_id`、`parse(dataset_id, doc_ids)`、`status(dataset_id, doc_id) -> KbDocStatus(state, progress, message, chunk_count, enabled)`（`state` 是 `pending` / `running` / `done` / `failed`）、`set_enabled(dataset_id, doc_id, enabled)`、`delete_document(dataset_id, doc_id)`
+  - `retrieve(question, dataset_ids, document_ids=None, top_k=8, *, metadata_condition=None) -> [Chunk]`。`document_ids` 给空列表 = 一份都不许查。`metadata_condition` 按上传时的 `meta` 再筛，写法和 RAGFlow 一样：`{"logic": "and", "conditions": [{"name": "level", "comparison_operator": "=", "value": "Internal"}]}`
+  - `list_chunks(dataset_id, doc_id, page=1, page_size=100) -> (这一页的分块, 一共多少块)`，按原文顺序
+  - `fetch_image(image_id) -> (图片字节, 类型)`：代取分块配图。`Chunk.image_url` 是知识库那边的地址，要带密钥，**不能直接给浏览器**；要给界面看图，自己做一个接口，核过权限后用 `Chunk.image_id` 调它
+  - `Chunk` 有：`doc_id`、`doc_name`、`text`、`page`、`score`、`image_url`、`chunk_id`、`dataset_id`、`image_id`
+  - 东西不存在时假的抛 `KeyError`，真的抛 `app.ragflow.client.RagflowError`，两种都要接
 - **角色的密级**：`role.classifications` 在代码里是 `["Confidential","Internal","Public"]`；库里照老库存成 `[0,1,2]`。
 - **登录时查「自己注册的」**：做注册那块的人调 `app.modules.accounts.service.register_signup_lookup(fn)`，`fn(db, username, password)` 口令对得上才返回 `{"status": "Pending"|"Rejected", "approverName": ..., "note": ...}`。
 
@@ -92,11 +168,14 @@ from app.modules.accounts.permissions import PermissionKeys, RoleCodes, Classifi
 | `make_user` | `make_user("zhang", role="aftersales", department="售后部", is_active=True, ...)` → 直接在库里建账号，返回 `AppUser`。口令默认是 `DEFAULT_PASSWORD` |
 | `login_as` | `login_as("zhang")` / `login_as("zhang", "口令", terminal_id="pc-1")` → 登录好的 `TestClient`。同一个账号再登录会把前一个顶下线 |
 | `db` | 一个数据库会话，看库或摆数据用（改了要 `db.commit()`；别的连接改过之后要 `db.expire_all()` 再看） |
-| `kb` | 内存里的假知识库（每个用例清空）。`kb.ensure_dataset(key, name)`、`kb.add_text(dataset_id, "文件名", "内容")` 一步放进解析好的文件 |
+| `kb` | 内存里的假知识库（每个用例清空）。`kb.ensure_dataset(key, name)`、`kb.add_text(dataset_id, "文件名", "内容", meta)` 一步放进解析好的文件（空行分段，`\f` 分页）；`kb.add_image(字节, "image/png", doc_id=..., chunk_index=0)` 给某一段挂配图；也可以直接看 `kb.datasets`、`kb.docs`、`kb.images` |
 | `set_config` | `set_config("app.drive_only", "on")` 改一项运行参数 |
 | `audit_rows` | `audit_rows("authz.denied")` / `audit_rows(username="zhang")` → 操作记录列表 |
 
 常量：`from tests.conftest import ADMIN_USERNAME, ADMIN_PASSWORD, DEFAULT_PASSWORD`。
+
+测试开头会把 `FILES_ROOT`、`NODE_IS_HEADQUARTERS`、`SEARXNG_URL`、`DINGTALK_APP_KEY`、`DINGTALK_APP_SECRET` 清空（开发机上自己配的不带进测试）；
+用例里要用就 `monkeypatch.setenv(...)`，或者 `monkeypatch.setattr(settings, "files_root", ...)`。
 
 ```python
 def test_only_purchasing_sees_prices(auth_client):
@@ -106,10 +185,85 @@ def test_only_purchasing_sees_prices(auth_client):
 
 要连本机 goose 的测试标 `@pytest.mark.goose`，没装 goose 时自动跳过。
 
-## 账号这块（`app/modules/accounts`）已有的接口
+各块自己的 fixture 写在 `tests/<块>/conftest.py` 里，**只在那个文件夹下的测试里能用**。别的文件夹要用，照着在自己的 conftest 里写一份（或者 `from tests.documents.conftest import upload_admin` 这样引普通函数）：
+
+| 在哪 | 有什么 |
+|---|---|
+| `tests/org/conftest.py` | 自动生效：`FILES_ROOT` 指到临时目录、钉钉密钥清掉。`make_dept("售前部", parent=上级部门, head=主管账号)`、`put_in_dept(user, dept)` |
+| `tests/documents/conftest.py` | `files_root`（临时目录）、`kbs`（启动时放好的三个库：`{"Private","Public","Shared"}` → 编号）、`make_dept`、`set_head`、`other_company`、`org`（一套部门和人）、`me_of(user) -> CurrentUser`；普通函数 `upload_mine`、`upload_admin`、`approve`、`search`、`found_ids`、`doc_row`、`download_status`、`into_drive` |
+| `tests/chat/conftest.py` | `fake_goose`（假的 goose 管理，不起进程）、`chat_as(role=..., permissions=[...])`、`chat`（有 `qa.internal` 的人）；普通函数 `ask(client, "问题", session_id=None) -> [(事件名, 内容)]` |
+| `tests/tools/conftest.py` | `run_tool(user, "calculate", {"expression": "1+1"}, session="s1")` 不经网络直接调一个工具；`tool_token(user, session_id)`；`live`（真起一个后端）、`mcp`（官方库的客户端连 `/mcp`）；普通函数 `text_of(result)`、`rtqen(result)` |
+| `tests/goose/conftest.py` | `fake_services`（假模型 + 假工具服务）、`live`（真起后端 + 真 goose），都要本机装了 goose |
+| `tests/ragflow/fake_ragflow.py` | `FakeRagflow(key)`：照 RAGFlow 接口说明写的假服务，配 `httpx.MockTransport` 用 |
+
+## 现在有哪些块
+
+### 账号（`app/modules/accounts`）
 
 - `POST /api/auth/login`、`POST /api/auth/logout`、`GET /api/auth/me`、`POST /api/auth/change-password`
 - `GET/POST /api/roles`、`PUT /api/roles/{id}`
 - `GET/POST /api/users`、`POST /api/users/{id}/role`、`/deactivate`、`/reactivate`、`/reset-password`、`POST /api/users/deactivate-batch`、`GET /api/users/{id}/audit-export`、`POST /api/users/{id}/terminals`、`DELETE /api/users/terminals/{绑定编号}`
+- 口子：`app.modules.accounts.service.register_signup_lookup(fn)`（登录时查「自己注册的」，组织那块已经登记了）
 
-没在这里的（归组织那块）：`/api/auth/options`、`/api/auth/positions`、`/api/auth/signup`、部门、职位、注册审批、头像 `/api/avatars/{编号}`、个人中心、操作记录查询。
+### 组织（`app/modules/org`）
+
+- 接口前缀：`/api/auth`（`options`、`positions`、`signup`）、`/api/signups`、`/api/departments`（含 `sync-dingtalk`、表格导入）、`/api/positions`、`/api/approvals`、`/api/profile`、`/api/avatars/{编号}`、`/api/audit`（查询和导出）、`/api/config`（运行设置）
+- 别的块常用的：
+  - `app.modules.org.service.scope_of(db, me)` → 这个人管得到谁（`.covers(用户编号)`）；`approver_for(db, me, user_id=None)` → 该谁来审；`is_head(db, user_id)`；`customer_names(db, me)`
+  - `app.modules.org.config_keys.register_keys(keys, numeric=[...], choices={...})`：登记自己这块的系统设置键，设置页才收（用 `runtime_config.register_defaults` 登记过默认值的键自动认识）
+- 口子（`app.modules.org.hooks`，在自己的 `on_startup` 里登记）：
+  - `register_file_review(pending=, approve=, reject=, history=)`：文件审批。资料那块已经登记了
+  - `register_customer_directory(names=, add=, rename=)`：客户名单。**还没人登记**（等词表那块），现在用「已通过的新增客户申请」顶着
+
+### 资料（`app/modules/documents`）
+
+- 接口前缀：`/api/kbs`（资料库）、`/api/documents`（上传、清单、审核 `review/*`、撤回、换新版、下载）、`/api/files`、`/api/my-files`（我传的、回收站）、`/api/publish`（对外发布）、`/api/retrieve`（查资料）
+- 上传只收「放哪个库」「密级」两样（已定不做那一大张信息表）
+- `app.modules.documents.wiring.wire()`：启动时（这块的 `on_startup`）把两件事接上——给组织那块登记文件审批、把工具那块查资料的范围换成按密级 / 公司 / 部门 / 审核状态算的真实现。
+  **测试里要用到这两样接好的样子，得自己调 `wiring.wire()`，用完 `wiring.unwire()`**（`TestClient(app)` 不用 `with` 时启停钩子不会跑）
+- 别的块常用的：`app.modules.documents.access`：`allowed_scope(db, user, kb_ids=None)` → `(资料库编号, 文件编号或 None, 每条再核一遍的函数)`、`can_read(db, user, document)`、`read_deny_reason(...)`、`download_deny_reason(me, doc, kb)`、`Access(db, user)`；`app.modules.documents.storage`：`get_storage()` → `FileStorage`（`save` / `open` / `delete`，键是 `2025/09/<编号>_原名`）
+- 后台每 `KB_SYNC_SECONDS` 秒对一次知识库进度（`kbsync.sync_once`）
+
+### 对话（`app/modules/chat` + `app/goose`）
+
+- `POST /api/chat/completions`（SSE）、`POST /api/chat/stop`、`GET /api/chat/pending`、`POST /api/chat/answer`
+- `GET /api/qa-sessions`、`POST /api/qa-sessions/hide`、`GET/PUT/PATCH/DELETE /api/qa-sessions/{id}`、`PUT …/{id}/project`、`GET …/{id}/timeline`、`PUT …/{id}/blocks/{draft}`、`GET …/{id}/blocks/{draft}/history`、`POST /api/qa-sessions/messages/{id}/feedback`
+- `app/goose`：`runner.py`（每人一份 goose 的启停，现在只有本机进程那种）、`acp.py`（连 goose）、`translate.py`（goose 的事件 → 聊天页的事件）、`settings.py`
+- 口子（`app.modules.chat.service`，在自己的 `on_startup` 里登记）：
+  - `register_prompt_context(fn)`：`fn(db, me, session, body) -> str | None`，每一问发给 goose 之前附几句给模型看的说明（附件清单、项目资料、记忆……）
+  - `register_project_check(fn)`：`fn(db, me, project_id) -> bool`，这个项目是不是本人的、还没归档
+  - `register_feedback_listener(fn)`：`fn(db, me, message, helpful, reason, comment, notify)`，有人点了「有帮助 / 没帮上」
+  - `register_turn_listener(fn)`：`fn(me, 对话编号)`，用户每发一句、交给 goose 之前
+  - `register_answer_listener(fn)`：`fn(db, me, message, info)`，一轮答完存好的时候（`info` 是 `AnswerInfo`）
+  - `session_for_tool(db, me)`：工具里拿到「现在在哪条对话里」；`app.modules.chat.turns.turn_context(session_id)`：这一问带的设置
+  - `app.goose.translate.register_tool_labels({"price_search": "查价格"})`：工具在界面上显示的名字（用 `@tool(label=...)` 登记的工具自动带上，不用再调）
+
+### 工具（`app/tools`，挂在 `/mcp`）
+
+已有：查资料、读原文（`kb_tools.py`），计算和单位换算（`calc_tools.py`），联网搜索和开网页（`web_tools.py`），几种卡片（`card_tools.py`）。
+
+新加一个工具：在 `app/tools/<名字>_tools.py` 或自己那块的 `app/modules/<块>/tools.py` 里写（两处都自动引入）：
+
+```python
+from app.tools.base import ToolContext, ToolOutcome, ToolProblem, obj, string, tool
+
+@tool("price_search", label="查价格", description="……给模型看的说明……",
+      schema=obj({"query": string("要查的东西")}, "query"),
+      allowed=lambda me, db: me.has("price.view"),   # 不能用的人连清单里都看不到
+      config_key="price_search", read_only=True)
+def price_search(ctx: ToolContext, args: dict) -> ToolOutcome:
+    # ctx.me（CurrentUser，权限按当下库里的）、ctx.db、ctx.kb、ctx.conv（这条对话的引用编号表）、ctx.progress(done, total, "正在…")
+    if not args["query"].strip():
+        raise ToolProblem("query 不能是空的")          # 话给模型看，让它改了再调
+    return ToolOutcome(text="给模型看的文字，带 [1] 这样的引用编号", summary="找到 3 条", cards=[...], sources=[...])
+```
+
+- 别的口子：
+  - `app.tools.access.install(allowed_scope=, describe_chunk=, locate_document=)`：换掉查资料范围的默认实现。资料那块已经换了
+  - `app.tools.outbound.register_sensitive_terms(fn)`：`fn(db, user) -> (客户名列表, 项目编号列表)`，这些词出外网前隐去。**项目、词表那两块写好后要登记**
+  - `app.tools.registry.registry`：每条对话的引用编号表（`ctx.conv` 就是它里面的一份）；存在 `tool_conv`、`tool_conv_item` 两张表里
+- 系统设置里每个工具一个开关：`assistant.tool.<config_key>`（on/off）和 `assistant.tool.<config_key>.roles`
+
+### 接 RAGFlow（`app/ragflow`）
+
+`client.py`：`RagflowGateway`，就是 `KbGateway` 的真实现；分块是 `RagChunk`（地基的 `Chunk` 多带 `positions`、`highlight`、`metadata` 等）。只对着假 RAGFlow 测过，没连过真的。

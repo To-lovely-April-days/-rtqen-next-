@@ -293,3 +293,27 @@ def test_tools_work_on_top_of_the_real_gateway(gw, fake, run_tool, make_user, mo
         assert "现在不能看" in text_of(run_tool(user, "read_document", {"doc": "D1", "page": 2}))
     finally:
         access.reset()
+
+
+def test_conforms_to_the_core_gateway(gw, fake):
+    """地基的 KbGateway 加了 list_chunks / list_datasets / fetch_image 和 retrieve 的 metadata_condition，这里都对得上。"""
+    from app.core.kb_gateway import Chunk
+
+    ds = gw.ensure_dataset("tech", "技术资料")
+    doc = _ready(gw, fake, ds, meta={"level": "Internal"})
+    assert [d["id"] for d in gw.list_datasets()] == [ds] and gw.list_datasets()[0]["name"].endswith("[tech]")
+
+    rows, total = gw.list_chunks(ds, doc, 2, 3)                 # 位置写法也行（地基的协议是这样写的）
+    assert total == 4 and [c.text for c in rows] == ["升压速率不超过 0.5 MPa/min。"]
+    assert all(isinstance(c, Chunk) and c.chunk_id and c.dataset_id == ds for c in rows)
+
+    cond = {"conditions": [{"name": "level", "comparison_operator": "=", "value": "Internal"}]}
+    assert [c.doc_id for c in gw.retrieve("升压速率", [ds], None, 8, metadata_condition=cond)] == [doc]
+
+
+@pytest.mark.parametrize("image_id", ["", "../../datasets", "a/b", "a?x=1", "图"])
+def test_fetch_image_refuses_ids_that_could_reach_another_path(gw, fake, image_id):
+    before = len(fake.requests)
+    with pytest.raises(RagflowError, match="图片编号不对"):
+        gw.fetch_image(image_id)
+    assert len(fake.requests) == before                         # 根本没发出去

@@ -1,6 +1,6 @@
 # 部署新系统（rtqen-next）
 
-**这里的文件和命令一样都没在服务器上跑过。** 写的这台电脑上没有 Docker，只做了三件事：检查了 `docker-compose.yml` 的格式、核对了 `.env.example` 没漏设置（有一个自动检查，见最后一节）、把「从清华源装 Python 依赖」那一步在本机试通了。镜像没构建过，容器没起过。所以每一步跑完请把屏幕上的结果贴回来，有问题当场改。
+**这里的文件和命令一样都没在服务器上跑过。** 写的这台电脑上没有 Docker，只做了三件事：检查了两个 compose 文件的格式、核对了 `.env.example` 没漏设置（有一个自动检查，见最后一节）、把「从清华源装 Python 依赖」那一步在本机试通了。镜像没构建过，容器没起过。所以每一步跑完请把屏幕上的结果贴回来，有问题当场改。
 
 老系统不用停，两套可以同时跑。
 
@@ -203,25 +203,28 @@ nano .env
 docker compose up -d server
 ```
 
-### 9. 工具容器（跑代码、导出 PDF、内置浏览器；可选）
+### 9. 工具容器（跑代码、导出 PDF、内置浏览器、联网搜索；可选）
 
-直接用老系统已经构建好的三个镜像，先看在不在：
+四个容器：`sandbox`（跑代码、做文件）、`office`（转 PDF、检查做好的文件）、`browser`（内置浏览器）、`searxng`（联网搜索）。前三个从 `deploy/sandbox`、`deploy/office`、`deploy/browser` 里的文件构建（这几个文件夹是从老系统原样搬来的），镜像名是 `rtqen-sandbox` 这样带 `rtqen` 前缀的，和老系统正在跑的那几个互不相干。会多占几个 G 内存。
+
+构建（要十几分钟，浏览器那个最大）：
 
 ```bash
-docker images | grep -E '^htagent-(sandbox|office|browser) '
+nohup docker compose --profile tools build > build-tools.log 2>&1 &
 ```
 
-三个都在的话：
+启动：
 
 ```bash
 docker compose --profile tools up -d
 ```
 
-这是另起一份，不动老系统正在跑的那几个，会多占几个 G 内存。缺哪个镜像，就到老系统的仓库里把它构建出来（老系统的部署手册里有）。
+后端在容器里用这些地址找它们，都是系统设置里的默认值，不用另外配：`http://sandbox:8000`、`http://office:3000`、`http://browser:8100`、`http://searxng:8080`。起来以后在界面的「系统设置 › 助手工具」里看每一项是不是「正常」。
 
-后端在容器里用这些地址找它们：`http://sandbox:8000`、`http://office:3000`、`http://browser:8100`。
+另外两个各有自己的开关：
 
-老系统另外两个工具容器（联网搜索 searxng、流程模拟 dwsim）这里还没接。联网搜索的地址以后在 `.env` 的 `SEARXNG_URL` 或系统设置里填。
+- 流程模拟（DWSIM）：`docker compose --profile dwsim up -d`。镜像要从 ghcr.io 拉，服务器拉不动的话先在别处拉好再导进来。口令在 `.env` 的 `DWSIM_TOKEN`。
+- 画图（要显卡）：老系统里它不是容器，是直接起在显卡那台机器上的。接着用那一个就行：在「系统设置」里把图像服务的地址填成 `http://host.docker.internal:8003`。`docker-compose.yml` 里也留了一个 `imagegen` 容器的位置（`--profile imagegen`），但 `deploy/imagegen` 里现在只有程序、没有 Dockerfile，用不了。
 
 ### 10. 接钉钉（同步组织架构用；可选）
 
@@ -273,12 +276,6 @@ docker compose restart server
 docker compose --profile tools down
 ```
 
-备份数据库：
-
-```bash
-docker compose exec -T pg pg_dump -U rtqen -Fc rtqen > /srv/rtqen-next/rtqen-$(date +%F).dump
-```
-
 进数据库看：
 
 ```bash
@@ -291,15 +288,200 @@ docker compose exec pg psql -U rtqen rtqen
 docker compose --profile tools down -v
 ```
 
+## 备份和恢复
+
+后端自己会备份（只在用 PostgreSQL 时；本机用 SQLite 试的时候不备份）。在界面的「系统设置 › 备份与远程接入」里看最近一次的结果，也可以点「立即执行」。失败了管理首页会一直挂着告警，直到同一种备份成功一次。
+
+| 哪种 | 备什么 | 多久一次（系统设置里可改） |
+|---|---|---|
+| 本地增量 | 数据库（`pg_dump`） | 6 小时 |
+| 本地全量 | 数据库 + 上传的原件 | 7 天 |
+| 异地全量 | 全量再抄一份到另一个目录 | 3 天；系统设置里填了 `backup.remote_dir` 才做 |
+
+备份文件在后端的数据卷里（`/app/data/backup`）：`db-日期-时间.dump`、`full-日期-时间.dump`、`files-日期-时间.tar.gz`。旧的自动清理：数据库快照留最近 28 份，全量留最近 4 份（`backup.keep_incremental`、`backup.keep_full`）。
+
+知识库（RAGFlow）里的东西不备份。恢复以后原件还在，到「系统设置 › 参数」最下面那一行点「重建」，后端会把对不上的文件重新送进知识库。
+
+要注意：备份和数据在同一个数据卷、同一块盘上，盘坏了一起没。异地目录要挂一块别的盘进后端容器，再在系统设置里把 `backup.remote_dir` 填成容器里的那个路径。
+
+看有哪些备份：
+
+```bash
+docker compose exec server ls -lh /app/data/backup
+```
+
+把一份备份拿到服务器上（把名字换成上一步看到的）：
+
+```bash
+docker compose cp server:/app/data/backup/full-20270101-020000.dump /srv/rtqen-next/
+```
+
+恢复数据库。**会把现在库里的数据换成备份里的**，先停后端：
+
+```bash
+docker compose stop server web
+```
+
+```bash
+docker compose exec -T pg pg_restore -U rtqen -d rtqen --clean --if-exists --no-owner < /srv/rtqen-next/full-20270101-020000.dump
+```
+
+恢复原件（把同一时刻的 `files-….tar.gz` 解回原件目录；先拿到服务器上，再放回容器里解开）：
+
+```bash
+docker compose run --rm --no-deps -v /srv/rtqen-next:/restore:ro server sh -c "mkdir -p /app/data/files && tar -xzf /restore/files-20270101-020000.tar.gz -C /app/data/files"
+```
+
+再起来：
+
+```bash
+docker compose up -d
+```
+
+不靠后端、手工导一份数据库：
+
+```bash
+docker compose exec -T pg pg_dump -U rtqen -Fc rtqen > /srv/rtqen-next/rtqen-$(date +%F).dump
+```
+
+## 搬老系统的数据
+
+脚本在 `migrate/migrate_old.py`，说明写在它开头。**没有对着真的数据库跑过**，只用两个假库测过搬的逻辑。它搬账号、角色、公司、部门、职位、终端绑定、注册申请、系统设置、操作记录、资料库、文件夹、文件记录和它们的信息、分享、客户端钥匙，以及磁盘上的原件；编号、口令、状态的写法原样保留。分块和向量不搬：文件会被标成「等待」，后端起来后自己一份份送进 RAGFlow。
+
+要点：
+
+- 新库要是空的。最省事的顺序是：先只起数据库（`docker compose up -d pg`），搬完数据，再起后端。后端第一次启动时发现管理员、角色已经在了，就不会再建。
+- 默认只试跑，什么都不写，打一份报告。看过没问题，同一条命令后面加 `--apply`。
+- 老库和新库都要从跑脚本的地方连得到。新库默认不对外开端口，最简单是在后端容器里跑（它连得到 `pg`），老库的地址写服务器的地址。
+
+试跑（把老库的地址、口令和老系统存原件的目录换成实际的；老原件目录要先挂进容器，这里挂在 `/old-files`）：
+
+```bash
+docker compose run --rm --no-deps -v /srv/rtqen-next/deploy/migrate:/migrate:ro -v /老系统的原件目录:/old-files:ro server python /migrate/migrate_old.py --source postgresql://老库用户:口令@host.docker.internal:5432/htagent --files-from /old-files --files-to /app/data/files
+```
+
+脚本要用后端的表定义，所以放在后端的镜像里跑；新库的地址它直接用容器里已经有的那个（`DATABASE_URL`），不用写。
+
+也可以不用容器，在装了 uv 的电脑上直接跑（在仓库的 `server` 文件夹里，新库的地址要自己写）：
+
+```bash
+~/.local/bin/uv run python ../deploy/migrate/migrate_old.py --source postgresql://老库用户:口令@老库地址:5432/htagent --target postgresql://rtqen:口令@新库地址:5432/rtqen --files-from /老系统的原件目录 --files-to /新系统的原件目录
+```
+
+老系统是公司、总部各一个库：各跑一次，第二次加 `--merge`。
+
+搬完以后，新系统的 `JWT_SIGNING_KEY` 最好填成老系统用的那一个：已经发出去的桌面客户端在公司里直连内网时对的暗号是用它算的，换了的话客户端只能一直走中转（照样能用，只是慢）。
+
+## 每人一个容器跑 goose（要让助手跑命令、写文件时才需要）
+
+平时每个人的 goose 起在后端容器里面，所以不许开「跑命令、写文件」。要开，就得换成每人一个容器：每个人的 goose 关在自己的容器里，只有自己的一个数据卷，接在他自己的一张出不去的网上，只连得到后端，连不到别人的容器。细节和为什么这样做见 `goose-user/README.md`。**这一套一次都没在 Docker 上跑过。**
+
+代价要先知道：后端要能用服务器的 Docker（把 `/var/run/docker.sock` 挂给它）。能用 Docker 就等于能管整台服务器，所以后端一旦被攻破，服务器也就被攻破了。
+
+查服务器上 docker 这个组的编号，填到 `.env` 的 `DOCKER_GID`：
+
+```bash
+stat -c %g /var/run/docker.sock
+```
+
+看两个网段有没有和服务器上现有的撞（默认界面那张网用 172.31.90.0/24，各人的 goose 网从 10.213.0.0/16 里切；有输出就是撞了，在 `.env` 里换 `RTQEN_FRONT_SUBNET`、`GOOSE_DOCKER_POOL`）：
+
+```bash
+ip -4 route | grep -E '172\.31\.90\.|10\.213\.'
+```
+
+构建每人一个容器用的镜像（要先有后端镜像）：
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.docker-runner.yml --profile goose-image build goose-user
+```
+
+停掉现在的（网段要重建；数据卷不受影响）：
+
+```bash
+docker compose down
+```
+
+带着叠加文件起来。**以后所有的 `docker compose` 命令都要带这两个 `-f`**，不然后端会变回平时那种跑法：
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.docker-runner.yml up -d
+```
+
+发一句话试试，然后看是不是给这个人起了一个容器：
+
+```bash
+docker ps --filter label=rtqen.goose=1
+```
+
+再看是不是每人一张网（名字是 `rtqen-goose-` 加账号编号；人走了、容器关了，网也跟着没了）：
+
+```bash
+docker network ls --filter label=rtqen.goose=1
+```
+
+对话报「找不到后端自己的容器」时，在 `.env` 里把 `GOOSE_DOCKER_BACKEND` 填成后端容器的名字（一般是 `rtqen-server-1`），再起一遍。
+
+对话报「连不上 Docker」「没有镜像」「STEWARD_MCP_URL」之类的话时，把那句话和下面的输出贴给我：
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.docker-runner.yml logs --tail 80 server
+```
+
+这些都通了以后，才可以在 `.env` 里打开 `GOOSE_DEVELOPER_TOOLS`（如 `shell,write`）。「系统设置」里的总表（`/api/ops/health`）会检查这一条：没换成每人一个容器就开了它，会标红。
+
+## 桌面客户端（在外面用）
+
+后端这边的接口已经有了（登录换钥匙、通道把关、在公司里直连内网时对暗号、后台管钥匙），和老系统发出去的客户端用的是同一套地址和字段。云服务器上的中转（WireGuard）和生成钥匙的脚本还在老系统的仓库里（`deploy/wg-relay`），没有搬过来。
+
+**客户端连的是哪个地址，是写死在客户端程序里的：公司服务器在通道里的地址加 8080 端口（`10.8.0.3:8080`）。** 登录换钥匙和之后的每一个请求都发到那里。云服务器上的中转只管把通道接通，不会改端口，也改不了。所以：
+
+- **新系统的界面开在 8280 的时候，已经发出去的客户端连不到新系统。** 老系统还在 8080 上跑着，它们连的就还是老系统；老系统一停，它们就连不上了。
+- 要让它们连到新系统，新系统的界面（nginx 那个容器）必须在公司服务器的 **8080** 上应答。
+- 不能用防火墙把 8080 转到 8280 来凑（`iptables` 的 `REDIRECT`）：那样请求会经过 Docker 的转发程序，nginx 看到的来源地址就变成了 Docker 自己的，而后端正是靠来源地址认是哪把钥匙来的（nginx 写在 `X-Real-IP` 里），结果是门铃钥匙、收回的钥匙都拦不住。也不能把 8080 直接指到后端：那个头可以随便编。
+
+切换的做法（老系统停用的那一天做）：
+
+先停老系统里占着 8080 的那个界面容器（在老系统的部署文件夹里做，命令按老系统的手册）。确认 8080 空出来了，下面这条没有输出才对：
+
+```bash
+ss -ltn | grep -E ':8080\s'
+```
+
+在 `.env` 里把 `WEB_PORT` 改成 `8080`，然后重新起界面：
+
+```bash
+docker compose up -d web
+```
+
+这以后同事在浏览器里打开的地址也变成 `http://服务器地址:8080`，和老系统原来的一样，收藏夹不用改。「系统设置」里填的内网直连地址（客户端在公司里直连用的）也要是这个 8080 的地址。
+
+老系统的 `wg-lockdown.sh`（收紧从通道进来的人能碰到的端口）默认放行的就是 8080，不用改。
+
+**两套并行的时候想先试新系统**：不动已经发出去的客户端，找一台测试电脑，给客户端设一个环境变量 `RTQEN_TARGET=10.8.0.3:8280` 再打开它（客户端认这个变量，登录和之后的请求都会改发到 8280）。公司服务器上要先放行 8280（在老系统的 `deploy/wg-relay` 文件夹里，用 root）：
+
+```bash
+./wg-lockdown.sh on 8080 8280
+```
+
+试完改回去：
+
+```bash
+./wg-lockdown.sh on 8080
+```
+
+还要一条才算真的接上：新系统的 `JWT_SIGNING_KEY` 和钥匙记录。钥匙是老系统发的，记在老库里；搬数据的脚本会把它们搬过来（见上一节）。没搬的话新系统不认识这些钥匙的通道地址，会当成公司内网来的请求放行，把关就不起作用了。
+
 ## 几件要知道的事
 
-- **后端只起一个进程。** 每个人的 goose 是后端自己管着的，起多个进程会各管各的。人多了要扩，得换成「每人一个容器」那种跑法（见 `goose-user/`，还没做）。
-- **goose 现在跑在后端容器里面**，和后端同一个用户。所以网页版先只给它开我们自己的工具和技能，不开跑命令、写文件；那两样要等每人一个容器做好。
+- **后端只起一个进程。** 每个人的 goose 是后端自己管着的，起多个进程会各管各的。
+- **goose 平时跑在后端容器里面**，和后端同一个用户。所以网页版只给它开我们自己的工具和技能，不开跑命令、写文件；要开那两样，先换成每人一个容器（上面那一节）。
+- **技能文件夹是挂进去的。** 后端镜像里没有仓库根的 `skills/`，`docker-compose.yml` 把它只读挂到了 `/app/skills`。所以服务器上要有整个仓库，不能只拷 `deploy` 文件夹；改了技能文件，重启后端就生效。
 - **界面这一层的设置**（`web/nginx.conf.template`）：上传最大 512 MB；对话是一点点流回来的，所以关了缓冲、读超时放到一小时；把来访的地址传给后端，操作记录里的 IP 才是同事电脑的，不是 nginx 的。
 - **8290 默认只绑在 127.0.0.1。** 要让别的机器直接连后端，在 `.env` 里设 `API_BIND=0.0.0.0`。那样的话操作记录里的 IP 可以被直接连 8290 的人伪造，没必要就不要开。
 - **模型在哪配**：`.env` 里「公司的模型」那一段，核对办法在第 4 步、试通的办法在第 7 步。从容器里连服务器本机上的模型，地址要写 `http://host.docker.internal:8000`，不能写 `127.0.0.1`。
-- **`.env` 里哪些不用管**：`GOOSE_BIN`、`GOOSE_ROOT`、`GOOSE_RUNNER`、`STEWARD_MCP_URL`、`FILES_ROOT` 这几项默认值就是对的（goose 装在镜像里；数据都在 `/app/data` 这个数据卷下；goose 和后端在同一个容器里，所以它找我们的工具走 `127.0.0.1:8080`）。
-- **老系统的数据不会自动过来。** 这套起来是空库，只有初始的角色和一个管理员。
+- **`.env` 里哪些不用管**：`GOOSE_BIN`、`GOOSE_ROOT`、`GOOSE_RUNNER`、`STEWARD_MCP_URL`、`FILES_ROOT`、`SKILLS_DIR` 这几项不用填（goose 装在镜像里；数据都在 `/app/data` 这个数据卷下；goose 找我们的工具的地址 compose 已经设成容器里的 `127.0.0.1:8080`）。
+- **老系统的数据不会自动过来。** 这套起来是空库，只有初始的角色和一个管理员。要搬见「搬老系统的数据」。
 
 ## 在自己电脑上开发（不用 Docker）
 
@@ -321,17 +503,21 @@ cd web && pnpm install && pnpm dev
 
 | 文件 | 是什么 |
 |---|---|
-| `docker-compose.yml` | 三个容器加三个可选的工具容器 |
+| `docker-compose.yml` | 平时的三个容器，加可选的工具容器 |
+| `docker-compose.docker-runner.yml` | 「每人一个容器」时叠在上面用的 |
 | `.env.example` | 全部设置和说明，复制成 `.env` 再改 |
 | `goose-dist/` | 构建时取 goose 的脚本；下不动时把 goose 的包放这里 |
-| `tests/` | 上面说的自动检查 |
-| `goose-user/` | 以后「每人一个 goose 容器」用的镜像和启动说明，还没用上 |
+| `goose-user/` | 每人一个 goose 容器用的镜像，和它怎么被起的说明 |
+| `sandbox/` `office/` `browser/` `imagegen/` | 工具容器的程序（从老系统原样搬来） |
+| `searxng/` | 联网搜索的设置文件 |
+| `migrate/` | 搬老系统数据的脚本 |
+| `tests/` | 下面说的自动检查 |
 
 另外两个镜像的做法在 `../server/Dockerfile` 和 `../web/Dockerfile`。
 
 ## 自动检查（不用 Docker，在自己电脑上跑）
 
-核对 `.env.example` 有没有漏掉后端认的设置、`docker-compose.yml` 能不能读、这份手册是不是一个代码块一条命令：
+核对 `.env.example` 有没有漏掉后端认的设置、两个 compose 文件能不能读、这份手册是不是一个代码块一条命令，再用两个假库把搬老数据的脚本跑一遍：
 
 ```bash
 cd server && ~/.local/bin/uv run pytest ../deploy/tests -q -p no:cacheprovider
@@ -346,6 +532,11 @@ cd server && ~/.local/bin/uv run pytest ../deploy/tests -q -p no:cacheprovider
 3. 界面在容器里能不能打包成功（`pnpm build`）。
 4. 三个容器的健康检查、启动顺序。
 5. nginx 这份设置下，对话的流式返回是不是一个字一个字出来、长回答会不会中途断。
-6. 用老系统的工具镜像另起一份，能不能正常用（它们的启动参数是照老系统的部署文件抄的）。
+6. 工具容器（sandbox、office、browser、searxng、dwsim）在这里构建、启动能不能正常用（构建文件和启动参数是照老系统的部署文件来的）。
 7. 后端容器里起 goose、接公司的模型。`.env.example` 里填好的模型地址（`host.docker.internal:8000`）和模型名是照文档里记的写的，没连过；容器（不在 docker 默认那张网上）连不连得到 172.17.0.1:8000 要看服务器的防火墙，第 7 步有一条命令专门试这个。
 8. 数据卷的权限：后端不用 root 跑（编号 10001），第一次建卷时 Docker 应该会把卷的主人设成它，没实际看过。
+9. 「每人一个容器」整套：镜像、每人一张出不去的网（后端建网、把自己接上去、用完删掉）、后端用服务器的 Docker、模型经后端转、从容器来的请求只放行两处。全部只对着假的 Docker 测过。
+9a. 桌面客户端连新系统：客户端认死 `10.8.0.3:8080` 是读它的源码得出的；`WEB_PORT=8080` 以后从通道进来的请求，nginx 看到的来源地址是不是钥匙在通道里的地址（Docker 直接转发时应该是），没有在服务器上验过。验法：用客户端登录一次，在「操作记录」里看那次登录的 IP 是不是 `10.8.0.x`。
+10. 备份：真的 `pg_dump` 没跑过（测试里是假的）；上面「备份和恢复」里的恢复命令没跑过。
+11. 搬老数据的脚本：没有对着真的 PostgreSQL 和真的老库跑过；在后端容器里跑的那条命令也没跑过。
+12. 技能文件夹挂进后端容器（`../skills:/app/skills`）后，后端（编号 10001 的用户）读不读得了，要看服务器上那个文件夹的权限。

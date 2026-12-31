@@ -73,3 +73,99 @@ def test_optional_mounts_routers_and_lifecycle_hooks(monkeypatch):
         assert events == ["goose up", "tools enter", "goose down", "tools exit"]
     finally:
         core_db.dispose_engine()
+
+
+def test_tools_and_goose_packages_are_collected_like_modules(monkeypatch):
+    """app/tools、app/goose 下的 models / seed / startup 和各块一样收：表一起建，初始数据一起放，启停钩子一起调。"""
+    from sqlalchemy import inspect as sa_inspect
+
+    assert main.packages()[0] == "app.modules.accounts"
+    assert main.packages()[-2:] == ["app.goose", "app.tools"]
+
+    events: list[str] = []
+    asked: list[str] = []
+
+    tools_seed = types.ModuleType("app.tools.seed")
+    tools_seed.ORDER = 5
+    tools_seed.seed = lambda db: events.append("tools seed")
+    goose_seed = types.ModuleType("app.goose.seed")
+    goose_seed.seed = lambda db: events.append("goose seed")
+    goose_startup = types.ModuleType("app.goose.startup")
+    goose_startup.on_startup = lambda app: events.append("goose startup")
+    goose_startup.on_shutdown = lambda app: events.append("goose shutdown")
+    tools_startup = types.ModuleType("app.tools.startup")
+
+    @asynccontextmanager
+    async def lifespan(app):
+        events.append("tools enter")
+        yield
+        events.append("tools exit")
+
+    tools_startup.lifespan = lifespan
+
+    real = main._import_if_exists
+    fakes = {"app.tools.seed": tools_seed, "app.goose.seed": goose_seed,
+             "app.goose.startup": goose_startup, "app.tools.startup": tools_startup}
+
+    def fake_import(name):
+        asked.append(name)
+        return fakes.get(name) or real(name)
+
+    monkeypatch.setattr(main, "_import_if_exists", fake_import)
+
+    core_db.init_engine(core_db.memory_url())
+    try:
+        app = main.create_app()
+        assert {"app.tools.models", "app.goose.models"} <= set(asked)
+        # 工具那块的两张表和别的表一起建好了（不用等它自己的 mount 去建）
+        tables = set(sa_inspect(core_db.get_engine()).get_table_names())
+        assert {"tool_conv", "tool_conv_item", "app_user"} <= tables
+        assert events == ["tools seed", "goose seed"]               # ORDER 小的先跑
+        with TestClient(app):
+            assert events[2:] == ["goose startup", "tools enter"]
+        assert events[4:] == ["goose shutdown", "tools exit"]
+    finally:
+        core_db.dispose_engine()
+
+
+def test_tool_tables_are_created_by_core_even_if_the_mcp_entry_is_absent(monkeypatch):
+    from sqlalchemy import inspect as sa_inspect
+
+    real = main._import_if_exists
+    monkeypatch.setattr(main, "_import_if_exists", lambda name: None if name == "app.tools.server" else real(name))
+    core_db.init_engine(core_db.memory_url())
+    try:
+        main.create_app()
+        assert {"tool_conv", "tool_conv_item"} <= set(sa_inspect(core_db.get_engine()).get_table_names())
+    finally:
+        core_db.dispose_engine()
+
+
+def test_tool_files_are_imported_before_the_mcp_entry_is_mounted(monkeypatch):
+    """app/tools/*_tools.py 和各块的 tools.py 自动引入：新加工具不用去改 app/tools/server.py。"""
+    names = main.tool_module_names()
+    assert {"app.tools.kb_tools", "app.tools.calc_tools", "app.tools.web_tools", "app.tools.card_tools"} <= set(names)
+    assert "app.modules.accounts.tools" in names and "app.tools.server" not in names
+
+    order: list[str] = []
+    block_tools = types.ModuleType("app.modules.accounts.tools")
+    tools = types.ModuleType("app.tools.server")
+    tools.mount = lambda app: order.append("mount")
+
+    real = main._import_if_exists
+
+    def fake_import(name):
+        if name == "app.modules.accounts.tools":
+            order.append("block tools")
+            return block_tools
+        if name == "app.tools.server":
+            return tools
+        return real(name)
+
+    monkeypatch.setattr(main, "_import_if_exists", fake_import)
+    core_db.init_engine(core_db.memory_url())
+    try:
+        main.create_app()
+        assert order == ["block tools", "mount"]
+    finally:
+        core_db.dispose_engine()

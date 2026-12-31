@@ -36,7 +36,8 @@ log = logging.getLogger("rtqen.documents.review")
 def pending_count(db: Session) -> int:
     """全部待审核的份数（后台首页待办、页签角标）。"""
     return int(db.scalar(select(func.count(Document.id)).where(
-        Document.review == ReviewStatus.PENDING, Document.deleted_at.is_(None))) or 0)
+        Document.review == ReviewStatus.PENDING, Document.deleted_at.is_(None),
+        Document.superseded_at.is_(None))) or 0)
 
 
 def pending_for(db: Session, me: CurrentUser, scope: acc.ApprovalScope | None = None) -> list[dict[str, Any]]:
@@ -64,7 +65,7 @@ def _pending_in_scope(db: Session, me: CurrentUser, doc_ids: Sequence[uuid.UUID]
         raise ApiError.forbidden("FORBIDDEN_APPROVAL", "你没有审批权限。本次请求已被记录。")
     docs = db.scalars(select(Document).where(
         Document.id.in_(list(doc_ids)), Document.review == ReviewStatus.PENDING,
-        Document.deleted_at.is_(None))).all()
+        Document.deleted_at.is_(None), Document.superseded_at.is_(None))).all()   # 被更新的版本顶掉的不用再审
     return [d for d in docs if scope.covers(d.uploaded_by_id)]
 
 

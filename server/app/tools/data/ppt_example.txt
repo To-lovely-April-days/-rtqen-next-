@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720">
+  <rect x="0" y="0" width="1280" height="720" fill="#F8FAFC"/>
+  <g id="card-pressure" data-pptx-bounds="80 270 350 220">
+    <rect x="80" y="270" width="350" height="220" rx="12" fill="#FFFFFF" stroke="#D5DEE8" stroke-width="1"/>
+    <rect x="80" y="270" width="350" height="6" fill="#0F4C81"/>
+    <text x="110" y="348" font-size="52" font-weight="bold" fill="#0F4C81">2.5 MPa</text>
+    <text x="110" y="398" font-size="20" fill="#334155">设计压力<tspan x="110" dy="30">工作压力 2.0 MPa</tspan><tspan x="110" dy="30">安全阀整定 2.3 MPa</tspan></text>
+  </g>
+  <g id="card-temp" data-pptx-bounds="465 270 350 220">
+    <rect x="465" y="270" width="350" height="220" rx="12" fill="#FFFFFF" stroke="#D5DEE8" stroke-width="1"/>
+    <rect x="465" y="270" width="350" height="6" fill="#0F4C81"/>
+    <text x="495" y="348" font-size="52" font-weight="bold" fill="#0F4C81">250 ℃</text>
+    <text x="495" y="398" font-size="20" fill="#334155">设计温度<tspan x="495" dy="30">电加热，控温精度 ±1 ℃</tspan></text>
+  </g>
+  <g id="card-material" data-pptx-bounds="850 270 350 220">
+    <rect x="850" y="270" width="350" height="220" rx="12" fill="#FFFFFF" stroke="#D5DEE8" stroke-width="1"/>
+    <rect x="850" y="270" width="350" height="6" fill="#F59E0B"/>
+    <text x="880" y="348" font-size="52" font-weight="bold" fill="#0F4C81">316L</text>
+    <text x="880" y="398" font-size="20" fill="#334155">接液材质<tspan x="880" dy="30">磁力密封搅拌</tspan><tspan x="880" dy="30">转速 0–1000 r/min</tspan></text>
+  </g>
+</svg>

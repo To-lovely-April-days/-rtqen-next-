@@ -28,6 +28,9 @@ os.environ.setdefault("AUDIT_STRICT", "true")              # 操作记录写不�
 os.environ.setdefault("DATABASE_URL", "sqlite+pysqlite:///:memory:")
 os.environ.setdefault("SEED_CONFIG", '{"app.drive_only": "off"}')   # 测试里默认不收员工的权限
 os.environ["RAGFLOW_URL"] = ""                             # 测试一律用假知识库
+# 开发机上自己配的这几项不带进测试：用例里要用时自己 monkeypatch.setenv（资料、组织两块在 settings 里空着时会再看环境变量）
+for _name in ("FILES_ROOT", "NODE_IS_HEADQUARTERS", "SEARXNG_URL", "DINGTALK_APP_KEY", "DINGTALK_APP_SECRET"):
+    os.environ[_name] = ""
 
 import pytest  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402

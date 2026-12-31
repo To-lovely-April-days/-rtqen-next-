@@ -6,6 +6,9 @@
 
 权限不在这里管：调用的地方先算出这个人能看的资料库和文件，再用 ``dataset_ids`` / ``document_ids`` 限定范围，
 拿回来的每条再核一遍。
+
+两种实现在「没有」时报的错不一样：假的抛 ``KeyError``，真的抛 ``app.ragflow.client.RagflowError``
+（它不是 KeyError）。调用的地方两种都要接住，或者接 ``Exception``。
 """
 from __future__ import annotations
 
@@ -27,7 +30,10 @@ class Chunk:
     text: str
     page: int | None = None
     score: float = 0.0
-    image_url: str | None = None
+    image_url: str | None = None     # 配图在知识库那边的地址（要带密钥，不能直接给浏览器；用 fetch_image 代取）
+    chunk_id: str = ""               # 知识库那边的分块编号（没有就是空的）
+    dataset_id: str | None = None    # 在哪个资料库
+    image_id: str | None = None      # 配图编号，交给 ``KbGateway.fetch_image``
 
 
 @dataclass
@@ -62,8 +68,77 @@ class KbGateway(Protocol):
         """删掉；本来就没有也不报错。"""
 
     def retrieve(self, question: str, dataset_ids: list[str], document_ids: list[str] | None = None,
-                 top_k: int = 8) -> list[Chunk]:
-        """只在给定的资料库（和文件）里找，按相关程度从高到低。"""
+                 top_k: int = 8, *, metadata_condition: dict[str, Any] | None = None) -> list[Chunk]:
+        """只在给定的资料库（和文件）里找，按相关程度从高到低。
+
+        ``document_ids``：None = 这些资料库里的文件都行；空列表 = 一份都不行。
+        ``metadata_condition``：按上传时写的元数据（``upload_document`` 的 ``meta``）再筛一道，写法和 RAGFlow 一样：
+        ``{"logic": "and"|"or", "conditions": [{"name": "level", "comparison_operator": "=", "value": "Internal"}]}``。
+        比较符：``=`` ``≠`` ``>`` ``<`` ``≥`` ``≤`` ``contains`` ``not contains`` ``start with`` ``end with``
+        ``empty`` ``not empty``（另外也认 ``is`` / ``not is`` / ``!=`` / ``>=`` / ``<=``）。
+        """
+
+    def list_chunks(self, dataset_id: str, doc_id: str, page: int = 1, page_size: int = 100) -> tuple[list[Chunk], int]:
+        """一份文件的分块，按原文顺序。``page`` 从 1 起。返回（这一页的分块, 一共多少块）。"""
+
+    def list_datasets(self) -> list[dict[str, Any]]:
+        """知识库里现在有哪些资料库：``[{"id": ..., "name": ...}, …]``。"""
+
+    def fetch_image(self, image_id: str) -> tuple[bytes, str]:
+        """代取一张分块配图（``Chunk.image_id``）：返回（图片字节, 类型如 ``image/png``）。"""
+
+
+def match_metadata(meta: dict[str, Any] | None, condition: dict[str, Any] | None) -> bool:
+    """一份文件的元数据过不过得了 ``metadata_condition``。没给条件就是过。"""
+    conditions = [c for c in ((condition or {}).get("conditions") or []) if isinstance(c, dict)]
+    if not conditions:
+        return True
+    meta = meta or {}
+    results = [_match_one(meta.get(str(c.get("name") or "")), str(c.get("comparison_operator") or "=").strip().lower(),
+                          c.get("value")) for c in conditions]
+    return any(results) if str((condition or {}).get("logic") or "and").strip().lower() == "or" else all(results)
+
+
+def _num(v: Any) -> float | None:
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return None
+
+
+def _match_one(have: Any, op: str, want: Any) -> bool:
+    blank = have is None or have == "" or have == [] or have == {}
+    if op == "empty":
+        return blank
+    if op == "not empty":
+        return not blank
+    values = have if isinstance(have, (list, tuple, set)) else [have]
+    texts = ["" if v is None else str(v).strip().lower() for v in values]
+    w = "" if want is None else str(want).strip().lower()
+    if op in ("=", "==", "is", "eq"):
+        return not blank and w in texts
+    if op in ("≠", "!=", "not is", "ne"):
+        return w not in texts or blank
+    if op == "contains":
+        return not blank and any(w in t for t in texts)
+    if op == "not contains":
+        return blank or not any(w in t for t in texts)
+    if op == "start with":
+        return not blank and any(t.startswith(w) for t in texts)
+    if op == "end with":
+        return not blank and any(t.endswith(w) for t in texts)
+    if op in (">", "<", "≥", "≤", ">=", "<="):
+        if blank:
+            return False
+        for v in values:
+            a, b = _num(v), _num(want)
+            if a is None or b is None:      # 不是数就按文字比（日期 2025-09-01 这种能比对）
+                a, b = str(v), str(want)    # type: ignore[assignment]
+            ok = {">": a > b, "<": a < b, "≥": a >= b, ">=": a >= b, "≤": a <= b, "<=": a <= b}[op]   # type: ignore[operator]
+            if ok:
+                return True
+        return False
+    return False     # 不认识的比较符：当不满足，宁可少给
 
 
 # ── 假实现 ───────────────────────────────────────────────
@@ -103,11 +178,19 @@ class InMemoryKbGateway:
         self._lock = threading.Lock()
         self.datasets: dict[str, dict[str, str]] = {}   # dataset_id -> {key, name}
         self.docs: dict[str, _FakeDoc] = {}
+        self.images: dict[str, tuple[bytes, str]] = {}  # image_id -> (字节, 类型)
+        self.chunk_images: dict[tuple[str, int], str] = {}   # (doc_id, 第几段，从 0 起) -> image_id
 
     def reset(self) -> None:
         with self._lock:
             self.datasets.clear()
             self.docs.clear()
+            self.images.clear()
+            self.chunk_images.clear()
+
+    def list_datasets(self) -> list[dict[str, Any]]:
+        with self._lock:
+            return [{"id": ds_id, "name": ds["name"], "key": ds["key"]} for ds_id, ds in self.datasets.items()]
 
     def ensure_dataset(self, key: str, name: str) -> str:
         with self._lock:
@@ -166,9 +249,18 @@ class InMemoryKbGateway:
             doc = self.docs.get(doc_id)
             if doc is not None and doc.dataset_id == dataset_id:
                 del self.docs[doc_id]
+                for key in [k for k in self.chunk_images if k[0] == doc_id]:
+                    del self.chunk_images[key]
+
+    def _chunk(self, doc: _FakeDoc, index: int, score: float = 0.0) -> Chunk:
+        page, text = doc.chunks[index]
+        image_id = self.chunk_images.get((doc.id, index))
+        return Chunk(doc_id=doc.id, doc_name=doc.filename, text=text, page=page, score=score,
+                     image_url=f"kb-fake://images/{image_id}" if image_id else None,
+                     chunk_id=f"{doc.id}:{index}", dataset_id=doc.dataset_id, image_id=image_id)
 
     def retrieve(self, question: str, dataset_ids: list[str], document_ids: list[str] | None = None,
-                 top_k: int = 8) -> list[Chunk]:
+                 top_k: int = 8, *, metadata_condition: dict[str, Any] | None = None) -> list[Chunk]:
         terms = _terms(question or "")
         if not terms or not dataset_ids:
             return []
@@ -181,14 +273,31 @@ class InMemoryKbGateway:
                     continue
                 if allowed_docs is not None and doc.id not in allowed_docs:
                     continue
-                for page, text in doc.chunks:
+                if not match_metadata(doc.meta, metadata_condition):
+                    continue
+                for index, (_, text) in enumerate(doc.chunks):
                     low = text.lower()
                     matched = sum(1 for t in terms if t in low)
                     if matched:
-                        hits.append(Chunk(doc_id=doc.id, doc_name=doc.filename, text=text, page=page,
-                                          score=round(matched / len(terms), 4)))
+                        hits.append(self._chunk(doc, index, round(matched / len(terms), 4)))
         hits.sort(key=lambda c: c.score, reverse=True)
         return hits[:max(0, top_k)]
+
+    def list_chunks(self, dataset_id: str, doc_id: str, page: int = 1, page_size: int = 100) -> tuple[list[Chunk], int]:
+        """没解析完的文件一块都没有。停用的文件照样看得到分块（和 RAGFlow 一样，停用只管查不查得到）。"""
+        with self._lock:
+            doc = self._need_doc(dataset_id, doc_id)
+            total = len(doc.chunks)
+            size = max(1, int(page_size))
+            start = (max(1, int(page)) - 1) * size
+            return [self._chunk(doc, i) for i in range(start, min(total, start + size))], total
+
+    def fetch_image(self, image_id: str) -> tuple[bytes, str]:
+        with self._lock:
+            hit = self.images.get(image_id)
+        if hit is None:
+            raise KeyError(f"没有这张图：{image_id}")
+        return hit
 
     # 测试方便用
     def add_text(self, dataset_id: str, filename: str, text: str, meta: dict[str, Any] | None = None) -> str:
@@ -196,6 +305,19 @@ class InMemoryKbGateway:
         doc_id = self.upload_document(dataset_id, filename, text.encode("utf-8"), meta)
         self.parse(dataset_id, [doc_id])
         return doc_id
+
+    def add_image(self, data: bytes, content_type: str = "image/png", *, doc_id: str | None = None,
+                  chunk_index: int = 0, image_id: str | None = None) -> str:
+        """放进一张配图，返回图的编号。给了 ``doc_id`` 就挂到那份文件的第 ``chunk_index`` 段上（从 0 起）。"""
+        with self._lock:
+            image_id = image_id or "img-" + uuid.uuid4().hex[:12]
+            self.images[image_id] = (bytes(data), content_type)
+            if doc_id is not None:
+                doc = self.docs.get(doc_id)
+                if doc is None or not 0 <= chunk_index < len(doc.chunks):
+                    raise KeyError(f"没有这份文件或这一段：{doc_id} 第 {chunk_index} 段")
+                self.chunk_images[(doc_id, chunk_index)] = image_id
+            return image_id
 
 
 _fake = InMemoryKbGateway()

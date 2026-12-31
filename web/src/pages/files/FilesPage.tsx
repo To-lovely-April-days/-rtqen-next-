@@ -5,7 +5,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ApiError, del, download, get, patch, post } from '../../lib/api';
-import type { DocRow, DocVisibility, DriveDept, DriveFileRow, DriveFolderRow, DriveListing, DrivePeople, SharedFileRow, SignupRow, VocabRow } from '../../lib/types';
+import type { DocRow, DocVisibility, DriveDept, DriveFileRow, DriveFolderRow, DriveListing, DrivePeople, MyFilesContext, SharedFileRow, SignupRow, VocabRow } from '../../lib/types';
 import { isEncrypted } from '../../lib/types';
 import { useInClient } from '../../lib/rtqen';
 import { ErrorBox, Spinner } from '../../components/Common';
@@ -14,6 +14,7 @@ import { FileTile } from '../../components/FileTypeIcon';
 import { DocPreviewModal } from '../chat/ResultCards';
 import { FileView } from '../../components/FileView';
 import { pickedFromDrop, uploadOne, type Picked } from './driveUpload';
+import { chosenLevel } from '../../lib/uploadChoice';
 import { SyncMark, SyncView, confirmUnsync, syncCall, syncTone, topStatus, useSyncStatus } from './SyncView';
 import '../../styles/drive.css';
 
@@ -439,12 +440,22 @@ function ScopeDialog({ title, value, depts, myDeptId, myDeptName, onOk, onClose 
   );
 }
 
-/** 上传前的弹窗（设计稿 DriveUpload2）：每个文件一行（资料类型能先选，不选就让系统按文件名猜）；选传上去后谁能查到；底下写交给谁审。 */
-function UploadDialog({ picked, dest, categories, value, depts, myDeptId, myDeptName, approver, auto, onOk, onClose }: {
-  picked: Picked[]; dest: string; categories: string[]; value: Share; depts: DriveDept[]; myDeptId: string | null; myDeptName: string | null;
-  approver: string | null; auto: boolean; onOk: (share: Share, cats: string[]) => void; onClose: () => void;
+/** 上传时除了文件还要定的两样：放进哪个资料库、密级。空着就是用默认的。 */
+interface UpTarget { kbId?: string; classification?: string }
+
+/** 上传前的弹窗（设计稿 DriveUpload2）：每个文件一行；选放进哪个资料库、密级（都有默认值）和传上去后谁能查到；底下写交给谁审。
+ * 资料类型、客户这些不用在上传时填。 */
+function UploadDialog({ picked, dest, value, depts, myDeptId, myDeptName, approver, auto, onOk, onClose }: {
+  picked: Picked[]; dest: string; value: Share; depts: DriveDept[]; myDeptId: string | null; myDeptName: string | null;
+  approver: string | null; auto: boolean; onOk: (share: Share, target: UpTarget) => void; onClose: () => void;
 }) {
-  const [cats, setCats] = useState<string[]>(() => picked.map(() => ''));
+  // 能选哪些库、默认密级是什么，都问服务器（和后台上传窗口问的是同一个地方）
+  const ctx = useQuery({ queryKey: ['my-files-context'], queryFn: () => get<MyFilesContext>('/api/my-files/context') });
+  const [kbPick, setKbPick] = useState<string | null>(null);
+  const [levelPick, setLevelPick] = useState<string | null>(null);
+  const kbs = ctx.data?.kbs ?? [];
+  const kbId = kbPick ?? kbs[0]?.id ?? '';
+  const { value: level, levels } = chosenLevel(levelPick, ctx.data, true);
   const [v, setV] = useState<DocVisibility>(value.v);
   const [ids, setIds] = useState<string[]>(value.ids);
   const [picking, setPicking] = useState(false);
@@ -457,7 +468,7 @@ function UploadDialog({ picked, dest, categories, value, depts, myDeptId, myDept
   ];
   const ok = () => {
     if (v === 'Departments' && ids.length === 0) { setPicking(true); return; }
-    onOk({ v, ids: v === 'Departments' ? ids : [], names: v === 'Departments' ? names : [] }, cats);
+    onOk({ v, ids: v === 'Departments' ? ids : [], names: v === 'Departments' ? names : [] }, { kbId: kbId || undefined, classification: level || undefined });
   };
   const n = picked.length;
   return (
@@ -477,14 +488,24 @@ function UploadDialog({ picked, dest, categories, value, depts, myDeptId, myDept
             <div key={i} className="up-f">
               <FileTile name={f.file.name} size={26} />
               <span className="up-f-t"><b title={[...f.dirs, f.file.name].join(' / ')}>{[...f.dirs, f.file.name].join(' / ')}</b><small className="m">{fmtSize(f.file.size)}</small></span>
-              <select className="inp up-cat" value={cats[i]} aria-label="资料类型" onChange={(e) => setCats((c) => c.map((x, j) => (j === i ? e.target.value : x)))}>
-                <option value="">系统按文件名猜</option>
-                {categories.map((c) => <option key={c} value={c}>{c}</option>)}
-              </select>
             </div>
           ))}
         </div>
-        <div className="dv-hintline">资料类型不选就让系统按文件名猜；不对的话，传完在文件详情里也能改。</div>
+        <div className="dv-two" style={{ marginTop: 10 }}>
+          <label><span>放进哪个资料库</span>
+            <select className="inp dv-sel" value={kbId} aria-label="放进哪个资料库" onChange={(e) => setKbPick(e.target.value)}>
+              {!kbId && <option value="">默认资料库</option>}
+              {kbs.map((k) => <option key={k.id} value={k.id}>{k.name}</option>)}
+            </select>
+          </label>
+          <label><span>密级</span>
+            <select className="inp dv-sel" value={level} aria-label="密级" onChange={(e) => setLevelPick(e.target.value)}>
+              {!level && <option value="">默认密级</option>}
+              {levels.map(([k, label]) => <option key={k} value={k}>{label}</option>)}
+            </select>
+          </label>
+        </div>
+        <div className="dv-hintline">这两项不用改也能传：资料库和密级都已经选好默认的。同名文件当新版本传时，沿用旧版的资料库和密级。</div>
         <div className="up-sec">传上去后谁能查到</div>
         <div className="dv-radios up-radios">
           {opts.map(([k, t, sub]) => (
@@ -736,7 +757,7 @@ export default function FilesPage() {
   const toggleCheck = (id: string) => setChecked((s) => { const n = new Set(s); if (n.has(id)) n.delete(id); else n.add(id); return n; });
   const [conflict, setConflict] = useState<null | { name: string; existing: DriveFileRow; resolve: (c: 'version' | 'copy' | 'skip') => void }>(null);
   const [ups, setUps] = useState<UpItem[] | null>(null);
-  // 选了 / 拖进来的文件：先弹窗选资料类型和谁能查到，确定了才传
+  // 选了 / 拖进来的文件：先弹窗选资料库、密级和谁能查到，确定了才传
   const [toUpload, setToUpload] = useState<Picked[] | null>(null);
   const [preview, setPreview] = useState<{ id: string; name: string } | null>(null);
   const [drag, setDrag] = useState(false);
@@ -834,8 +855,8 @@ export default function FilesPage() {
 
   // ── 上传 ──
   const ask = (name: string, existing: DriveFileRow) => new Promise<'version' | 'copy' | 'skip'>((resolve) => setConflict({ name, existing, resolve }));
-  /** 传文件。scope 不给就用上次选的范围；cats[i] 是第 i 个文件自己选的资料类型（空就让系统按文件名猜）。 */
-  const startUpload = async (picked: Picked[], replaceId?: string, scope: Share = share, cats: string[] = []) => {
+  /** 传文件。scope 不给就用上次选的范围；where 是上传窗口里选的资料库和密级（不给就用默认的）。 */
+  const startUpload = async (picked: Picked[], replaceId?: string, scope: Share = share, where: UpTarget = {}) => {
     if (picked.length === 0 || !meId) return;
     setError(null);
     const base = viewingMine ? folderId : null;
@@ -871,11 +892,9 @@ export default function FilesPage() {
           if (c === 'skip') { set(i, { state: 'err', msg: '跳过了' }); continue; }
           opts = c === 'version' ? { folderId: target, replaceId: same.id } : { folderId: target, asCopy: true };
         } else if (!replaceId && p.dirs.length > 0) opts = { ...opts, asCopy: true };
-        const withScope = opts.replaceId ? opts : { ...opts, visibility: scope.v, shareDeptIds: scope.v === 'Departments' ? scope.ids : undefined };
+        const withScope = opts.replaceId ? opts : { ...opts, visibility: scope.v, shareDeptIds: scope.v === 'Departments' ? scope.ids : undefined, ...where };
         set(i, { state: 'up' });
-        const row = await uploadOne(p.file, withScope, (pct) => set(i, { pct }));
-        // 上传时自己选了资料类型、和系统猜的不一样：传完马上改过来
-        if (cats[i] && row.docCategory !== cats[i]) await patch(`/api/drive/files/${row.id}`, { docCategory: cats[i] });
+        await uploadOne(p.file, withScope, (pct) => set(i, { pct }));
         set(i, { state: 'done', pct: 100 });
       } catch (e) {
         set(i, { state: 'err', msg: errText(e, '没传上去') });
@@ -1378,11 +1397,11 @@ export default function FilesPage() {
       }} />
       {ups && <UploadToast items={ups} approver={p?.approverName ?? null} auto={!!p?.autoApprove} scope={scopeSentence(share.v, share.names, p?.myDept ?? null)} onClose={() => setUps(null)} />}
       {toUpload && (
-        <UploadDialog picked={toUpload} dest={crumbs.map((c) => c.name).join(' / ')} categories={categories} value={share}
+        <UploadDialog picked={toUpload} dest={crumbs.map((c) => c.name).join(' / ')} value={share}
           depts={depts.data ?? []} myDeptId={p?.myDeptId ?? null} myDeptName={p?.myDept ?? null}
           approver={p?.approverName ?? null} auto={!!p?.autoApprove}
           onClose={() => setToUpload(null)}
-          onOk={(sc, cats) => { const list = toUpload; setToUpload(null); saveShare(sc); void startUpload(list, undefined, sc, cats); }} />
+          onOk={(sc, target) => { const list = toUpload; setToUpload(null); saveShare(sc); void startUpload(list, undefined, sc, target); }} />
       )}
       {scopeDlg && <ScopeDialog title="传上去后谁能查到" value={share} depts={depts.data ?? []} myDeptId={p?.myDeptId ?? null} myDeptName={p?.myDept ?? null}
         onOk={(s) => saveShare(s)} onClose={() => setScopeDlg(false)} />}

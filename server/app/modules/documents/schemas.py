@@ -35,12 +35,6 @@ class ReparseBody(CamelModel):
     new_strategy: str | None = None
 
 
-class MyFilePatch(CamelModel):
-    visibility: str | None = None
-    share_dept_ids: list[uuid.UUID] | None = None
-    title: str | None = None
-
-
 class PublishDraftBody(CamelModel):
     doc_id: uuid.UUID
 

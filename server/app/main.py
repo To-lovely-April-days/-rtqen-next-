@@ -1,6 +1,7 @@
 """后端入口：``create_app()``。
 
-启动：``uv run uvicorn app.main:create_app --factory --host 0.0.0.0 --port 8080``
+启动：``uv run uvicorn app.main:create_app --factory --host 0.0.0.0 --port 8290``
+（本机开发一律用 8290：界面的开发转发、goose 找工具的默认地址都指着它。）
 
 各块怎么挂上来（地基不用改）：
 - ``app/modules/<块>/models.py``：建表前自动引入；
@@ -8,7 +9,11 @@
 - ``app/modules/<块>/seed.py``：里面的 ``seed(db)`` 启动时跑（要能反复跑）；可选 ``ORDER``，小的先跑，默认 100；
 - ``app/tools/server.py``：有 ``mount(app)`` 就调（给 goose 的工具挂在 /mcp）；
 - ``app/goose/router.py``：有 ``router`` 就挂；
-- 上面任何一个 router.py / server.py 里有 ``on_startup(app)``、``on_shutdown(app)``（普通函数或 async 都行）就在启停时调；
+- ``app/tools``、``app/goose`` 这两个包和各块一样收：``models.py``（建表前引入）、``seed.py``（``seed(db)``、``ORDER``）、
+  ``startup.py``（只放启停的钩子，没有接口要挂时用）；
+- 工具：``app/tools/*_tools.py`` 和 ``app/modules/<块>/tools.py`` 在挂 /mcp 之前自动引入（里面用 ``@tool`` 登记的工具
+  就进了清单，不用去改 ``app/tools/server.py``）；
+- 上面任何一个 router.py / server.py / startup.py 里有 ``on_startup(app)``、``on_shutdown(app)``（普通函数或 async 都行）就在启停时调；
   有 ``lifespan(app)``（返回 async 上下文管理器，比如 ``@asynccontextmanager`` 包的）就在整个运行期间开着。
 
 模块还没写的不影响启动；写了但引入时报错的会直接报出来，不会被吞掉。
@@ -59,19 +64,50 @@ def module_names() -> list[str]:
     return sorted(names, key=lambda n: (n != "accounts", n))
 
 
+# 不在 app/modules 下面、但也要一起建表、放初始数据、挂启停钩子的包
+EXTRA_PACKAGES = ("app.goose", "app.tools")
+
+
+def packages() -> list[str]:
+    """要收的包：各块（accounts 最前），然后是接 goose 的、给 goose 用的工具。"""
+    return [f"app.modules.{name}" for name in module_names()] + list(EXTRA_PACKAGES)
+
+
 def import_models() -> None:
-    """把每块的 models.py 都引进来，建表才看得全。"""
-    for name in module_names():
-        _import_if_exists(f"app.modules.{name}.models")
+    """把每个包的 models.py 都引进来，建表才看得全。"""
+    for pkg in packages():
+        _import_if_exists(f"{pkg}.models")
+
+
+def tool_module_names() -> list[str]:
+    """放工具的文件：app/tools 下名字以 _tools 结尾的，和各块自己的 tools.py。"""
+    names: list[str] = []
+    try:
+        import app.tools as pkg
+    except ModuleNotFoundError:
+        pkg = None
+    if pkg is not None:
+        found: set[str] = set()
+        for base in pkg.__path__:
+            found.update(f.stem for f in Path(base).glob("*_tools.py") if f.stem.isidentifier())
+        names.extend(f"app.tools.{n}" for n in sorted(found))
+    names.extend(f"app.modules.{n}.tools" for n in module_names())
+    return names
+
+
+def import_tools() -> None:
+    """把放工具的文件都引进来（引入时 ``@tool`` 就登记好了）。"""
+    for name in tool_module_names():
+        _import_if_exists(name)
 
 
 def run_seeds() -> None:
     seeds: list[tuple[int, str, Any]] = []
-    for name in module_names():
-        mod = _import_if_exists(f"app.modules.{name}.seed")
+    for pkg in packages():
+        mod = _import_if_exists(f"{pkg}.seed")
         fn = getattr(mod, "seed", None) if mod else None
         if callable(fn):
-            seeds.append((int(getattr(mod, "ORDER", 100)), name, fn))
+            seeds.append((int(getattr(mod, "ORDER", 100)), pkg, fn))
     for _, name, fn in sorted(seeds, key=lambda s: (s[0], s[1])):
         with core_db.session_scope() as session:
             fn(session)
@@ -140,18 +176,23 @@ def create_app() -> FastAPI:
             app.include_router(r)
         hooked.append(mod)
 
-    # 接 goose 的接口
-    goose = _import_if_exists("app.goose.router")
-    if goose is not None:
-        for r in _routers_of(goose):
-            app.include_router(r)
-        hooked.append(goose)
+    # 各处写的工具先都登记上，再挂 /mcp
+    import_tools()
 
-    # 给 goose 用的工具（MCP）
-    tools = _import_if_exists("app.tools.server")
-    if tools is not None:
-        if callable(getattr(tools, "mount", None)):
-            tools.mount(app)
-        hooked.append(tools)
+    # 接 goose 的、给 goose 用的工具：startup.py（只有启停钩子）、router.py（接口）、server.py（MCP，挂在 /mcp）
+    for pkg in EXTRA_PACKAGES:
+        mod = _import_if_exists(f"{pkg}.startup")
+        if mod is not None:
+            hooked.append(mod)
+        mod = _import_if_exists(f"{pkg}.router")
+        if mod is not None:
+            for r in _routers_of(mod):
+                app.include_router(r)
+            hooked.append(mod)
+        mod = _import_if_exists(f"{pkg}.server")
+        if mod is not None:
+            if callable(getattr(mod, "mount", None)):
+                mod.mount(app)
+            hooked.append(mod)
 
     return app

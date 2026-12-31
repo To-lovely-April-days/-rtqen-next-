@@ -14,6 +14,9 @@
   喊停的、出错的、停下来问用户的不叫）。``info`` 是 ``AnswerInfo``：核对结果、依据、这一轮搜过什么、
   ``no_evidence``（查了资料却一条没引用）、``unverified``（有数字在原文里核对不上）。
   回答质量那块用它建「系统自己发现的问题」（老系统的 NoEvidence / Unverified）。
+- ``register_workdir_prep(fn)``：``fn(db, me, session, body, cwd)``，每一问交给 goose 之前叫一声，往这条对话的工作文件夹
+  （goose 会话的 cwd）里放东西。技能那块用它写这个人能用的技能（``.agents/skills``）和要守的规矩（``.goosehints``）。
+  ``cwd`` 是 ``app.goose.workdir`` 的工作文件夹对象，不是本机路径（goose 在容器里跑时文件要送进容器）；抛错这一问就不答。
 - ``session_for_tool(db, me)``：工具里拿到「现在是在哪条对话里」。
 - ``app.modules.chat.turns.turn_context(session_id)``：这一问带的设置（查哪些库、关了哪些插件……），工具里按它办。
 """
@@ -59,6 +62,7 @@ _project_checks: list[Callable[[Session, CurrentUser, uuid.UUID], bool]] = []
 _feedback_listeners: list[Callable[..., None]] = []
 _turn_listeners: list[Callable[[CurrentUser, uuid.UUID], None]] = []
 _answer_listeners: list[Callable[..., None]] = []
+_workdir_preps: list[Callable[..., None]] = []
 
 
 @dataclass
@@ -110,6 +114,45 @@ def register_answer_listener(fn: Callable[..., None]) -> None:
     """一轮答完存好的时候叫一声：``fn(db, me, message, info)``（info 是 ``AnswerInfo``）。"""
     if fn not in _answer_listeners:
         _answer_listeners.append(fn)
+
+
+def register_workdir_prep(fn: Callable[..., None]) -> None:
+    """每一问交给 goose 之前叫一声：``fn(db, me, session, body, cwd)``，往这条对话的工作文件夹里放东西。
+
+    ``cwd`` 是 ``app.goose.workdir`` 的工作文件夹对象（``write_files`` / ``marked_dirs`` / ``remove_dirs``），不是本机路径：
+    goose 在容器里跑时那个文件夹不在后端的磁盘上。抛错这一问就不答了。"""
+    if fn not in _workdir_preps:
+        _workdir_preps.append(fn)
+
+
+class WorkdirNotReady(Exception):
+    """这条对话的工作文件夹没备好（技能、规矩没放进去）：这一问不能交给 goose。"""
+
+
+def prepare_workdir(me: CurrentUser, session_id: uuid.UUID, body: dict[str, Any], inst: Any) -> None:
+    """让登记过的各块把这条对话的工作文件夹备好（技能、规矩）。``inst`` 是这个人的那份 goose。
+
+    工作文件夹可能在后端这台机器上，也可能在这个人的容器里，所以给各块的是 ``app.goose.workdir`` 的工作文件夹对象。
+    有一块没办成就抛 ``WorkdirNotReady``：没带上公司规矩的助手不作答。"""
+    if not _workdir_preps:
+        return
+    from app.goose.workdir import workdir_of
+
+    try:
+        wd = workdir_of(inst, str(session_id))
+    except Exception as e:  # noqa: BLE001
+        log.exception("拿不到对话 %s 的工作文件夹", session_id)
+        raise WorkdirNotReady(str(e)) from e
+    with session_scope() as db:
+        s = db.get(QaSession, session_id)
+        if s is None:
+            return
+        for fn in _workdir_preps:
+            try:
+                fn(db, me, s, body, wd)
+            except Exception as e:  # noqa: BLE001
+                log.exception("备工作文件夹时出错：%s（%r）", getattr(fn, "__name__", fn), wd)
+                raise WorkdirNotReady(str(e)) from e
 
 
 def _tools_registry() -> Any | None:
@@ -249,6 +292,49 @@ def title_of(question: str) -> str:
     return (q if len(q) <= 40 else q[:40]) or "新对话"
 
 
+def plugins_for(db: Session, me: CurrentUser) -> list[dict[str, str]]:
+    """聊天页「＋ → 插件」里的开关：这个人能用的联网搜索、内置浏览器这类替员工去外面办事的（照老系统 ChatController.Plugins）。
+    关掉的随提问带上 off，那一问不给助手。助手答题时自己用的本事（查物性、看图片……）不摆出来。"""
+    try:
+        from app.tools import base
+    except Exception:  # noqa: BLE001 工具那块没装上
+        return []
+
+    def can(*names: str) -> bool:
+        return any((spec := base.TOOLS.get(n)) is not None and base.tool_allowed(spec, me, db) for n in names)
+
+    out: list[dict[str, str]] = []
+    if can("web_search"):
+        out.append({"code": "web", "label": "联网搜索", "summary": "公司资料里没有、或问的是外面的公开信息时上网查，读网页"})
+    for code, label, summary, tools in PLUGIN_GROUPS:
+        if can(*tools):
+            out.append({"code": code, "label": label, "summary": summary})
+    return out
+
+
+# 能让员工自己开关的几组工具（老系统 ToolCatalog.UserSwitches）：代号、名字、说明、这一组里的工具
+PLUGIN_GROUPS: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
+    ("browser", "内置浏览器", "内置浏览器：打开要登录、要点按钮、要翻页或要填表的网页，在上面点、填、截图",
+     ("browser_open", "browser_read", "browser_act", "browser_look")),
+    ("dingtalk", "钉钉（MCP）", "通过 MCP 读钉钉通讯录：公司有哪些岗位、在哪个部门、各有几人", ("dingtalk_org",)),
+    ("erp", "ERP（MCP · 演示数据）", "通过 MCP 查 ERP 的物料价格和库存；现在接的是演示数据，只在用户明说要查 ERP 时用",
+     ("erp_materials",)),
+)
+
+
+def off_tools(off: Any) -> set[str]:
+    """「插件」开关的代号换成工具名（老系统 AssistantService.OffTools）：web 是联网搜索和读网页，其余是专用工具组。
+    工具那块按 ``turn_context(...)["off"]`` 办事时用。"""
+    names: set[str] = set()
+    for code in off or []:
+        if code == "web":
+            names |= {"web_search", "open_webpage"}
+        for group, _, _, tools in PLUGIN_GROUPS:
+            if code == group:
+                names |= set(tools)
+    return names
+
+
 def can_chat(me: CurrentUser) -> bool:
     return me.has("qa.internal") or me.has("qa.public")
 
@@ -277,10 +363,24 @@ def list_sessions(db: Session, me: CurrentUser) -> list[dict[str, Any]]:
 
 
 def hide_sessions(db: Session, me: CurrentUser, ids: list[uuid.UUID]) -> int:
-    result = db.execute(update(QaSession).where(
-        QaSession.user_id == me.id, QaSession.hidden_at.is_(None), QaSession.id.in_(ids)).values(hidden_at=utcnow()))
+    mine = list(db.scalars(select(QaSession.id).where(
+        QaSession.user_id == me.id, QaSession.hidden_at.is_(None), QaSession.id.in_(ids))).all())
+    if not mine:
+        return 0
+    result = db.execute(update(QaSession).where(QaSession.id.in_(mine)).values(hidden_at=utcnow()))
     db.commit()
+    for sid in mine:                    # 对话删了：工具那块给它记的引用编号表也不用留了
+        _tools_drop(me, sid)
     return int(result.rowcount or 0)
+
+
+def _tools_drop(me: CurrentUser, session_id: uuid.UUID) -> None:
+    try:
+        mod = _tools_registry()
+        if mod is not None:
+            mod.registry.drop(_tools_key(me.id, session_id))
+    except Exception:  # noqa: BLE001 清不掉不耽误删对话
+        log.exception("清工具那块的编号表没成（对话 %s）", session_id)
 
 
 def rename_session(db: Session, me: CurrentUser, session_id: uuid.UUID, title: str) -> QaSession:
@@ -348,7 +448,8 @@ def prompt_context(me: CurrentUser, session_id: uuid.UUID, body: dict[str, Any])
     """发给 goose 之前附给模型的说明（各块登记的，加上点名的技能）。没有就是空字符串。"""
     parts: list[str] = []
     skill = body.get("skill")
-    if isinstance(skill, str) and skill.strip():
+    # 技能那块接上以后由它来说（它知道技能的名字、这个人能不能用）；没接上时这里说一句
+    if isinstance(skill, str) and skill.strip() and not _workdir_preps:
         parts.append(f"用户这一问点名要用技能「{skill.strip()}」：先加载这个技能，按它的步骤做。")
     if _prompt_context:
         with session_scope() as db:

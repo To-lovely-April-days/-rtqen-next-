@@ -179,7 +179,6 @@ export const STRATEGY_LABEL: Record<string, string> = {
   ByHeading: '按章节层级', ByClause: '按条款', ByRow: '按行（表头作前缀）', BySemantic: '按语义段落', General: '通用',
 };
 /** 表 4-5：这些类别的文档必须关联项目编号（条件必填）。 */
-export const PROJECT_LINKED_CATEGORIES = ['方案', '合同', '报价', '图纸', '交付报告', '故障记录'];
 
 // ── 报修工单（B5/B6，FR-8.8 最简流转）─────────────────────────
 export type TicketStatus = 'Submitted' | 'Assigned' | 'InProgress' | 'Resolved' | 'Closed';
@@ -193,118 +192,6 @@ export const TICKET_LABEL: Record<TicketStatus, string> = {
   Submitted: '已提交', Assigned: '已受理', InProgress: '处理中', Resolved: '已解决', Closed: '已关闭',
 };
 
-// ── 方案生成（A4-A12）与条款库（FR-5.18）───────────────────────
-export type SlotFillSource = 'Template' | 'Inherited' | 'AiSuggested' | 'Confirmed';
-
-export interface TemplateRowT {
-  id: string; name: string; docType: string; isEnabled: boolean;
-  slotCount: number; incompleteSlots: number; updatedAt: string; lastUsedAt: string | null;
-}
-
-export interface SlotDef {
-  id: string; tag: string; name: string; section: string; dataType: string;
-  unit: string | null; choices: string | null; required: boolean; stage: 'Current' | 'Later';
-  forbidInherit: boolean; prompt: string | null; suggestSource: string | null;
-  subFields: string | null; sortOrder: number;
-}
-export interface SlotState {
-  tag: string; value: string | null; source: SlotFillSource | null; confirmed: boolean;
-  userTouched: boolean; origin: string | null; updatedAt: string | null;
-}
-export interface SlotView { def: SlotDef; state: SlotState; }
-
-export interface SessionView {
-  id: string; templateId: string; templateName: string; projectHint: string | null;
-  baseProjectNo: string | null; status: 'Draft' | 'Completed'; slots: SlotView[];
-  updatedAt: string; outputFileName: string | null;
-}
-export interface SessionRowT {
-  id: string; templateName: string; baseProjectNo: string | null; status: 'Draft' | 'Completed';
-  total: number; done: number; updatedAt: string;
-}
-export interface BaseCandidate {
-  projectNo: string; customerName: string; year: number; deviceType: string;
-  deviceModel: string | null; specParams: string | null; deliveryStatus: string | null;
-  inheritableSlots: number; linkedDocs: number;
-}
-export interface SuggestEvidence { sourceTitle: string; section: string | null; pageNo: number | null; excerpt: string; chunkId: number | null; }
-export interface SlotSuggestion { tag: string; value: string | null; evidence: SuggestEvidence[]; hasEvidence: boolean; note: string | null; }
-export interface CompletenessView {
-  canRender: boolean; total: number; done: number;
-  incomplete: { tag: string; name: string; section: string; reason: string }[];
-}
-export interface PreviewView {
-  sections: { section: string; items: { tag: string; name: string; value: string | null; sourceLabel: string; origin: string | null }[] }[];
-  pdfFileKey: string | null;
-}
-export interface RenderResult { sessionId: string; outputFileName: string; slotsFilled: number; leftBlank: number; }
-
-// ── 对话式生成（A4 聊天形态）──────────────────────────────────
-export interface GenChatMsg { id: number; role: 'user' | 'assistant'; content: string; payload: string | null; at: string; }
-export interface GenChatProgress { total: number; done: number; canRender: boolean; outputFileName: string | null; }
-export interface GenChatStateView { messages: GenChatMsg[]; progress: GenChatProgress; }
-export interface GenChatTurnResult { newMessages: GenChatMsg[]; progress: GenChatProgress; }
-export interface GenAsk {
-  tag: string; name: string; section: string; dataType: string;
-  choices: string[] | null; prompt: string | null; unit: string | null; required: boolean;
-  /** 有 AI 建议待确认时的建议值 */
-  suggested: string | null;
-}
-export interface GenSuggestion {
-  tag: string; name: string; value: string | null; hasEvidence: boolean; note: string | null;
-  evidence: { sourceTitle: string; section: string | null; pageNo: number | null }[];
-}
-/** 工况顾问的建议：模型按工艺常识给的判断，没有文档依据，界面上与资料建议分开。 */
-export interface GenAdvice {
-  tag: string; name: string; value: string;
-  current: string | null; reason: string | null; risk: string | null;
-  /** 要紧程度：high=安全相关/不改会出事，界面标红并排在前面 */
-  level: 'high' | 'normal';
-  /** 相对当前填写：change 要改、fill 待补、keep 与现值一致 */
-  kind: 'change' | 'fill' | 'keep';
-}
-/** 助手消息 payload（jsonb 字符串反序列化后）：都是可选段，前端有则渲染对应交互件。 */
-export interface GenChatPayload {
-  asks?: GenAsk[];
-  baseCandidates?: { projectNo: string; customerName: string; year: number; deviceType: string; deviceModel: string | null; inheritableSlots: number }[] | null;
-  suggestions?: GenSuggestion[] | null;
-  advices?: GenAdvice[] | null;
-  summary?: { section: string; items: { name: string; value: string | null }[] }[] | null;
-  canRender?: boolean | null;
-  /** 必填没填完被拦下：可以「仍然生成」（空项留白） */
-  canForce?: boolean | null;
-  rendered?: { fileName: string; filled: number; blank: number } | null;
-  translated?: GenTranslated | null;
-  /** 设备卡：按设备展开的模板（技术协议），清单没定或刚改过时随消息下发。 */
-  equipment?: GenEquipmentCard | null;
-}
-
-/** 设备目录的一项：table=第三章设备参数表，part=第四章部件清单行。 */
-export interface GenEquipmentCatalogEntry {
-  block: string; kind: 'table' | 'part'; title: string; name: string;
-  tagPrefix: string | null; refTable: string | null; slotCount: number;
-}
-/** 清单上的一台（一类）设备。linkedTo 非空的是参数表自动配的第四章行，跟着表走。 */
-export interface GenEquipmentItem {
-  id: string | null; block: string; tagNo: string | null; name: string | null; qty: number; linkedTo: string | null;
-}
-export interface GenEquipmentCard { catalog: GenEquipmentCatalogEntry[]; items: GenEquipmentItem[]; decided: boolean }
-
-/** 这一轮译出的整篇译文（FR-6.3）：文件、回填报告、命中的已审定术语。 */
-export interface GenTranslated {
-  taskId: string;
-  fileName: string;
-  direction: string;
-  paragraphs: number;
-  translated: number;
-  /** 没能回填的元素，如实列出，不静默 */
-  unfillable: string[];
-  terms: TermHit[];
-  notice: string | null;
-  /** 中文稿里留空的项数——译文里同样是空的 */
-  draftBlank: number;
-}
-/** 问答分流事件里携带的模板推荐（点选即开聊）。 */
 /** 台账查询的结构化结果（FR-4.1）：不经模型生成，筛选条件由提问解析而来。 */
 export interface LedgerTable {
   filters: {
@@ -344,25 +231,6 @@ export function ledgerFilterSummary(filters: LedgerTable['filters']): string {
   ].filter(Boolean).join('，') || '未解析到筛选条件';
 }
 
-
-export interface QaTemplateRec { id: string; name: string; docType: string; slotCount: number; }
-
-export interface ClauseRow {
-  id: string; category: string; code: string; title: string; text: string; status: string;
-  approvedByName: string | null; effectiveDate: string | null; supersedesId: string | null; createdAt: string;
-}
-export interface ClauseAssembly { clauses: ClauseRow[]; assembledText: string; }
-
-/** 四种填充来源的标记（5.2.5）：紫色一档为「待人工确认的未决状态」，不借密级三色。 */
-export const SOURCE_LABEL: Record<SlotFillSource, string> = {
-  Template: '模板固定', Inherited: '继承', AiSuggested: 'AI 建议待确认', Confirmed: '已确认',
-};
-export const SOURCE_PILL_STYLE: Record<SlotFillSource, React.CSSProperties> = {
-  Template: { background: '#eef1f5', color: '#5a6673', border: '1px solid #dde3ea' },
-  Inherited: { background: 'var(--accent-bg)', color: 'var(--accent)', border: '1px solid var(--accent-line)' },
-  AiSuggested: { background: '#fbeff7', color: '#8f3d74', border: '1px solid #edd2e3' },
-  Confirmed: { background: '#e6f2ec', color: '#1c6b45', border: '1px solid #c2ded1' },
-};
 
 // ── 治理域（E5-E16）──────────────────────────────────────────
 export interface UserRow {
@@ -494,11 +362,13 @@ export interface CustomerRequestRow {
   reviewedAt: string | null; similar: string[];
 }
 
-/** 员工上传弹窗要的：能选的库、交给谁审、我提过的客户申请。 */
+/** 员工上传弹窗要的：能选的库、交给谁审、能选哪几档密级和默认哪一档。 */
 export interface MyFilesContext {
   kbs: { id: string; name: string; description: string | null; docCount: number }[];
   autoApprove: boolean; approverName: string | null;
-  customerRequests: CustomerRequestRow[];
+  /** 默认密级和这个人能选的密级（老后端不给，就按「内部」、三档都能选） */
+  defaultClassification?: string;
+  classifications?: string[];
 }
 
 export interface ApprovalSummary { isApprover: boolean; isAdmin?: boolean; isHead?: boolean; files: number; customers: number }

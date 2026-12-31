@@ -46,8 +46,10 @@ def test_hello_turn(live, user, fake_services):
     c = live.login(user.username)
     events = live.ask(c, "你好")
     ks = kinds(events)
-    assert ks[:2] == ["meta", "step"] and ks[-5:] == ["step", "evidence", "verify", "usage", "done"]
-    assert set(ks[2:-5]) == {"delta"}
+    assert ks[:3] == ["meta", "step", "level"] and ks[-5:] == ["step", "evidence", "verify", "usage", "done"]
+    assert set(ks[3:-5]) == {"delta"}
+    # 假模型在 goose 里只有「不思考」一个值：档位定了，思考强度如实说没用上
+    assert of_kind(events, "level")[0]["applied"] is False
     assert "".join(p["text"] for p in of_kind(events, "delta")) == "你好，我是假模型。"
     sid = events[0][1]["sessionId"]
     think = of_kind(events, "step")[-1]
@@ -68,9 +70,9 @@ def test_hello_turn(live, user, fake_services):
 def test_tool_turn_with_approval(live, user, fake_services):
     c = live.login(user.username)
     first = live.ask(c, "请查资料：高压釜密封")
-    assert kinds(first) == ["meta", "step", "delta", "delta", "step", "ask", "done"]
+    assert kinds(first) == ["meta", "step", "level", "delta", "delta", "step", "ask", "done"]
     sid = first[0][1]["sessionId"]
-    call = first[4][1]
+    call = first[5][1]
     assert (call["tool"], call["label"], call["detail"], call["status"]) == ("kb_search", "搜资料", "高压釜 密封", "running")
     card = of_kind(first, "ask")[0]
     assert card["question"] == "助手要用「搜资料」：高压釜 密封。允许吗？"
@@ -253,3 +255,63 @@ def test_whole_chain_with_our_real_tools(live, user, fake_services, kb, monkeypa
         used = of_kind(events, "evidence")[0]["used"]
         assert [u["n"] for u in used] == [1] and used[0]["title"] == "高压釜操作规程.txt"
         assert of_kind(events, "verify")[0]["verified"] == 1
+
+
+# ── 技能和规矩（真 goose）────────────────────────────────────
+
+def _system_prompts(fake_services) -> list[str]:
+    """goose 发给模型的每个带工具的请求里的系统提示词（起标题的那种请求不算）。"""
+    out = []
+    for q in read_jsonl(fake_services.log_dir / "requests.jsonl"):
+        body = q["body"]
+        if body.get("tools"):
+            out.append("\n".join(str(m.get("content")) for m in body["messages"] if m.get("role") == "system"))
+    return out
+
+
+def test_skills_and_rules_reach_the_model_and_load_skill_works(live, make_user, fake_services):
+    """这个人角色能用的技能进了 goose 的技能清单、规矩进了系统提示词、模型能用 load_skill 拿到技能全文；
+    「每个工具都问」的模式下加载技能也不去问用户。"""
+    from app.modules.skills.models import AssistantSkill, SkillUse
+
+    u = make_user(role="presales")
+    c = live.login(u.username)
+    events = live.ask(c, "请 用技能 quotation 报个价", skill="quotation")
+    ks = kinds(events)
+    assert "ask" not in ks and ks[-1] == "done", ks
+    steps = of_kind(events, "step")
+    load = [s for s in steps if s["tool"] == "load_skill"]
+    assert load and load[0]["label"] == "加载技能" and load[0]["detail"] == "quotation" and load[-1]["status"] == "done"
+    answer = "".join(p["text"] for p in of_kind(events, "delta"))
+    assert answer.startswith("技能看过了：# Loaded Skill: quotation")           # goose 把技能全文交给了模型
+
+    system = _system_prompts(fake_services)[0]
+    assert "你是上海霍桐实验仪器有限公司自己开发的企业智能助手" in system          # 规矩（.goosehints）进了系统提示词
+    assert "标注编号" in system and f"提问人：{u.display_name}" in system
+    assert "- quotation: " in system and "报价答复与成本估算" in system            # 技能清单里有它
+    assert "- company-profile: " in system                                       # 不进「＋」清单的照样给模型
+    assert "Reference goose documentation" not in system and "DuckDuckGo" not in system    # goose 自带的两个被盖掉了
+    # 这一问点名的技能：话在用户那一句前面
+    reqs = [q["body"] for q in read_jsonl(fake_services.log_dir / "requests.jsonl") if q["body"].get("tools")]
+    users = [str(m.get("content")) for m in reqs[0]["messages"] if m.get("role") == "user"]
+    assert any("name 填 quotation" in t for t in users)
+
+    with core_db.session_scope() as db:
+        uses = db.execute(select(AssistantSkill.code).join(SkillUse, SkillUse.skill_id == AssistantSkill.id)).all()
+    assert [code for (code,) in uses] == ["quotation"]
+
+    # 卸载以后的下一问：清单里没有它了（goose 每一问都重新读工作文件夹）
+    assert c.delete("/api/skill-store/quotation/install").status_code == 200
+    live.ask(c, "你好", events[0][1]["sessionId"])
+    assert "- quotation: " not in _system_prompts(fake_services)[-1]
+    assert "- datasheet: " in _system_prompts(fake_services)[-1]
+
+
+def test_a_customer_sees_no_internal_skills(live, make_user, fake_services):
+    u = make_user(permissions=["qa.public"], kind="Customer")
+    c = live.login(u.username)
+    events = live.ask(c, "你好")
+    assert kinds(events)[-1] == "done"
+    system = _system_prompts(fake_services)[0]
+    assert "企业智能助手" in system
+    assert "- quotation: " not in system and "- datasheet: " not in system

@@ -3,6 +3,7 @@
 按用户最后一句话里的字决定怎么答：
 - 有「跑命令」：先想、说一句，再调 shell 工具；拿到结果后说一句收尾的话。
 - 有「查资料」：先想、说一句，再调查资料的工具（假工具叫 kb_search，真的叫 search_knowledge；参数 {"query": "高压釜 密封"}）；拿到结果后答一句带引用编号 [1] 的话。
+- 有「用技能 <代号>」：调 goose 自带的 load_skill 加载这个技能；拿到结果后回一句「技能看过了：」加技能正文的开头。
 - 有「慢慢说」：一点点吐很长的思考和回答（给「中途喊停」用）。
 - 其它：想两句，回一句「你好，我是假模型。」
 
@@ -67,6 +68,14 @@ class Handler(BaseHTTPRequestHandler):
         has_tool_result = any(m.get("role") == "tool" for m in msgs[last_user_at + 1:])
         shell = _tool(tools, "shell")
         kb = _tool(tools, "kb_search") or _tool(tools, "search_knowledge")      # 假工具的名字 / 真工具的名字
+        load = _tool(tools, "load_skill")
+        skill_code = ""
+        if "用技能 " in user_text:
+            import re as _re
+            # 取最后一处：前面可能有后端附的说明
+            found = _re.findall(r"用技能 ([a-z0-9-]+)", user_text)
+            skill_code = found[-1] if found else ""
+        want_skill = bool(load) and bool(skill_code) and not has_tool_result
         want_shell = bool(shell) and not has_tool_result and "跑命令" in user_text
         want_kb = bool(kb) and not has_tool_result and "查资料" in user_text
         slow = "慢慢说" in user_text
@@ -81,7 +90,16 @@ class Handler(BaseHTTPRequestHandler):
         else:
             if not has_tool_result:
                 chunks += [{"reasoning_content": "我先想一下，"}, {"reasoning_content": "看看用户要什么。"}]
-            if want_shell or want_kb:
+            if want_skill:
+                chunks.append({"tool_calls": [{"index": 0, "id": "call_fake_skill", "type": "function",
+                                               "function": {"name": load, "arguments": json.dumps({"name": skill_code})}}]})
+                finish = "tool_calls"
+            elif has_tool_result and skill_code:
+                result = next((_text_of(m.get("content", "")) for m in reversed(msgs) if m.get("role") == "tool"), "")
+                text = "技能看过了：" + " ".join(result.split())[:60]
+                chunks += [{"content": text[i:i + 8]} for i in range(0, len(text), 8)]
+                finish = "stop"
+            elif want_shell or want_kb:
                 chunks += [{"content": "好的，"}, {"content": "我来查一下。" if want_kb else "我来跑一下。"}]
                 args = json.dumps({"query": "高压釜 密封"} if want_kb else {"command": "echo hello-from-goose"},
                                   ensure_ascii=False)

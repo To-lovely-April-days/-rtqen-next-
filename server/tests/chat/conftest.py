@@ -37,6 +37,10 @@ class ScriptedAcp:
         self.history: list[Any] = []          # session/load 时重发的历史
         self.lost = False                     # True = goose 那边找不到这个会话了
         self.extension_ok = True
+        # 思考强度：给了能选的值，新建的会话就报这一项（真 goose 的 session/new 也这么报）；None = goose 没报
+        self.thinking_values: list[str] | None = None
+        self.session_options: dict[str, list[dict[str, Any]]] = {}
+        self.effort_sets: list[tuple[str, str]] = []
         self._permission: asyncio.Future | None = None
         self._cancel: dict[str, asyncio.Event] = {}
         self._busy: set[str] = set()
@@ -44,8 +48,20 @@ class ScriptedAcp:
     async def new_session(self, cwd, enabled_extensions=None, mcp_servers=None):
         self.new_sessions.append({"cwd": cwd, "enabled_extensions": enabled_extensions})
         sid = f"g-{len(self.new_sessions)}"
+        if self.thinking_values is not None:
+            self.session_options[sid] = [self._thinking("off")]
         return NewSession(sid, {"sessionId": sid, "_meta": {"extensionResults": [
             {"name": "steward", "success": self.extension_ok}]}})
+
+    def _thinking(self, current: str) -> dict[str, Any]:
+        return {"id": "thinking_effort", "category": "thought_level", "currentValue": current,
+                "options": [{"value": v, "name": v} for v in self.thinking_values or []]}
+
+    async def set_config_option(self, session_id, option_id, value):
+        self.effort_sets.append((session_id, value))
+        if value in (self.thinking_values or []):          # 真 goose：不认的值原样不动
+            self.session_options[session_id] = [self._thinking(value)]
+        return self.session_options.get(session_id, [])
 
     async def load_session(self, session_id, cwd, mcp_servers=None, timeout=None):
         self.loads.append({"session_id": session_id, "cwd": cwd, "mcp_servers": mcp_servers})

@@ -21,8 +21,6 @@ import Shell from './Shell'
 import ChatPage from './pages/chat/ChatPage'
 import QaPage from './pages/qa/QaPage'
 import ProjectDetailPage from './pages/projects/ProjectDetailPage'
-import GeneratePage from './pages/generate/GeneratePage'
-import ContractPage from './pages/generate/ContractPage'
 import TicketsPage from './pages/tickets/TicketsPage'
 import TranslatePage from './pages/translate/TranslatePage'
 import CasesPage from './pages/cases/CasesPage'
@@ -40,7 +38,6 @@ import SkillStorePage from './pages/front/SkillStore'
 import AcademicPage from './pages/front/Academic'
 import HazardDataPage from './pages/admin/HazardDataPage'
 import PptTemplatesPage from './pages/admin/PptTemplatesPage'
-import TemplatesAdminPage from './pages/admin/TemplatesAdminPage'
 import UsersPage from './pages/admin/UsersPage'
 import SettingsPage from './pages/admin/SettingsPage'
 import StatsPage from './pages/admin/StatsPage'
@@ -137,8 +134,6 @@ function App() {
         <Route path="chat" element={<ChatPage />} />
         <Route path="qa" element={<QaPage />} />
         <Route path="projects/:projectNo" element={<ProjectDetailPage />} />
-        <Route path="generate" element={<GeneratePage />} />
-        <Route path="contract" element={<ContractPage />} />
         <Route path="translate" element={<TranslatePage />} />
         <Route path="cases" element={<CasesPage />} />
         <Route path="cases/new" element={<CaseEntryPage />} />
@@ -164,7 +159,6 @@ function App() {
           <Route path="quality" element={<QualityPage />} />
           <Route path="evolve" element={<EvolvePage />} />
           <Route path="evolve/:id" element={<EvolveItemPage />} />
-          <Route path="templates" element={<TemplatesAdminPage />} />
           <Route path="skills" element={<SkillsPage />} />
           <Route path="hazard-data" element={<HazardDataPage />} />
           <Route path="ppt-templates" element={<PptTemplatesPage />} />

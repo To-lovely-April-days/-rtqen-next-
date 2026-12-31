@@ -4,7 +4,8 @@ KnowledgeBasesController / PublishController / RetrieveController）。
 - /api/kbs            资料库：列表、建、改
 - /api/documents      后台资料管理（corpus.manage）：上传、列表、审核、送去读、删除、统计
 - /api/files/{id}     下载 / 预览原件（按权限逐份核对）
-- /api/my-files       员工自己的文件（corpus.upload）：上传、列表、撤回、分享范围、换版本、回收站
+- /api/my-files       员工自己的文件（corpus.upload）：上传、列表、撤回、换版本
+- 文件夹、改名挪动、分享范围、回收站都在资料夹那块（app/modules/drive，/api/drive/*）
 - /api/publish        发布到公开库（kb.manage）
 - /api/retrieve       按权限查资料
 
@@ -12,8 +13,7 @@ KnowledgeBasesController / PublishController / RetrieveController）。
 - 上传只认 文件、放哪个库、密级（不给就用默认值）、标题；老的那张信息表（客户、年份、设备类型、文档类别、
   项目编号、登记台账……）界面还会传，收下不管；
 - 分块在知识库那边：分块编辑的接口没有，看分块的接口回 501；
-- 多了：GET /api/documents/{id}、POST /api/documents/sync、POST /api/documents/{id}/withdraw|unwithdraw、
-  /api/my-files 下面的 PATCH、trash 那几个。
+- 多了：GET /api/documents/{id}、POST /api/documents/sync、POST /api/documents/{id}/withdraw|unwithdraw。
 
 「审批」页用的 /api/approvals/files… 在组织那块（app/modules/org），这里启动时把文件审批登记给它（wiring.py）。
 """
@@ -38,7 +38,7 @@ from app.core.kb_gateway import KbGateway, get_kb_gateway
 from app.modules.accounts.permissions import PermissionKeys as P
 from app.modules.documents import kbsync, publish, retrieval, review, service, wiring
 from app.modules.documents.schemas import (
-    DocIdsBody, KbCreateBody, KbUpdateBody, MyFilePatch, PublishDraftBody, PublishWithdrawBody, RejectBody,
+    DocIdsBody, KbCreateBody, KbUpdateBody, PublishDraftBody, PublishWithdrawBody, RejectBody,
     ReparseBody, RetrieveBody,
 )
 from app.modules.documents.storage import FileStorage, get_storage
@@ -277,26 +277,6 @@ def my_files_context(me: CurrentUser = Depends(current_user), db: Session = Depe
     return review.upload_context(db, me)
 
 
-@my_router.get("/trash")
-def my_trash(me: CurrentUser = Depends(current_user), db: Session = Depends(get_db),
-             kb: KbGateway = Depends(get_kb_gateway), storage: FileStorage = Depends(get_storage)):
-    return service.list_trash(db, me, kb, storage)
-
-
-@my_router.post("/trash/{doc_id}/restore", status_code=204)
-def my_restore(doc_id: uuid.UUID, me: CurrentUser = Depends(current_user), db: Session = Depends(get_db),
-               kb: KbGateway = Depends(get_kb_gateway), storage: FileStorage = Depends(get_storage)) -> Response:
-    service.restore_mine(db, me, kb, storage, doc_id)
-    return Response(status_code=204)
-
-
-@my_router.delete("/trash/{doc_id}", status_code=204)
-def my_purge(doc_id: uuid.UUID, me: CurrentUser = Depends(current_user), db: Session = Depends(get_db),
-             kb: KbGateway = Depends(get_kb_gateway), storage: FileStorage = Depends(get_storage)) -> Response:
-    service.purge_mine(db, me, kb, storage, doc_id)
-    return Response(status_code=204)
-
-
 @my_router.post("")
 def my_upload(
     file: list[UploadFile] = File(default=[]),
@@ -329,22 +309,6 @@ def my_upload(
     if len(items) > 1:
         out["items"] = items
     return out
-
-
-@my_router.patch("/{doc_id}", status_code=204)
-def my_update(doc_id: uuid.UUID, body: MyFilePatch, me: CurrentUser = Depends(current_user),
-              db: Session = Depends(get_db)) -> Response:
-    """改分享范围（立刻生效，不用审）、改标题。"""
-    service.update_mine(db, me, doc_id, body.visibility, body.share_dept_ids, body.title)
-    return Response(status_code=204)
-
-
-@my_router.post("/{doc_id}/trash", status_code=204)
-def my_trash_one(doc_id: uuid.UUID, me: CurrentUser = Depends(current_user), db: Session = Depends(get_db),
-                 kb: KbGateway = Depends(get_kb_gateway)) -> Response:
-    """删到「最近删除」，同时下架；30 天内能找回。"""
-    service.trash_mine(db, me, kb, doc_id)
-    return Response(status_code=204)
 
 
 @my_router.delete("/{doc_id}", status_code=204)

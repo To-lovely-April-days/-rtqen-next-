@@ -270,8 +270,6 @@ def test_open_webpage_will_not_touch_the_intranet(run_tool, make_user, audit_row
 
 def test_customer_list_and_document_info_are_hidden_without_anyone_registering(run_tool, make_user, db, audit_rows):
     """没有哪一块登记来源时，库里已有的客户名单（组织那块）和资料信息表里的客户名、项目编号也要隐去。"""
-    import uuid
-
     from sqlalchemy import select
 
     from app.core.db import new_id, utcnow

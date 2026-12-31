@@ -5,7 +5,7 @@ import pytest
 
 from app.core import identity
 from app.core.errors import ApiError
-from app.core.kb_gateway import Chunk, InMemoryKbGateway, KbGateway, get_kb_gateway
+from app.core.kb_gateway import Chunk, InMemoryKbGateway, KbGateway, get_kb_gateway, match_metadata
 
 
 def test_tool_token_round_trip():
@@ -41,7 +41,8 @@ def test_user_from_tool_token_checks_db_each_time(app, db, auth_client, admin_cl
     me = identity.user_from_tool_token(db, token)
     assert me.id == c.user.id and me.username == c.user.username
     assert me.permissions == {"qa.internal", "price.view"} and me.classifications == {"Internal"}
-    assert me.extra["goose_session_id"] == "goose-9"
+    # 令牌里的是对话编号（qa_session.id）；老键名 goose_session_id 留着，值一样
+    assert me.extra["session_id"] == "goose-9" and me.extra["goose_session_id"] == "goose-9"
 
     # 人在网页上被顶下线不影响工具令牌；只开资料夹时权限照样收
     set_config("app.drive_only", "on")
@@ -122,3 +123,143 @@ def test_fake_kb_pages_and_chinese_question(kb: InMemoryKbGateway):
     kb.add_text(ds, "分页.txt", "第一页讲安装步骤\f第二页讲维护保养周期")
     hits = kb.retrieve("维护保养周期是多久", [ds])
     assert hits and hits[0].page == 2 and "维护保养" in hits[0].text
+
+
+def test_fake_kb_chunks_say_where_they_come_from(kb: InMemoryKbGateway):
+    ds = kb.ensure_dataset("c", "C")
+    doc = kb.add_text(ds, "手册.txt", "第一段 高压釜\n\n第二段 高压釜")
+    hits = kb.retrieve("高压釜", [ds])
+    assert {h.dataset_id for h in hits} == {ds}
+    assert sorted(h.chunk_id for h in hits) == [f"{doc}:0", f"{doc}:1"]
+    assert all(h.image_id is None and h.image_url is None for h in hits)
+    # 老写法（不给这几样）照样能建
+    plain = Chunk(doc_id="d", doc_name="n", text="t")
+    assert plain.chunk_id == "" and plain.dataset_id is None and plain.image_id is None
+
+
+def test_fake_kb_list_datasets(kb: InMemoryKbGateway):
+    assert kb.list_datasets() == []
+    a = kb.ensure_dataset("kb:1", "私有库")
+    b = kb.ensure_dataset("kb:2", "公开库")
+    assert kb.list_datasets() == [{"id": a, "name": "私有库", "key": "kb:1"}, {"id": b, "name": "公开库", "key": "kb:2"}]
+
+
+def test_fake_kb_list_chunks_pages_in_document_order(kb: InMemoryKbGateway):
+    ds = kb.ensure_dataset("l", "L")
+    other = kb.ensure_dataset("o", "O")
+    doc = kb.add_text(ds, "长文.txt", "\n\n".join(f"第{i}段" for i in range(1, 8)))
+
+    rows, total = kb.list_chunks(ds, doc)
+    assert total == 7 and [c.text for c in rows] == [f"第{i}段" for i in range(1, 8)]
+    assert all(c.doc_id == doc and c.doc_name == "长文.txt" and c.dataset_id == ds for c in rows)
+    assert [c.chunk_id for c in rows] == [f"{doc}:{i}" for i in range(7)]
+
+    rows, total = kb.list_chunks(ds, doc, page=2, page_size=3)                    # 关键字写法
+    assert total == 7 and [c.text for c in rows] == ["第4段", "第5段", "第6段"]
+    rows, total = kb.list_chunks(ds, doc, 3, 3)                                   # 位置写法
+    assert total == 7 and [c.text for c in rows] == ["第7段"]
+    assert kb.list_chunks(ds, doc, page=4, page_size=3) == ([], 7)                # 翻过头
+
+    kb.set_enabled(ds, doc, False)                                                # 停用只管查不查得到
+    assert kb.list_chunks(ds, doc)[1] == 7 and kb.retrieve("第1段", [ds]) == []
+
+    raw = kb.upload_document(ds, "没解析.txt", "内容".encode())
+    assert kb.list_chunks(ds, raw) == ([], 0)
+    with pytest.raises(KeyError):
+        kb.list_chunks(other, doc)                                                # 不在这个库里
+    with pytest.raises(KeyError):
+        kb.list_chunks(ds, "doc-nope")
+
+
+def test_fake_kb_pages_survive_list_chunks(kb: InMemoryKbGateway):
+    ds = kb.ensure_dataset("pg", "PG")
+    doc = kb.add_text(ds, "分页.txt", "第一页\f第二页")
+    assert [(c.page, c.text) for c in kb.list_chunks(ds, doc)[0]] == [(1, "第一页"), (2, "第二页")]
+
+
+def test_fake_kb_retrieve_with_metadata_condition(kb: InMemoryKbGateway):
+    ds = kb.ensure_dataset("m", "M")
+    internal = kb.add_text(ds, "内部.txt", "高压釜 内部报价", {"level": "Internal", "year": 2024, "tags": ["报价", "釜"]})
+    public = kb.add_text(ds, "公开.txt", "高压釜 公开样本", {"level": "Public", "year": 2021})
+    bare = kb.add_text(ds, "没填.txt", "高压釜 没有元数据")
+
+    def found(condition):
+        return {c.doc_id for c in kb.retrieve("高压釜", [ds], metadata_condition=condition)}
+
+    def one(name, op, value=None):
+        return {"conditions": [{"name": name, "comparison_operator": op, "value": value}]}
+
+    assert found(None) == found({}) == found({"conditions": []}) == {internal, public, bare}
+    assert found(one("level", "=", "Internal")) == {internal}
+    assert found(one("level", "is", "internal")) == {internal}                    # 不分大小写
+    assert found(one("level", "≠", "Internal")) == {public, bare}
+    assert found(one("year", ">", 2022)) == {internal}
+    assert found(one("year", "≤", "2021")) == {public}
+    assert found(one("tags", "contains", "报")) == {internal}
+    assert found(one("level", "start with", "pub")) == {public}
+    assert found(one("level", "end with", "nal")) == {internal}
+    assert found(one("level", "empty")) == {bare}
+    assert found(one("level", "not empty")) == {internal, public}
+    assert found(one("level", "看不懂的比较符", "x")) == set()                      # 不认识的当不满足
+
+    both = [{"name": "level", "comparison_operator": "=", "value": "Public"},
+            {"name": "year", "comparison_operator": ">", "value": 2022}]
+    assert found({"logic": "and", "conditions": both}) == set()
+    assert found({"logic": "or", "conditions": both}) == {internal, public}
+    # 和 document_ids 一起用：两道都要过
+    assert {c.doc_id for c in kb.retrieve("高压釜", [ds], [public, bare], metadata_condition=one("level", "not empty"))} == {public}
+
+
+def test_match_metadata_on_its_own():
+    cond = {"conditions": [{"name": "date", "comparison_operator": "≥", "value": "2025-09-01"}]}
+    assert match_metadata({"date": "2025-10-02"}, cond) and not match_metadata({"date": "2025-01-02"}, cond)
+    assert not match_metadata(None, cond) and match_metadata(None, None)
+
+
+def test_fake_kb_images(kb: InMemoryKbGateway):
+    ds = kb.ensure_dataset("i", "I")
+    doc = kb.add_text(ds, "带图.txt", "第一段 流程图\n\n第二段 没图")
+    image_id = kb.add_image(b"\x89PNG-fake", "image/png", doc_id=doc, chunk_index=0)
+
+    assert kb.fetch_image(image_id) == (b"\x89PNG-fake", "image/png")
+    first, second = kb.list_chunks(ds, doc)[0]
+    assert first.image_id == image_id and first.image_url and second.image_id is None and second.image_url is None
+    assert kb.retrieve("流程图", [ds])[0].image_id == image_id
+
+    loose = kb.add_image(b"jpg", "image/jpeg")                                     # 不挂在哪一段上的
+    assert kb.fetch_image(loose) == (b"jpg", "image/jpeg")
+    with pytest.raises(KeyError):
+        kb.fetch_image("img-nope")
+    with pytest.raises(KeyError):
+        kb.add_image(b"x", doc_id=doc, chunk_index=9)
+
+    kb.delete_document(ds, doc)
+    assert kb.chunk_images == {}
+    kb.reset()
+    assert kb.images == {}
+
+
+def test_real_gateway_has_everything_the_protocol_names():
+    """真实现（接 RAGFlow）和假的要有一样的方法、一样的参数名，业务代码才能两边通用。"""
+    import inspect
+
+    from app.ragflow.client import RagChunk, RagflowGateway
+
+    gw = RagflowGateway(base_url="http://ragflow.test", api_key="k")
+    try:
+        assert isinstance(gw, KbGateway)
+    finally:
+        gw.close()
+    names = [n for n, v in vars(KbGateway).items() if callable(v) and not n.startswith("_")]
+    assert set(names) == {"ensure_dataset", "upload_document", "parse", "status", "set_enabled", "delete_document",
+                          "retrieve", "list_chunks", "list_datasets", "fetch_image"}
+    for name in names:
+        want = inspect.signature(getattr(KbGateway, name)).parameters
+        for impl in (RagflowGateway, InMemoryKbGateway):
+            have = inspect.signature(getattr(impl, name)).parameters
+            for pname, p in want.items():
+                assert pname in have, f"{impl.__name__}.{name} 少了参数 {pname}"
+                assert have[pname].kind == p.kind, f"{impl.__name__}.{name} 的 {pname} 写法不一样"
+    # RAGFlow 的分块就是地基的 Chunk，多带几样
+    c = RagChunk(doc_id="d", doc_name="n", text="t", chunk_id="c1", dataset_id="ds", image_id="img")
+    assert isinstance(c, Chunk) and (c.chunk_id, c.dataset_id, c.image_id) == ("c1", "ds", "img")

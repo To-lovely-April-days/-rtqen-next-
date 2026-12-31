@@ -109,6 +109,20 @@ async def completions(body: AskBody, me: CurrentUser = Depends(current_user)) ->
     return _stream(run, run.segment)
 
 
+@router.get("/api/chat/levels")
+def levels(me: CurrentUser = Depends(current_user), db: Session = Depends(get_db)) -> dict[str, Any]:  # noqa: ARG001
+    """输入框里的「思考」：默认档位、能不能自己选、深度档开没开，以及现在的模型有哪几档（options，从低到高）。"""
+    from app.modules.chat import levels as lv
+
+    return lv.load(db).view()
+
+
+@router.get("/api/chat/plugins")
+def plugins(me: CurrentUser = Depends(current_user), db: Session = Depends(get_db)) -> list[dict[str, str]]:
+    """「＋ → 插件」里的开关：这个人能用的联网搜索、内置浏览器这类。"""
+    return service.plugins_for(db, me)
+
+
 class SessionBody(CamelModel):
     session_id: uuid.UUID
 

@@ -159,7 +159,7 @@ def last_deny_reason(audit_rows, action: str = "doc.download") -> str | None:
 
 
 def into_drive(*doc_ids) -> None:
-    """把文件标成「资料夹里的」（资料夹那块这一轮还没做，测试里直接改库）。"""
+    """把文件标成「资料夹里的」（不经资料夹的上传接口，直接改库）。"""
     from app.modules.documents.models import Document
 
     with core_db.session_scope() as s:

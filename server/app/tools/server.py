@@ -13,7 +13,8 @@
 - ``structuredContent``：``{"rtqen": {...}}``，只给界面。里面有：
   ``cards`` 卡片（一张一个 artifact 事件）、``sources`` 依据（EvidenceCard，``n`` 对应文字里的 [n]）、
   ``label`` / ``detail`` / ``result`` 这一步的名字、说明和右边的一小句结果、``computed`` 系统算出来的数、
-  ``step`` 同样的东西合在一起（tool / label / detail / result / status / empty）、``events`` 另外要发的事件（如 websearch）。
+  ``step`` 同样的东西合在一起（tool / label / detail / result / status / empty）、``events`` 另外要发的事件（如 websearch）、
+  ``ask`` 要停下来问用户的问题卡（ask_user、内置浏览器点提交之前）。
 
 用的是 MCP 官方 Python 库 2.x 的底层 ``Server``（工具的参数格式是手写的 JSON Schema，说明是老系统里调过的原话）。
 没有会话状态（stateless）：每个请求自己带身份，后端重启、开多个进程都不影响 goose。
@@ -49,8 +50,11 @@ from app.core.config import settings
 from app.tools import outbound, store
 from app.tools.registry import MAX_SAME_CALLS, Conversation, conversation_key, registry  # noqa: F401  conversation_key 别处从这里引
 
-# 引进来就登记上了
-from app.tools import calc_tools, card_tools, kb_tools, web_tools  # noqa: F401  isort: skip
+# 引进来就登记上了（app/main.py 启动时也会把 app/tools 下所有 *_tools.py 引一遍；这里写全，单独用这个文件时工具也是齐的）
+from app.tools import (  # noqa: F401  isort: skip
+    ask_tools, attach_tools, biz_tools, browser_tools, calc_tools, card_tools, chem_tools, image_tools, kb_tools,
+    lit_tools, ppt_tools, python_tools, sim_tools, web_tools,
+)
 
 log = logging.getLogger("rtqen.tools")
 
@@ -58,9 +62,16 @@ MCP_PATH = "/mcp"
 SERVER_NAME = "steward"          # goose 那边看到的名字（新建会话时点名用）
 INSTRUCTIONS = (
     "公司内部助手的工具。查公司资料用 search_knowledge，结果里每段带编号 [n]：回答里用到哪段，就在那句话后面写上它的编号。"
-    "数字计算、单位换算交给 calculate / convert_unit，不要心算。"
+    "数字计算、单位换算交给 calculate / convert_unit，不要心算；复杂的计算、出图、做文件、建三维模型用 run_python。"
     "表格、计算书、流程图这类内容用 show_table / show_block 显示成卡片，不要用文字再写一遍。"
+    "工具交回的文件、图片、表格已经显示给用户了，回答里不要再贴一遍。"
+    "工具说要等用户确认或回答时，这一轮就停下，把问题写给用户，不要替用户做决定。"
 )
+
+MSG_TURNED_OFF = "用户这一问把这个工具关掉了（输入框「＋」菜单里的开关），这一问不能用。用别的办法答；确实要用它，请用户把开关打开再问。"
+MSG_WAITING = ("这一轮已经在等用户回答了（{question}），现在不能再调用工具，也不要替用户选。"
+               "把问题和选项写给用户，这一轮到此为止；用户回答以后再继续。")
+WAITING_KEY = "waiting_for_user"     # conv.turn.memo 里的键：这一轮交给用户的问题（新的一轮开始就没了）
 
 # JSON-RPC 的出错码
 _INVALID_PARAMS = -32602
@@ -93,7 +104,7 @@ def _authorization(ctx: Any) -> str | None:
 
 def _result(outcome: ToolOutcome, spec: ToolSpec | None, name: str) -> types.CallToolResult:
     status = "error" if outcome.failed else "done"
-    label = spec.label if spec else name
+    label = outcome.label or (spec.label if spec else name)
     rtqen: dict[str, Any] = {
         "cards": outcome.cards,
         "sources": [e.to_card() for e in outcome.sources],
@@ -104,6 +115,9 @@ def _result(outcome: ToolOutcome, spec: ToolSpec | None, name: str) -> types.Cal
     }
     if outcome.events:
         rtqen["events"] = outcome.events
+    if outcome.ask is not None:
+        # 要停下来问用户：问题卡放在这里，对话那块认出来就发给界面（现在它还不认，所以工具同时让模型把问题写进回答）
+        rtqen["ask"] = outcome.ask
     return types.CallToolResult(
         content=[types.TextContent(type="text", text=outcome.text)],
         structured_content={"rtqen": rtqen},
@@ -114,6 +128,8 @@ def _result(outcome: ToolOutcome, spec: ToolSpec | None, name: str) -> types.Cal
 def _call_sync(name: str, args: dict[str, Any], authorization: str | None, call_id: str, progress: Any) -> types.CallToolResult:
     """一次工具调用（跑在工作线程里）：认人 → 看能不能用 → 查参数 → 干活 → 提交。"""
     db = core_db.new_session()
+    # 等外面的服务时把连接还回池里（见 base.release_db）：记在这条线程上，调用完取消
+    base.bind_db(db)
     try:
         try:
             me = user_from_tool_token(db, authorization)
@@ -125,13 +141,22 @@ def _call_sync(name: str, args: dict[str, Any], authorization: str | None, call_
             db.rollback()
             write_audit("tool.denied", "Denied", user=me, target_type="tool", target_id=name)
             return _result(ToolOutcome("这个工具现在没有开启。", summary="未开启", failed=True), spec, name)
+        session_id = str(me.extra.get("goose_session_id") or "")
+        # 用户这一问在「＋」菜单里关掉的（联网搜索、内置浏览器……）：这一问不给用
+        if name in base.turned_off(session_id):
+            return _result(ToolOutcome(MSG_TURNED_OFF, summary="用户关掉了", detail=_brief(args), failed=True), spec, name)
         bad = base.check_args(spec, args)
         if bad is not None:
             return _result(ToolOutcome(bad, summary="参数不对", detail=_brief(args), failed=True), spec, name)
 
-        session_id = str(me.extra.get("goose_session_id") or "")
         conv = registry.get(me.id, session_id)
         _sync_state(db, conv)
+        # 这一轮已经把问题交给用户了（ask_user、内置浏览器点提交之前）：用户回话之前什么工具都不再做
+        with conv.lock:
+            waiting = conv.turn.memo.get(WAITING_KEY)
+        if waiting:
+            return _result(ToolOutcome(MSG_WAITING.format(question=waiting), summary="等你回答", detail=_brief(args),
+                                       failed=True), spec, name)
         # 只读的查询：同样的参数这一轮里已经查过两次的，不再查（结果不会变，接着查只会把轮数耗光）
         if spec.read_only:
             same_key = name + "|" + json.dumps(args, ensure_ascii=False, sort_keys=True)
@@ -147,6 +172,9 @@ def _call_sync(name: str, args: dict[str, Any], authorization: str | None, call_
         try:
             outcome = spec.handler(ctx, args)
             db.commit()
+            if outcome.ask is not None:
+                with conv.lock:
+                    conv.turn.memo[WAITING_KEY] = str(outcome.ask.get("question") or "") or "（问题见上）"
         except ToolProblem as e:
             db.rollback()
             outcome = ToolOutcome(e.message, summary=e.summary, detail=_brief(args), failed=True)
@@ -162,6 +190,7 @@ def _call_sync(name: str, args: dict[str, Any], authorization: str | None, call_
         _save_state(db, conv)
         return _result(outcome, spec, name)
     finally:
+        base.bind_db(None)
         db.close()
 
 
@@ -177,9 +206,11 @@ def _list_sync(authorization: str | None) -> list[types.Tool]:
             me = user_from_tool_token(db, authorization)
         except ApiError as e:
             raise MCPError(_UNAUTHORIZED, e.message) from None
+        # 这一问关掉的不列（goose 多半在开会话时就取过清单了，所以真正拦在调用那一步，这里只是不多列）
+        off = base.turned_off(str(me.extra.get("goose_session_id") or ""))
         return [types.Tool(name=t.name, title=t.label, description=t.description, input_schema=t.schema,
                            annotations=types.ToolAnnotations(title=t.label, read_only_hint=t.read_only))
-                for t in base.tools_for(me, db)]
+                for t in base.tools_for(me, db) if t.name not in off]
     finally:
         db.close()
 
@@ -270,6 +301,10 @@ async def lifespan(app: FastAPI):
 
 
 def on_startup(app: FastAPI) -> None:
-    """启动时说一声：联网搜索隐去内部信息，现在靠哪些名单。"""
+    """启动时：说一声联网搜索隐去内部信息现在靠哪些名单；把三维模型转网格接到对话附件那块留的口子上。"""
     for line in outbound.sensitive_gaps():
         log.warning(line)
+    from app.tools import mesh
+
+    if not mesh.wire():
+        log.warning("三维模型的网页预览没接上：对话附件那一块没装，或者没有 register_mesh_builder 这个口子")

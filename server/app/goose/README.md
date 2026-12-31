@@ -55,6 +55,45 @@
 重开对话时，画图栏里改过的图以我们存的为准（同一个 `draft` 的卡片不用 goose 重发的原样）。
 - 每一问开始前会调 `app.tools.registry.registry.begin_turn(...)`。
 
+## 技能和规矩（第二批）
+
+goose 怎么拿到技能和「每条对话都要守的规矩」，是读它的源码、再用 1.64.0 接假模型看它发给模型的请求验过的：
+
+- **技能**：会话的工作文件夹（`session/new` 的 cwd，我们给的是 `<GOOSE_ROOT>/<账号>/work/<对话编号>`）下的
+  `.agents/skills/<代号>/SKILL.md`。清单（代号 + description）进系统提示词，模型用 goose 自带的 `load_skill`（`name` = 代号）拿全文。
+  goose **每一问都重新读**这个文件夹，所以每一问之前按这个人当下的角色、自己卸载了哪些重写一遍（`app/modules/skills/service.py` 的
+  `prepare_workdir`，对话那块在 `chat.service.register_workdir_prep` 这个口子上叫它），改角色、停用技能下一问就生效。
+- **工作文件夹不一定在后端这台机器上**：`GOOSE_RUNNER=docker` 时它在那个人容器的卷里（`/work/sessions/<对话编号>`）。
+  所以技能和规矩不直接写磁盘，走 `app/goose/workdir.py`：本机的直接写；容器里的打成 tar 用 Docker 的 `put_archive` 送进去
+  （文件主人设成容器里的 goose 用户），清理用 `exec_run`。**容器这条路只用假容器测过，没在真的 Docker 上跑过。**
+  放不进去、或者规矩文件找不到，这一问就不答（页面上提示「规矩和技能没有备好」），不会让没带规矩的助手作答。
+- goose 还会看 `~/.agents/skills`、`~/.claude/skills`、`<GOOSE_PATH_ROOT>/config/skills`：这几处我们不放东西。
+  跑 goose 的那个系统账号的家目录里不要放技能，否则所有人都看得到。
+- goose 自带两个关不掉的技能（`goose-doc-guide`、`web-search`）。同名的放在工作文件夹里会盖过它们，所以各放了一个「本平台不用」的空壳。
+- **规矩**：工作文件夹里的 `.goosehints`（`AGENTS.md` 也认）进系统提示词的「Project Hints」一段，也是每一问重新读。
+  内容是仓库根 `skills/_system/规矩.md` 填上公司名、提问人、后台配的公司简介和公司规则。
+  goose 自己那段开场白（「You are … goose」）还在前面，去不掉；规矩里写了被问到是谁时怎么答。
+- 「每个工具都问」的模式（`GOOSE_MODE=approve`）下，加载技能不去问用户，直接放行（它只是让模型看一份指南）。
+- 系统自带的技能在仓库根 `skills/<代号>/SKILL.md`（43 个，`skills/tools/convert.py` 从老系统转来的），启动时进库
+  （`assistant_skill`）；后台「技能」页改的以库里为准。镜像里要带上这个文件夹，位置不在仓库根时配 `SKILLS_DIR`。
+
+## 思考档位
+
+`POST /api/chat/completions` 的 `level`（auto / fast / standard / deep / max）照老规矩定出这一问用哪一档（`chat/levels.py`），
+发 `level {level, auto, reason, effort, applied}`，思考那一行的说明带上档位。
+
+goose 这边能调的只有会话的「思考强度」：`session/new` 回信的 `configOptions` 里有一项 `thinking_effort`
+（category 是 `thought_level`），用 `session/set_config_option {sessionId, configId, value}` 改。能选哪些值看模型：
+实测假模型（goose 不认识的模型名）只有 `off` 一个值，这时设别的值 goose 原样不动、也不报错。所以只有这个模型报了不止一个值才设，
+设完再看一眼是不是真改了；没设上 `applied` 是 false。老系统每档的「最多查几轮」「回答最长」「温度」goose 没有按会话调的地方，现在不起作用。
+
+## 工具引出来的界面事件、进度、边跑边出的输出
+
+- 工具结果的 `rtqen.events` 认的种类和形状见 `translate.py` 开头和 `tool_event`；plan / agents / wrap / unfinished 同时记进存下来的那份。
+- 工具中途报的进度（MCP 的 progress）放进这一步的说明：「高压釜 密封（正在查第 2 个资料库）」。
+- goose 自带的跑命令边跑边出的输出：最新的一行放进说明（「make build（输出：编译第 2 个文件）」），做完说明回到原样，
+  整段输出的末尾存在这一步的 `output` 里。聊天页的步骤只有「名字 / 说明 / 结果」三格，没有地方滚动显示整段输出。
+
 ## 测试
 
 `tests/goose/`：`test_translate.py` 用录下来的帧；标了 `goose` 的起假模型（`fake_model.py`）、假工具（`fake_steward.py`）、真的 goose、真的后端。

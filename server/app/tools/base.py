@@ -21,6 +21,7 @@
 """
 from __future__ import annotations
 
+import threading
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
@@ -30,6 +31,34 @@ from app.core import runtime_config
 from app.core.deps import CurrentUser
 from app.core.kb_gateway import KbGateway
 from app.tools.registry import Conversation, Evidence
+
+
+# ── 等外面的服务时不占着数据库连接 ─────────────────────────
+#
+# 一次工具调用用一个数据库会话。做 PPT、跑代码、出图、整份翻译要等外面的服务几十秒到十几分钟，
+# 这段时间要是一直占着连接（连接池默认只有 5 + 10 条），十几个人同时做文件，别的接口就都排不上了。
+# 所以：调用开始时把会话记在这条线程上（``bind_db``），每次往外发请求之前叫一声 ``release_db()``——
+# 把手上的改动提交掉，连接还回池里；之后再查库，会话自己会重新拿一条。
+# 也就是说：工具里在调外面的服务之前写进库的东西，到那一步就提交了，后面出错不会撤回。
+
+_bound = threading.local()
+
+
+def bind_db(db: Session | None) -> None:
+    """把这次调用的会话记在当前线程上（``None`` = 取消）。"""
+    _bound.db = db
+
+
+def release_db() -> None:
+    """要等外面的服务了：提交、把连接还回池里。当前线程上没记会话（不是在工具调用里）就什么都不做。"""
+    db: Session | None = getattr(_bound, "db", None)
+    if db is None:
+        return
+    try:
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
 
 
 # ── 参数格式（JSON Schema）的小帮手 ───────────────────────
@@ -72,6 +101,8 @@ class ToolOutcome:
     empty: bool = False                         # 没查到、没做（不是出错）
     events: list[dict[str, Any]] = field(default_factory=list)      # 另外要发给界面的事件 {kind, payload}
     computed: list[float] = field(default_factory=list)             # 系统算出来的数（核对回答里的数字时算有出处）
+    ask: dict[str, Any] | None = None           # 要停下来问用户的问题卡（AskSpec：question / options / multiple / more）
+    label: str = ""                             # 这一步换个名字显示（如运行代码做出了文件，显示成「做文件」）；空着用工具自己的名字
 
 
 class ToolProblem(Exception):
@@ -168,6 +199,23 @@ def tool_allowed(spec: ToolSpec, me: CurrentUser, db: Session) -> bool:
 
 def tools_for(me: CurrentUser, db: Session) -> list[ToolSpec]:
     return [t for t in TOOLS.values() if tool_allowed(t, me, db)]
+
+
+def turned_off(session_id: Any) -> set[str]:
+    """用户这一问在「＋」菜单里关掉的工具（老系统 AssistantService.OffTools：关了联网搜索、内置浏览器……这一问就不给用）。
+
+    按对话那块记的这一问的请求体里的 ``off`` 算；对话那块没装、这条对话现在没有在答，返回空。"""
+    try:
+        from app.modules.chat import service as chat
+        from app.modules.chat.turns import turn_context
+    except ImportError:
+        return set()
+    try:
+        body = turn_context(session_id) or {}
+        off = body.get("off")
+        return set(chat.off_tools(off)) if isinstance(off, (list, tuple, set)) else set()
+    except Exception:  # noqa: BLE001 取不到就当没关
+        return set()
 
 
 # ── 参数检查 ─────────────────────────────────────────────

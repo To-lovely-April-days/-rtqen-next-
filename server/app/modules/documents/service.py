@@ -1,6 +1,7 @@
-"""资料库和文件：建库、上传、列表、送去读、删除、下载、统计，以及文件自己的那些事（谁能看、换版本、回收站）。
+"""资料库和文件：建库、上传、列表、送去读、删除、下载、统计，以及文件自己的那些事（谁能看、换版本）。
 
-规则照老系统 DocumentService / KnowledgeBaseService / DriveService（文件那部分，不含文件夹）。
+规则照老系统 DocumentService / KnowledgeBaseService。文件夹、改名挪动、改分享范围、回收站在资料夹那块
+（app/modules/drive/service.py），它调这里的 upload_mine / set_share / supersede / delete_document。
 已定不做的：上传时那张信息表（客户、年份、设备类型、文档类别、项目编号）——上传只认「放哪个库」和「密级」。
 
 注意次序：先 ``db.commit()`` 再 ``write_audit``（见 app/core/audit.py 的说明）。
@@ -32,8 +33,7 @@ from app.modules.documents import access as acc
 from app.modules.documents import formats, kbsync
 from app.modules.documents import stats as upload_stats
 from app.modules.documents.enums import (
-    TRASH_DAYS, VIRTUAL_PREFIX, ChunkStrategy, ConfigKeys, DocVisibility, JobKind, JobStatus, KbTier,
-    ParseStatus, ReviewStatus,
+    VIRTUAL_PREFIX, ChunkStrategy, ConfigKeys, DocVisibility, JobKind, KbTier, ParseStatus, ReviewStatus,
 )
 from app.modules.documents.models import (
     DocMetadata, DocShare, Document, DocumentKb, KnowledgeBase, ParseJob, PublishRecord,
@@ -343,15 +343,38 @@ def set_share(db: Session, me: CurrentUser, doc: Document, visibility: str,
 
 
 def supersede(db: Session, approved: Iterable[Document], now: datetime) -> list[Document]:
-    """新版本通过了（或主管自己传、直接通过）：旧版下架、不再显示，留着做记录。返回被换下来的那些。不提交。"""
-    olds = {d.replaces_id for d in approved if d.replaces_id is not None}
-    if not olds:
-        return []
-    rows = list(db.scalars(select(Document).where(Document.id.in_(olds), Document.superseded_at.is_(None))).all())
-    for o in rows:
-        o.superseded_at = now
-        o.is_withdrawn = True
-    return rows
+    """新版本通过了（或主管自己传、直接通过）：旧版下架、不再显示，留着做记录。返回被换下来的那些。不提交。
+
+    顺着「这是谁的新版本」一路往前找，前面每一版都换下来——中间隔着一版没审过的（已经被更新的顶掉了）
+    也不会让最早那版又冒出来。
+    """
+    todo = {d.replaces_id for d in approved if d.replaces_id is not None}
+    seen: set[uuid.UUID] = set()
+    out: list[Document] = []
+    while todo:
+        seen |= todo
+        rows = list(db.scalars(select(Document).where(Document.id.in_(list(todo)))).all())
+        todo = {o.replaces_id for o in rows if o.replaces_id is not None} - seen
+        for o in rows:
+            if o.superseded_at is None:
+                o.superseded_at = now
+                o.is_withdrawn = True
+                out.append(o)
+    return out
+
+
+def _live_ancestor(db: Session, doc: Document) -> Document | None:
+    """往前找：这份是谁的新版本，一直找到还在用的那一版（已通过、没删、没被换下来）。没有就 None。"""
+    seen = {doc.id}
+    cur = doc
+    while cur.replaces_id is not None and cur.replaces_id not in seen:
+        seen.add(cur.replaces_id)
+        cur = db.get(Document, cur.replaces_id)
+        if cur is None:
+            return None
+        if cur.review == ReviewStatus.APPROVED and cur.deleted_at is None and cur.superseded_at is None:
+            return cur
+    return None
 
 
 def upload_mine(db: Session, me: CurrentUser, kb: KbGateway, storage: FileStorage, inc: Incoming,
@@ -363,6 +386,7 @@ def upload_mine(db: Session, me: CurrentUser, kb: KbGateway, storage: FileStorag
     """员工上传：只能放进本公司的内部库；交给部门主管审，主管自己传的直接通过并送去读。
 
     ``replace_id``：当这份（自己的）文件的新版本——沿用原来的名字、分享范围；新版本通过时旧版才下架。
+    换掉的那版自己还没通过的（待审核、被驳回），当场作废，新版本接在更早那份还在用的后面。
     ``in_drive`` / ``folder_id`` / ``file_name`` 给资料夹那块用（那边管文件夹和重名）。
     """
     allowed = selectable_kb_rows(db, me)
@@ -411,6 +435,14 @@ def upload_mine(db: Session, me: CurrentUser, kb: KbGateway, storage: FileStorag
         set_share(db, me, doc, vis, shares)
         doc.version = (old.version if old is not None else 0) + 1
         doc.replaces_id = old.id if old is not None else None
+        if old is not None and old.review != ReviewStatus.APPROVED:
+            # 换掉的那版自己还没通过（待审核或被驳回）：它到此为止，不用再审；
+            # 新版本接在它前面还在用的那一版后面，通过时才能把那一版换下来。
+            base = _live_ancestor(db, old)
+            old.superseded_at = utcnow()
+            old.is_withdrawn = True
+            if base is not None:
+                doc.replaces_id = base.id
         replaced = supersede(db, [doc], utcnow()) if auto else []
         db.commit()
     except Exception:
@@ -773,94 +805,6 @@ def set_withdrawn(db: Session, me: CurrentUser, kb: KbGateway, doc_id: uuid.UUID
     db.commit()
     write_audit("doc.withdraw_admin" if withdrawn else "doc.unwithdraw_admin", user=me,
                 target_type="document", target_id=doc_id, detail={"title": doc.title})
-
-
-# ═══ 自己的文件：分享范围、回收站 ═════════════════════════
-
-def update_mine(db: Session, me: CurrentUser, doc_id: uuid.UUID, visibility: str | None,
-                share_dept_ids: Iterable[uuid.UUID] | None, title: str | None = None) -> None:
-    """改分享范围（立刻生效，不用审）、改标题。别人的文件按「不存在」处理。"""
-    doc = _my_live(db, me, doc_id)
-    if visibility is not None:
-        set_share(db, me, doc, visibility, share_dept_ids)
-        doc.scope_changed_at = utcnow()
-    if title is not None:
-        doc.title = clean_name(title, 160, "文件")
-    db.commit()
-    write_audit("drive.update", user=me, target_type="document", target_id=doc_id,
-                detail={"visibility": visibility, "shareDepts": len(list(share_dept_ids or [])),
-                        "title": title})
-
-
-def trash_mine(db: Session, me: CurrentUser, kb: KbGateway, doc_id: uuid.UUID) -> None:
-    """删到「最近删除」，同时下架。30 天内能找回。
-
-    和老系统一样只管资料夹里的文件（in_drive）。交到资料库里的文件不走这里：
-    没通过的自己撤回，已经审核通过的要删请联系管理员——不然先进回收站再彻底删，就绕过这条规矩了。
-    """
-    doc = _my_live(db, me, doc_id)
-    if not doc.in_drive:
-        if doc.review == ReviewStatus.APPROVED:
-            raise ApiError.rule("DOC_ALREADY_APPROVED", "已审核通过的文件不能自己撤回，需要删除请联系管理员")
-        raise ApiError.rule("DOC_NOT_IN_DRIVE", "这份文件不在资料夹里，没有「最近删除」；还没通过的可以直接撤回")
-    doc.deleted_at = utcnow()
-    doc.is_withdrawn = True
-    db.commit()
-    kbsync.apply_enabled(kb, doc)
-    db.commit()
-    write_audit("drive.delete", user=me, target_type="document", target_id=doc_id, detail={"title": doc.title})
-
-
-def list_trash(db: Session, me: CurrentUser, kb: KbGateway, storage: FileStorage) -> list[dict[str, Any]]:
-    """「最近删除」。过了 30 天的在这时候彻底删掉（和老系统一样：本人打开这一页时才清）。"""
-    cutoff = utcnow() - timedelta(days=TRASH_DAYS)
-    expired = db.scalars(select(Document.id).where(
-        Document.in_drive.is_(True), Document.uploaded_by_id == me.id,
-        Document.deleted_at.is_not(None), Document.deleted_at < cutoff)).all()
-    for doc_id in expired:
-        try:
-            delete_document(db, me, kb, storage, doc_id)
-        except ApiError:
-            db.rollback()   # 正在读之类，下次再删
-    docs = db.scalars(select(Document).where(
-        Document.in_drive.is_(True), Document.uploaded_by_id == me.id, Document.deleted_at.is_not(None))
-        .order_by(Document.deleted_at.desc())).all()
-    return my_file_rows(db, docs)
-
-
-def _my_trashed(db: Session, me: CurrentUser, doc_id: uuid.UUID) -> Document:
-    doc = db.scalar(select(Document).where(
-        Document.id == doc_id, Document.in_drive.is_(True), Document.uploaded_by_id == me.id,
-        Document.deleted_at.is_not(None)))
-    if doc is None:
-        raise ApiError.rule("DOC_NOT_FOUND", "「最近删除」里没有这个文件")
-    return doc
-
-
-def restore_mine(db: Session, me: CurrentUser, kb: KbGateway, storage: FileStorage, doc_id: uuid.UUID) -> None:
-    """找回。找回后重新交主管审（主管自己的直接算通过）；本来就没过审的照旧。"""
-    doc = _my_trashed(db, me, doc_id)
-    doc.deleted_at = None
-    doc.is_withdrawn = False
-    auto = acc.approver_for(db, me.id, me.company_id).auto_approve
-    if doc.review == ReviewStatus.APPROVED and not auto:
-        doc.review = ReviewStatus.PENDING
-        doc.review_note = None
-        doc.reviewed_by_id = None
-        doc.reviewed_at = None
-    db.commit()
-    if doc.review == ReviewStatus.APPROVED and not doc.kb_doc_id and doc.parse_status == ParseStatus.NOT_PARSED:
-        _push_safely(db, kb, storage, doc, me.id)
-    else:
-        kbsync.apply_enabled(kb, doc)
-    db.commit()
-    write_audit("drive.restore", user=me, target_type="document", target_id=doc_id,
-                detail={"title": doc.title, "review": doc.review})
-
-
-def purge_mine(db: Session, me: CurrentUser, kb: KbGateway, storage: FileStorage, doc_id: uuid.UUID) -> None:
-    _my_trashed(db, me, doc_id)
-    delete_document(db, me, kb, storage, doc_id)
 
 
 # ═══ 上传统计 ═════════════════════════════════════════════

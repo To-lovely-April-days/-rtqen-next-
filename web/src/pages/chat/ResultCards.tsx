@@ -5,7 +5,7 @@ import { useNavigate } from 'react-router-dom';
 import { download } from '../../lib/api';
 import { CLS_LABEL, DELIVERY_LABEL, TICKET_LABEL, ledgerFilterSummary } from '../../lib/types';
 import type {
-  CaseDetailData, CaseRow, GenTranslated, LedgerTable, ProjectDetail, QaTemplateRec, Source,
+  CaseDetailData, CaseRow, LedgerTable, ProjectDetail, Source,
   TextTranslationResult, TicketRow, TicketStatus,
 } from '../../lib/types';
 import { FileView } from '../../components/FileView';
@@ -257,26 +257,6 @@ function CaseSection({ title, text }: { title: string; text: string }) {
   );
 }
 
-/** 生成意图：把匹配的模板递到对话里，点一个就在这儿开始填。 */
-export function TemplatePicker({ templates, onPick, busy }: {
-  templates: QaTemplateRec[]; onPick: (t: QaTemplateRec) => void; busy: boolean;
-}) {
-  return (
-    <ResultCard className="rc-mt" icon="file" title="可用模板" sub="挑一个就在这儿开始填，不换页" flush right={<Tag>{templates.length} 个</Tag>}>
-      {templates.map((t) => (
-        <CardRow key={t.id} lead={<FileGlyph name={`${t.name}.docx`} size={18} />} disabled={busy} onClick={() => onPick(t)}
-          right={<>
-            <Tag>{t.docType}</Tag>
-            <span className="m">{t.slotCount} 项</span>
-            <Btn disabled={busy} onClick={() => onPick(t)}>用这个</Btn>
-          </>}>
-          {t.name}
-        </CardRow>
-      ))}
-    </ResultCard>
-  );
-}
-
 /** 回答的依据：折起来，点开看每条出处与原文片段。一条 = 编号 · 密级 · 文件 · 相关度 / 章节页码 / 摘一段；点中的一圈靛蓝（设计稿「对话组件库 ③」）。 */
 export function SourcesCard({ sources, focus }: { sources: Source[]; focus: number | null }) {
   const [open, setOpen] = useState(false);
@@ -405,40 +385,6 @@ export function TicketsCard({ rows, status, note }: {
   );
 }
 
-/** 基准候选：查到历史项目后递出来，点一张就按它的配置继承。 */
-export function BaseCards({ items, active, onPick }: {
-  items: { projectNo: string; customerName: string; year: number; deviceType: string; deviceModel: string | null; inheritableSlots: number }[];
-  active: boolean; onPick: (projectNo: string | null) => void;
-}) {
-  // 拿它当基准之前先看一眼这单当时是怎么做的——光有编号和型号决定不了
-  const [peek, setPeek] = useState<string | null>(null);
-  return (
-    <ResultCard className="rc-mt" icon="versions" title="可作基准的历史项目" sub={`${items.length} 个 · 选一个就按它的配置往当前单子里填，逐项可改`}
-      foot={active && <>
-        <FootNote>没有合适的也可以不用基准</FootNote>
-        <Btn kind="text" onClick={() => onPick(null)}>不用基准，逐项填</Btn>
-      </>}>
-      <div className="pick-list">
-        {items.map((c) => (
-          <div key={c.projectNo} className="pick-row">
-            <span className="pick-t">
-              <span className="m pick-no">{c.projectNo}</span>
-              <span>{c.customerName} · {c.year} · {c.deviceType}{c.deviceModel ? ` ${c.deviceModel}` : ''}</span>
-            </span>
-            <Tag>可继承 {c.inheritableSlots} 项</Tag>
-            <Btn icon="eye" onClick={() => setPeek(c.projectNo)}>预览</Btn>
-            {active && <Btn onClick={() => onPick(c.projectNo)}>用这个</Btn>}
-          </div>
-        ))}
-      </div>
-      {peek && (
-        <ProjectPreviewModal projectNo={peek} onClose={() => setPeek(null)}
-          onPick={active ? onPick : undefined} />
-      )}
-    </ResultCard>
-  );
-}
-
 /** 一份文件的版式预览：不进语料库也能看，比如刚译出来的那一版。 */
 export function DocPreviewModal({ src, fileName, onClose, page, find, note }: {
   src: string; fileName: string; onClose: () => void; page?: number | null; find?: string | null; note?: string;
@@ -465,61 +411,4 @@ export function DocPreviewModal({ src, fileName, onClose, page, find, note }: {
       </div>
     </div>
   );
-}
-
-/** 整篇译文（FR-6.3）：译出来的是一份排好版的文件，所以这里给的是「看原件版式」和「下载」，
-    不是一段贴在对话里的文字。回填不了的地方、套用了哪些已审定术语，都摆在明处——
-    译文能不能对外，得由人看着这两样决定（FR-6.6）。 */
-export function TranslatedCard({ data }: { data: GenTranslated }) {
-  const [peek, setPeek] = useState(false);
-  const [more, setMore] = useState(false);
-  const zh2en = data.direction === 'zh2en';
-  const src = `/api/generate/translated/${data.taskId}.docx`;
-  return (<>
-    <ResultCard className="rc-mt" icon="lang" title={zh2en ? '英文版' : '中文版'} sub={data.fileName}
-      right={data.unfillable.length > 0 ? <Tag kind="warn">{data.unfillable.length} 处未回填</Tag> : undefined}
-      foot={<>
-        {(data.terms.length > 0 || data.unfillable.length > 0)
-          ? <Btn kind="text" iconRight={more ? 'chevUp' : 'down'} onClick={() => setMore(!more)}>{more ? '收起明细' : '看术语与未回填明细'}</Btn>
-          : <FootNote>译文能不能对外，请先看一遍版式</FootNote>}
-        <span className="rc-sp" />
-        <Btn icon="eye" onClick={() => setPeek(true)}>看版式</Btn>
-        <Btn kind="pri" icon="download" onClick={() => void download(src, data.fileName)}>下载</Btn>
-      </>}>
-      <KvList items={[
-        { name: '翻好', value: `${data.translated} / ${data.paragraphs}`, unit: '段' },
-        { name: '术语已套用', value: data.terms.length, unit: '条' },
-        { name: '没能回填', value: data.unfillable.length, unit: '处', note: data.unfillable.length > 0 ? '仍是原文' : undefined, tone: data.unfillable.length > 0 ? 'warn' : undefined },
-      ]} />
-      {(data.notice || data.draftBlank > 0 || more) && <div style={{ marginTop: 10 }}>
-        {data.notice && <Notice tone="warn" title="请先核对" detail={data.notice} />}
-        {data.draftBlank > 0 && (
-          <Notice title={`中文稿里还有 ${data.draftBlank} 项留空`} detail="译文里同样是空的。补齐后说一声「再出一版英文的」即可。" />
-        )}
-        {more && (
-          <div style={{ marginTop: data.notice || data.draftBlank > 0 ? 10 : 0 }}>
-            {data.terms.length > 0 && (
-              <>
-                <div className="case-sec-t">按已审定译法统一</div>
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, marginBottom: data.unfillable.length ? 10 : 0 }}>
-                  {data.terms.map((t) => (
-                    <Tag key={t.zh + t.en}>{t.zh}<Icon name="forward" size={11} />{t.en}</Tag>
-                  ))}
-                </div>
-              </>
-            )}
-            {data.unfillable.length > 0 && (
-              <>
-                <div className="case-sec-t">没能回填，仍是原文</div>
-                <ul style={{ margin: 0, paddingLeft: 18, fontSize: 12, lineHeight: 1.8, color: 'var(--ink-2)' }}>
-                  {data.unfillable.map((u, i) => <li key={i}>{u}</li>)}
-                </ul>
-              </>
-            )}
-          </div>
-        )}
-      </div>}
-    </ResultCard>
-    {peek && <DocPreviewModal src={src} fileName={data.fileName} onClose={() => setPeek(false)} />}
-  </>);
 }

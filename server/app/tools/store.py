@@ -19,16 +19,16 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.db import Base, get_engine, session_scope, utcnow
-from app.tools.models import ToolConv, ToolConvItem
+from app.tools.models import ToolConv, ToolConvItem, ToolMadeFile
 from app.tools.registry import MAX_EVIDENCE, Conversation
 
 log = logging.getLogger("rtqen.tools")
 
-TABLES = [ToolConv.__table__, ToolConvItem.__table__]
+TABLES = [ToolConv.__table__, ToolConvItem.__table__, ToolMadeFile.__table__]
 
 
 def create_tables() -> None:
-    """建这两张表（已经有就不动）。启动时 ``server.mount`` 调。"""
+    """建工具这块的表（已经有就不动）。启动时 ``server.mount`` 调。"""
     Base.metadata.create_all(get_engine(), tables=TABLES)
 
 

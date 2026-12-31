@@ -18,6 +18,8 @@ dependencies = [
     "python-docx>=1.1",
     "pypdf>=5",
     "pillow>=10",
+    "python-pptx>=1.0",   # 读、写 PPT（老系统用 OpenXml 读 pptx；对话附件、做 PPT 要用）
+    "docker>=7.1",        # Docker 的 Python 库：每人一个容器的那种 goose 管理要用
 ]
 
 [dependency-groups]
@@ -25,6 +27,7 @@ dev = [
     "pytest>=8",
     "pytest-asyncio>=0.24",
     "anyio>=4",
+    "ruff>=0.8",
 ]
 
 [tool.uv]
@@ -38,3 +41,16 @@ asyncio_default_fixture_loop_scope = "function"
 markers = [
     "goose: 要本机装好的 goose 才能跑的真连通测试，没有时自动跳过",
 ]
+
+# ruff：只查真的错（没定义的名字、没用到的引入这类），不管排版。不要拿它整理全仓库的格式。
+#   uv run ruff check app tests
+[tool.ruff]
+target-version = "py312"
+line-length = 140
+extend-exclude = ["data", ".venv"]
+
+[tool.ruff.lint]
+select = ["E9", "F"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["E402"]

@@ -108,6 +108,8 @@ class TurnState:
     same_calls: dict[str, int] = field(default_factory=dict)
     computed: list[float] = field(default_factory=list)    # 系统算出来的数（以后核对回答里的数字用）
     searches: list[str] = field(default_factory=list)
+    # 各工具自己在这一轮里要记的东西（跑过哪些代码、做了几版文件、出了几轮图……），键由工具自己定
+    memo: dict[str, Any] = field(default_factory=dict)
 
 
 class Conversation:
@@ -124,6 +126,8 @@ class Conversation:
         self.turn = TurnState()
         self.touched = time.monotonic()
         self.card_seq = 0
+        # 这条对话里跨轮要记、但不用存库的东西（浏览器开着哪个标签、等用户确认的那一步……）。后端重启就没了
+        self.memo: dict[str, Any] = {}
         # 和库里那份对账用（app/tools/store.py）
         self.version = 0                      # 手上这份是库里的第几版；0 = 库里还没有
         self.turn_no = 0                      # 库里记的第几轮（别的进程开了新的一轮，这边靠它知道）

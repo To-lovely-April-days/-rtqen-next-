@@ -27,7 +27,6 @@ const ADMIN_NAV: { label: string; items: AdminNavItem[] }[] = [
   {
     label: '模板与技能',
     items: [
-      { to: '/admin/templates', name: '模板', icon: 'chat', perms: [Perm.TemplateManage] },
       { to: '/admin/skills', name: '技能', icon: 'book', perms: [Perm.TemplateManage] },
       { to: '/admin/hazard-data', name: '国家目录', icon: 'shield', perms: [Perm.TemplateManage] },
       { to: '/admin/ppt-templates', name: 'PPT 模板', icon: 'slides', perms: [Perm.TemplateManage] },

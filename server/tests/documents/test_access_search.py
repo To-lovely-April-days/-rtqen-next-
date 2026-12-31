@@ -118,30 +118,7 @@ def test_department_visibility(org, admin_client, audit_rows):
     assert (row["visibility"], row["shareDeptNames"]) == ("Departments", ["销售中心"])
 
 
-def test_changing_the_share_scope_takes_effect_at_once(org, admin_client, db, audit_rows):
-    a, b, c = org["a"], org["b"], org["c"]
-    doc = _approved(a, admin_client, text="配方 工艺 参数", visibility="Owner")
-    assert found_ids(b, "配方 工艺") == set() and found_ids(c, "配方 工艺") == set()
-
-    assert a.patch(f"/api/my-files/{doc}", json={"visibility": "Department"}).status_code == 204
-    assert found_ids(b, "配方 工艺") == {doc} and found_ids(c, "配方 工艺") == set()
-    assert doc_row(doc).review == "Approved" and doc_row(doc).scope_changed_at is not None    # 改范围不用再审
-
-    assert a.patch(f"/api/my-files/{doc}", json={"visibility": "Departments", "shareDeptIds": [str(org["east"])]}
-                   ).status_code == 204
-    assert found_ids(b, "配方 工艺") == set() and found_ids(c, "配方 工艺") == {doc}
-    mine = next(m for m in a.get("/api/my-files").json() if m["id"] == doc)
-    assert (mine["visibility"], mine["shareDepts"]) == ("Departments", [{"id": str(org["east"]), "name": "华东组"}])
-
-    none_picked = a.patch(f"/api/my-files/{doc}", json={"visibility": "Departments", "shareDeptIds": []})
-    assert none_picked.status_code == 422 and none_picked.json()["code"] == "SHARE_DEPTS_REQUIRED"
-    unknown = a.patch(f"/api/my-files/{doc}", json={"visibility": "Departments", "shareDeptIds": [str(uuid.uuid4())]})
-    assert unknown.json()["code"] == "SHARE_DEPT_NOT_FOUND"
-    assert a.patch(f"/api/my-files/{doc}", json={"visibility": "Everyone"}).json()["code"] == "VISIBILITY_INVALID"
-    # 别人的文件改不了，按「不存在」处理
-    assert b.patch(f"/api/my-files/{doc}", json={"visibility": "Company"}).json()["code"] == "DOC_NOT_FOUND"
-    assert a.patch(f"/api/my-files/{doc}", json={"visibility": "Company"}).status_code == 204
-    assert found_ids(b, "配方 工艺") == {doc}
+# 改分享范围的测试在 tests/drive/test_files.py（接口是 PATCH /api/drive/files/{id}）。
 
 
 # ── 审核、下架 ──

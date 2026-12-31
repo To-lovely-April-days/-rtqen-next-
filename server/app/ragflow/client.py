@@ -45,11 +45,9 @@ class RagflowError(RuntimeError):
 class RagChunk(Chunk):
     """比地基的 Chunk 多几样 RAGFlow 才有的东西。"""
 
-    chunk_id: str = ""                       # RAGFlow 的分块编号
-    dataset_id: str | None = None            # 在哪个资料库
+    # 分块编号 chunk_id、资料库 dataset_id、配图编号 image_id 在地基的 Chunk 上
     # 在原文件里的位置：[[页码, 左, 右, 上, 下], …]（页码从 1 起；没有版面信息的文件是空的）
     positions: list[list[float]] = field(default_factory=list)
-    image_id: str | None = None              # 分块配图的编号（表格截图、插图）
     highlight: str | None = None             # 带 <em> 的命中片段
     term_similarity: float | None = None
     vector_similarity: float | None = None
@@ -289,7 +287,7 @@ class RagflowGateway:
         chunks.sort(key=lambda c: c.score, reverse=True)
         return chunks[:top_k]
 
-    def list_chunks(self, dataset_id: str, doc_id: str, *, page: int = 1, page_size: int = 100) -> tuple[list[Chunk], int]:
+    def list_chunks(self, dataset_id: str, doc_id: str, page: int = 1, page_size: int = 100) -> tuple[list[Chunk], int]:
         """一份文件的分块，按 RAGFlow 给的顺序。返回（这一页的分块, 一共多少块）。停用的分块不给。"""
         data = self._call("GET", f"/api/v1/datasets/{dataset_id}/documents/{doc_id}/chunks", what="读原文",
                           params={"page": page, "page_size": page_size})
@@ -311,6 +309,9 @@ class RagflowGateway:
 
     def fetch_image(self, image_id: str) -> tuple[bytes, str]:
         """代取一张分块配图：返回（图片字节, 类型）。"""
+        # 编号会拼进地址里，只收 RAGFlow 自己会给的那种（字母数字、-、_），免得被人拿 ../ 拼去别的接口
+        if not image_id or not all(ch.isascii() and (ch.isalnum() or ch in "-_") for ch in image_id):
+            raise RagflowError("取图片：图片编号不对", status=404)
         try:
             resp = self._client.get(f"/api/v1/documents/images/{image_id}")
         except httpx.HTTPError as e:

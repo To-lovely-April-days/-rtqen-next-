@@ -95,7 +95,8 @@ def test_unconfirmed_copy_cannot_be_put_live_by_unwithdraw(admin_client, auth_cl
     assert download_status(customer, copy) == (403, "FORBIDDEN_DOCUMENT")
     assert admin_client.get("/api/publish").json()[0]["status"] == "待确认"
     # 上传人也不能拿「最近删除」再「找回」来绕
-    assert admin_client.post(f"/api/my-files/{copy}/trash").status_code == 422
+    assert admin_client.delete(f"/api/drive/files/{copy}").status_code == 422
+    assert admin_client.post(f"/api/drive/trash/{copy}/restore").status_code == 422
     assert doc_row(copy).is_withdrawn and doc_row(copy).deleted_at is None
 
     # 确认之后就是普通的公开文件：下架、再上架都行

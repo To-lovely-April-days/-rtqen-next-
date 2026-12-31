@@ -3,6 +3,10 @@
 开对话时后端给这个人的 goose 会话附上 ``Authorization: Bearer <身份令牌>``，goose 每次调我们的工具都原样带回来；
 工具用 ``verify_tool_token`` 认出是谁，再用 ``user_from_tool_token`` 查库拿到 CurrentUser（权限按当下的算）。
 
+令牌里的会话编号（sid）是 **我们自己的对话编号**（``qa_session.id``），不是 goose 那边的会话编号：
+开对话时由 ``app/modules/chat`` 发出。工具里要知道「现在在哪条对话里」，用
+``app.modules.chat.service.session_for_tool(db, me)``，不要自己拿 sid 去查。
+
 令牌 = base64url(JSON{uid, sid, exp}) + "." + base64url(HMAC-SHA256)。不是登录令牌，不能拿来调普通接口。
 """
 from __future__ import annotations
@@ -32,7 +36,7 @@ class ToolTokenError(Exception):
 @dataclass(frozen=True)
 class ToolIdentity:
     user_id: uuid.UUID
-    session_id: str          # goose 会话编号
+    session_id: str          # 对话编号（qa_session.id）
     expires_at: int          # 到期时间（秒）
 
 
@@ -51,7 +55,7 @@ def _unb64(text: str) -> bytes:
 
 
 def issue_tool_token(user: "CurrentUser | uuid.UUID | Any", session_id: str, ttl_minutes: int | None = None) -> str:
-    """``user`` 给 CurrentUser、AppUser 或账号编号都行；``session_id`` 是 goose 会话编号。"""
+    """``user`` 给 CurrentUser、AppUser 或账号编号都行；``session_id`` 是对话编号（qa_session.id）。"""
     user_id = user if isinstance(user, uuid.UUID) else user.id
     minutes = ttl_minutes if ttl_minutes is not None else settings.tool_token_minutes
     payload = {"uid": str(user_id), "sid": str(session_id), "exp": int(time.time() + minutes * 60)}
@@ -90,5 +94,7 @@ def user_from_tool_token(db: Session, token: str | None) -> "CurrentUser":
     except ToolTokenError as e:
         raise ApiError(401, "TOOL_TOKEN_INVALID", str(e)) from None
     me = build_current_user(db, ident.user_id, check_session=False)
+    me.extra["session_id"] = ident.session_id
+    # 老名字，留着不改：工具入口和对话那块还按这个键取。里面是对话编号，不是 goose 的会话编号
     me.extra["goose_session_id"] = ident.session_id
     return me

@@ -110,12 +110,19 @@ def test_payload_is_what_the_page_restores():
     assert "interrupted" not in p and isinstance(p["seconds"], float)
 
 
-def test_shell_turn_live_output_is_not_forwarded_line_by_line():
+def test_shell_turn_live_output_shows_the_latest_line_while_running():
     tr, outs, _ = run("shell")
     steps = [o.payload for o in outs if o.kind == "step" and o.payload["id"] == "call_fake_1"]
-    assert [s["status"] for s in steps] == ["running", "done"]
+    assert [s["status"] for s in steps][0] == "running" and steps[-1]["status"] == "done"
     assert steps[0]["tool"] == "shell" and steps[0]["label"] == "跑命令"
-    assert steps[0]["detail"] == "echo hello-from-goose && pwd" and steps[1]["result"] == "完成"
+    assert steps[0]["detail"] == "echo hello-from-goose && pwd" and steps[-1]["result"] == "完成"
+    # 边跑边出的输出：最新的一行跟在说明后面；做完说明回到原样，整段输出留在 output 里
+    live = [s for s in steps[1:-1]]
+    assert live and all(s["status"] == "running" for s in live)
+    assert live[0]["detail"] == "echo hello-from-goose && pwd（输出：hello-from-goose）"
+    assert steps[-1]["detail"] == "echo hello-from-goose && pwd" and "hello-from-goose" in steps[-1]["output"]
+    assert "hello-from-goose" in tr.payload()["steps"][-1]["output"] or any(
+        "hello-from-goose" in (s.get("output") or "") for s in tr.payload()["steps"])
     assert not [o for o in outs if o.kind == "artifact"]
     assert tr.answer == "命令跑完了，结果在上面。"
 
@@ -330,3 +337,89 @@ def test_replay_carries_sources_over_to_later_turns():
     assert [c["n"] for c in first.payload["evidence"]["other"]] == [2]
     assert [c["n"] for c in second.payload["evidence"]["used"]] == [1] and second.payload["evidence"]["other"] == []
     assert second.payload["verify"]["missingRefs"] == [] and second.payload["verify"]["verified"] == 1
+
+
+# ── 工具引出来的界面事件 ─────────────────────────────────────
+
+def _tool_done(tr: Translator, call_id: str, rtqen: dict) -> list[Out]:
+    tr.feed(ToolCall("s", call_id, "steward: x", "steward__x", "steward", {}))
+    return tr.feed(ToolCallUpdate("s", call_id, "completed", text="好了", raw_output={"rtqen": rtqen}))
+
+
+def test_tool_events_are_shaped_for_the_page_and_bad_ones_dropped():
+    from app.goose.translate import tool_event
+
+    assert tool_event("websearch", {"url": "https://a.cn/x", "title": "标题"}) == {"url": "https://a.cn/x", "title": "标题"}
+    assert tool_event("websearch", {"url": "javascript:alert(1)"}) is None and tool_event("websearch", {}) is None
+    assert tool_event("browser", {"url": "https://a.cn", "tab": "t1"}) == {"url": "https://a.cn", "tab": "t1", "title": "https://a.cn"}
+    assert tool_event("ppt_live", {"state": "start", "title": "汇报"})["state"] == "start" and tool_event("ppt_live", {}) is None
+    plan = tool_event("plan", {"items": [{"title": "查资料", "status": "now"}, {"title": "写回答", "status": "乱写"}, "坏的"]})
+    assert plan == {"items": [{"title": "查资料", "status": "now", "steps": []}, {"title": "写回答", "status": "todo", "steps": []}],
+                    "revisions": 0, "reasons": [], "finished": False}
+    assert tool_event("plan", {"items": "不是列表"}) is None
+    assert tool_event("agents", {"id": "a1", "items": []}) == {"id": "a1", "items": [], "kind": "agents"}
+    assert tool_event("agents", {"items": []}) is None
+    assert tool_event("unfinished", {"left": ["出图", 2]}) == {"left": ["出图", "2"]}
+    assert tool_event("notice", {"message": " "}) is None and tool_event("notice", {"message": "注意"}) == {"message": "注意"}
+    assert tool_event("artifact_settle", {"draft": "d1"}) == {"draft": "d1"} and tool_event("artifact_draft", {}) is None
+    assert tool_event("wrap", {"check": "都做完了"}) == {"check": "都做完了"}
+    for control in ("meta", "delta", "done", "error", "step", "level"):
+        assert tool_event(control, {"text": "x"}) is None
+
+
+def test_plan_agents_wrap_from_tools_are_emitted_and_saved():
+    tr = Translator(clock=Clock())
+    tr.start()
+    outs = _tool_done(tr, "c1", {"events": [
+        {"kind": "plan", "payload": {"items": [{"title": "查资料", "status": "now"}]}},
+        {"kind": "agents", "payload": {"id": "a1", "items": [{"n": 1, "title": "读论文", "status": "running"}]}},
+        {"kind": "done", "payload": {"messageId": "伪造的"}},
+        {"kind": "plan", "payload": {"items": "坏的"}}]})
+    assert [o.kind for o in outs] == ["step", "plan", "agents"]
+    outs = _tool_done(tr, "c2", {"events": [
+        {"kind": "plan", "payload": {"items": [{"title": "查资料", "status": "done"}], "finished": True}},
+        {"kind": "agents", "payload": {"id": "a1", "items": [{"n": 1, "title": "读论文", "status": "done"}]}},
+        {"kind": "wrap", "payload": {"check": "核对过了", "left": []}},
+        {"kind": "unfinished", "payload": {"left": ["出图"]}}]})
+    assert [o.kind for o in outs] == ["step", "plan", "agents", "wrap", "unfinished"]
+    tr.feed(MessageChunk("s", "做完了。"))
+    tr.finish("end_turn")
+    p = tr.payload()
+    assert p["plan"]["finished"] is True and p["plan"]["items"][0]["status"] == "done"
+    assert [(a["id"], a["items"][0]["status"]) for a in p["agents"]] == [("a1", "done")]      # 同一张卡只留最新的
+    assert p["wrap"] == {"check": "核对过了", "left": []} and p["unfinished"] == ["出图"]
+    # 没有这些的回答，存下来的那份里也没有这几个键
+    plain = Translator(clock=Clock())
+    plain.start()
+    plain.finish("end_turn")
+    assert not {"plan", "agents", "wrap", "unfinished"} & set(plain.payload())
+
+
+def test_tool_progress_and_live_output_update_the_running_step():
+    tr = Translator(clock=Clock())
+    tr.start()
+    tr.feed(ToolCall("s", "c1", "shell", "shell", "developer", {"command": "make build"}))
+    out = tr.feed(ToolCallUpdate("s", "c1", None, notification_type="live_output",
+                                 notification={"chunks": [{"output": "编译第 1 个文件\n"}, {"output": "编译第 2 个文件\n"}]}))
+    assert [o.payload["detail"] for o in out] == ["make build（输出：编译第 2 个文件）"]
+    assert tr.feed(ToolCallUpdate("s", "c1", None, notification_type="live_output",
+                                  notification={"chunks": [{"output": "\n"}]})) == []                # 最新一行没变就不重发
+    out = tr.feed(ToolCallUpdate("s", "c1", None, notification_type="progress", notification={"message": "打包中"}))
+    assert out[0].payload == {"id": "c1", "tool": "shell", "label": "跑命令", "detail": "make build（打包中）", "status": "running"}
+    done = tr.feed(ToolCallUpdate("s", "c1", "completed", text="ok", raw_output={"exit_code": 0}))[0].payload
+    assert done["detail"] == "make build" and done["result"] == "完成" and done["output"].startswith("编译第 1 个文件")
+
+
+def test_think_line_carries_the_level():
+    tr = Translator(clock=Clock())
+    tr.level_head = "标准（自动：问题里有「选型」）"
+    tr.start()
+    tr.feed(ThoughtChunk("s", "想一下"))
+    tr.feed(MessageChunk("s", "答"))
+    think = [o.payload for o in tr.finish("end_turn") if o.kind == "step"][-1]
+    assert think["detail"].startswith("标准（自动：问题里有「选型」） · 想了")
+    quick = Translator(clock=Clock())
+    quick.level_head = "快速"
+    quick.start()
+    quick.feed(MessageChunk("s", "答"))
+    assert [o.payload for o in quick.finish("end_turn") if o.kind == "step"][-1]["detail"] == "快速 · 不思考，直接答"

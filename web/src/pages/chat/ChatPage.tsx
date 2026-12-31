@@ -15,12 +15,12 @@ import {
   AssistantRuntimeProvider, ComposerPrimitive, MessagePrimitive,
   ThreadPrimitive, useAuiState, useExternalStoreRuntime,
 } from '@assistant-ui/react';
-import { ApiError, download, get, post, put, sse } from '../../lib/api';
+import { ApiError, get, put, sse } from '../../lib/api';
 import { useAuth } from '../../lib/auth';
 import { Perm, unwrapLedgerTable } from '../../lib/types';
 import type {
-  CaseDetailData, CaseRow, ChatAttachment, GenChatPayload, GenChatTurnResult, KbRow, LedgerTable, LitTaskRow, QaSessionRow, VocabRow,
-  QaTemplateRec, QaTimeline, SessionRowT, SessionView, Source, TextTranslationResult, TicketRow,
+  CaseDetailData, CaseRow, ChatAttachment, KbRow, LedgerTable, LitTaskRow, QaSessionRow, VocabRow,
+  QaTimeline, Source, TextTranslationResult, TicketRow,
   AssistantStep, EvidenceCard as EvidenceRef, VerifyReport, AskSpec, ToolArtifact, AgentsCardData, PlanState, PptTemplateRow, WrapData,
 } from '../../lib/types';
 import { AgentsCard } from './AgentsCard';
@@ -44,10 +44,8 @@ import { ATTACH_ACCEPT, formatSize, useAttachments } from './useAttachments';
 import type { PendingFile } from './useAttachments';
 import { Prose } from '../../components/Prose';
 import { ErrorBox } from '../../components/Common';
-import { AdviceCard, EquipmentCard, EvidenceCard, SummaryCard } from '../generate/ChatCards';
-import { AgentProgressCard, BaseCards, CasesCard, LedgerCard, mergeAgentSteps, NoResultCard, SourcesCard, TemplatePicker, TicketsCard, TranslatedCard, TranslationCard } from './ResultCards';
+import { AgentProgressCard, CasesCard, LedgerCard, mergeAgentSteps, NoResultCard, SourcesCard, TicketsCard, TranslationCard } from './ResultCards';
 import type { AgentStep } from './ResultCards';
-import { LivePreview } from './LivePreview';
 import { Home } from './home/Home';
 import { ThinkingStage } from '../../components/pet/ThinkingStage';
 import { MsgActions } from './MsgActions';
@@ -88,11 +86,8 @@ interface Msg {
   translation?: (TextTranslationResult & { direction: string; source: string | null; sourceText: string }) | null;
   cases?: { rows: CaseRow[]; detail: CaseDetailData | null; keyword: string; note: string };
   tickets?: { rows: TicketRow[]; status: string | null; note: string };
-  templates?: QaTemplateRec[] | null;
-  gen?: GenChatPayload;          // 方案生成的一轮
   files?: string[];              // 用户这句话带的文件（只显示文件名）
   skill?: string;                // 用户这一问点名用的技能
-  genSessionId?: string;
   // 通用助手这一轮：过程、依据（用到的 / 没用上的）、核对结果、用时、提示
   steps?: AssistantStep[];
   evidence?: { used: EvidenceRef[]; other: EvidenceRef[] };
@@ -121,10 +116,7 @@ const MsgCtx = createContext<{
   busy: boolean;
   focusSource: number | null;
   setFocusSource: (n: number | null) => void;
-  pickTemplate: (t: QaTemplateRec) => void;
-  genTurn: (body: Record<string, unknown>) => Promise<void>;
   correctIntent: (q: string) => void;
-  genSessionId: string | null;
   refs: { msgId: string; focus: number | null } | null;
   showRefs: (msgId: string, focus?: number | null) => void;
   sendText: (text: string) => void;
@@ -134,7 +126,7 @@ const MsgCtx = createContext<{
   deepAgain: (question: string) => void;
 }>({
   byId: new Map(), busy: false, focusSource: null, setFocusSource: () => {},
-  pickTemplate: () => {}, genTurn: async () => {}, correctIntent: () => {}, genSessionId: null,
+  correctIntent: () => {},
   refs: null, showRefs: () => {}, sendText: () => {}, openPreview: () => {}, deepOk: false, deepAgain: () => {},
 });
 
@@ -158,8 +150,6 @@ export default function ChatPage() {
   const [opening, setOpening] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [qaSessionId, setQaSessionId] = useState<string | null>(null);
-  const [genSessionId, setGenSessionId] = useState<string | null>(null);
-  const [genTitle, setGenTitle] = useState<string | null>(null);
   const [focusSource, setFocusSource] = useState<number | null>(null);
   // 右侧参考资料：看的是哪条回答、聚焦第几条依据。null 为收起
   const [refs, setRefs] = useState<{ msgId: string; focus: number | null } | null>(null);
@@ -172,7 +162,6 @@ export default function ChatPage() {
     setUsedOpen(v);
     try { localStorage.setItem('htlab.used.open', v ? '1' : '0'); } catch { /* 存不了就只在本页生效 */ }
   };
-  const [showPreview, setShowPreview] = useState(true);
   // 右侧预览面板：网页代码、网页浏览、长文档、文件。打开时盖住参考资料
   const [panel, setPanel] = useState<Panel | null>(null);
   // 右侧画图栏：开着哪张 PID（卡片编号）。开着时助手改图在这张上接着改
@@ -236,7 +225,6 @@ export default function ChatPage() {
       return add.length ? [...tabs, ...add] : tabs;
     });
   }, []);
-  const [revision, setRevision] = useState(0);
   // 首页输入框上的处理方式：自动判断，或指定查资料/查项目/出文档（走服务端的 forcedIntent）
   const [mode, setMode] = useState<Mode>('auto');
   // 资料范围：全部 / 某个知识库 / 某一类文档。对一条对话一直生效，随检索条件下发（服务端检索本来就支持）
@@ -509,9 +497,6 @@ export default function ChatPage() {
                 },
               });
               break;
-            case 'generate':
-              patch(id, { text: (p.message as string) ?? '', templates: (p.templates as QaTemplateRec[] | null) ?? null });
-              break;
             case 'error':
               // 服务端临时出错可以自己续；业务规则、权限这类错误照实说
               if (p.code === 'INTERNAL_ERROR') { failed = 'soft'; failMsg = p.message as string; }
@@ -558,70 +543,28 @@ export default function ChatPage() {
     }
   }, [qaSessionId, scope, level, canPickLevel, panel, webTabs, webActive, openPreview, projectId, skill, ppt, off]);
 
-  // ── 方案生成的一轮：会话已开时，这条对话就由它接着走 ──────────
-  const runGenTurn = useCallback(async (sessionId: string, body: Record<string, unknown>) => {
-    try {
-      const r = await post<GenChatTurnResult>(`/api/generate/sessions/${sessionId}/conversation`, body);
-      for (const m of r.newMessages) {
-        if (m.role === 'user') continue;            // 用户那条我们已经先上屏了
-        let payload: GenChatPayload = {};
-        try { payload = m.payload ? (JSON.parse(m.payload) as GenChatPayload) : {}; } catch { /* 老数据容错 */ }
-        push({ id: `g${m.id}`, role: 'assistant', text: m.content, gen: payload, genSessionId: sessionId });
-      }
-      setRevision((n) => n + 1);   // 文档变了，右边预览跟着重取
-    } catch (err) {
-      push({ id: newId(), role: 'assistant', text: '', error: err instanceof ApiError ? err.message : '这一轮没能完成' });
-    }
-  }, []);
-
   const send = useCallback(async (text: string, levelOverride?: Level) => {
     if (!text.trim() || busy) return;
     setBusy(true);
-    const withFiles = canAttach && !genSessionId && att.files.some((f) => f.state !== 'error');
-    const picked = !genSessionId && skill ? skill.name : undefined;
+    const withFiles = canAttach && att.files.some((f) => f.state !== 'error');
+    const picked = skill ? skill.name : undefined;
     if (picked) setSkill(null);      // 技能只管这一问（askQa 这一轮还拿着它）
     push({ id: newId(), role: 'user', text, skill: picked,
       files: withFiles ? att.files.filter((f) => f.state !== 'error').map((f) => f.name) : undefined });
     try {
-      if (genSessionId) await runGenTurn(genSessionId, { message: text });
-      else {
-        // 文件还在解析就等它出结果再问——不然这一问拿不到文件内容
-        const { ids } = withFiles ? await att.take() : { ids: [] as string[] };
-        await askQa(text, mode === 'auto' ? undefined : mode, ids, levelOverride);
-      }
+      // 文件还在解析就等它出结果再问——不然这一问拿不到文件内容
+      const { ids } = withFiles ? await att.take() : { ids: [] as string[] };
+      await askQa(text, mode === 'auto' ? undefined : mode, ids, levelOverride);
       setMode('auto');
       void qc.invalidateQueries({ queryKey: ['qa-sessions'] });
       void qc.invalidateQueries({ queryKey: ['chat-files'] });
       if (projectId) { void qc.invalidateQueries({ queryKey: ['chat-projects'] }); void qc.invalidateQueries({ queryKey: ['chat-project', projectId] }); }
     } finally { setBusy(false); }
-  }, [busy, genSessionId, askQa, runGenTurn, qc, mode, canAttach, att, skill, projectId]);
-
-  // 选中模板：就地建会话并开场，此后这条对话交给它
-  const pickTemplate = useCallback(async (t: QaTemplateRec) => {
-    if (busy) return;
-    setBusy(true);
-    try {
-      const lastAsk = [...msgs].reverse().find((m) => m.role === 'user')?.text ?? '';
-      const s = await post<SessionView>('/api/generate/sessions',
-        { templateId: t.id, projectHint: lastAsk, qaSessionId });
-      setGenSessionId(s.id);
-      setGenTitle(t.name);
-      await runGenTurn(s.id, { start: true, message: lastAsk });
-    } catch (err) {
-      push({ id: newId(), role: 'assistant', text: '', error: err instanceof ApiError ? err.message : '没能开始这份文档' });
-    } finally { setBusy(false); }
-  }, [busy, msgs, runGenTurn, qaSessionId]);
-
-  const genTurn = useCallback(async (body: Record<string, unknown>) => {
-    if (!genSessionId || busy) return;
-    setBusy(true);
-    try { await runGenTurn(genSessionId, body); } finally { setBusy(false); }
-  }, [genSessionId, busy, runGenTurn]);
+  }, [busy, askQa, qc, mode, canAttach, att, skill, projectId]);
 
   const correctIntent = useCallback((q: string) => { void askQa(q, 'knowledge'); }, [askQa]);
 
-  // 打开一条历史对话：问答的轮次与这条对话里起过的生成会话的轮次一起取回来，
-  // 按时间并成一串——不并的话，选完模板之后填了什么全看不见。
+  // 打开一条历史对话：把存着的轮次取回来。
   const openSession = useCallback(async (id: string, inProject?: string | null) => {
     if (busy) return;
     setBusy(true);
@@ -632,11 +575,8 @@ export default function ChatPage() {
       const t1 = performance.now();
       const rows: (Msg | 'resume')[] = tl.turns.map((t): Msg | 'resume' => {
         if (t.role === 'user') return t.text === AUTO_RESUME ? 'resume' : { id: t.id, role: 'user', text: t.text };
-        if (t.kind === 'gen') {
-          let gen: GenChatPayload = {};
-          try { gen = t.payload ? (JSON.parse(t.payload) as GenChatPayload) : {}; } catch { /* 老数据容错 */ }
-          return { id: t.id, role: 'assistant', text: t.text, gen, genSessionId: t.genSessionId ?? undefined };
-        }
+        // 老数据里「按模板填文档」的轮次：这个功能已经去掉，只把当时的文字显示出来
+        if (t.kind === 'gen') return { id: t.id, role: 'assistant', text: t.text };
         let sources: Source[] | undefined;
         try { sources = t.sources ? (JSON.parse(t.sources) as Source[]) : undefined; } catch { /* 老数据容错 */ }
         return { id: t.id, role: 'assistant', text: t.text, intent: t.intent ?? undefined, sources, ...restore(t.payload),
@@ -666,10 +606,6 @@ export default function ChatPage() {
       setQaSessionId(id);
       setLevel(null); setSkill(null); setPpt(null);
       setProjectId(inProject !== undefined ? inProject : sessions.data?.find((x) => x.id === id)?.projectId ?? null);
-      // 还没生成完的那一份接着填；已经生成完的就只是历史，不把人拉回填写态
-      setGenSessionId(tl.resume?.sessionId ?? null);
-      setGenTitle(tl.resume?.templateName ?? null);
-      setRevision((n) => n + 1);
       setFocusSource(null);
       setRefs(null);
       setPanel(null); setWebTabs([]); setPidEdit(null); setPptLive(null);
@@ -681,7 +617,7 @@ export default function ChatPage() {
   /** 开新对话；带项目 id 就是在这个项目里开（先显示项目首页）。 */
   const newChat = useCallback((inProject: string | null = null) => {
     if (busy) return;
-    setMsgs([]); setQaSessionId(null); setGenSessionId(null); setGenTitle(null); setFocusSource(null); setMode('auto'); setRefs(null); setLevel(null);
+    setMsgs([]); setQaSessionId(null); setFocusSource(null); setMode('auto'); setRefs(null); setLevel(null);
     setSkill(null); setPpt(null); setProjectId(inProject);
     setPanel(null); setWebTabs([]); setPidEdit(null); setPptLive(null);
     att.clear();
@@ -762,10 +698,10 @@ export default function ChatPage() {
   });
 
   const ctx = useMemo(() => ({
-    byId, busy, focusSource, setFocusSource, pickTemplate, genTurn, correctIntent, genSessionId, refs, showRefs,
+    byId, busy, focusSource, setFocusSource, correctIntent, refs, showRefs,
     sendText: (t: string) => void send(t), openPreview,
     deepOk, deepAgain: (q: string) => void send(q, 'deep'),
-  }), [byId, busy, focusSource, pickTemplate, genTurn, correctIntent, genSessionId, refs, showRefs, send, openPreview, deepOk]);
+  }), [byId, busy, focusSource, correctIntent, refs, showRefs, send, openPreview, deepOk]);
   // 文献任务的卡片要的：这条对话、做完后重新载入（结果是后台加的一条回答）、发一句话
   const litCtx = useMemo(() => ({
     sessionId: qaSessionId,
@@ -832,7 +768,7 @@ export default function ChatPage() {
   const crumbTitle = sessions.data?.find((x) => x.id === qaSessionId)?.title ?? msgs.find((m) => m.role === 'user')?.text.slice(0, 30) ?? '';
   const refMsg = refs ? byId.get(refs.msgId) : undefined;
   // 右边已经被预览、参考资料占着时，「这次用到的」先让开
-  const sideBusy = !!panel || !!pidEdit || !!(genSessionId && showPreview) || !!(refs && refMsg?.evidence);
+  const sideBusy = !!panel || !!pidEdit || !!(refs && refMsg?.evidence);
   // 画图栏开着的那张卡：数据、版本号从对话里拿（改了存回同一张卡）
   const pidArt = useMemo(() => {
     if (!pidEdit) return null;
@@ -929,17 +865,6 @@ export default function ChatPage() {
               <b>{crumbTitle}</b>
             </div>
           )}
-          {genSessionId && (
-            <div className="chat-mode">
-              <span className="chat-mode-t">{genTitle}</span>
-              <span className="pill pill-brand" title="这条对话里说的都算这份文档的内容；问知识、要建议也照常">正在填写</span>
-              <div style={{ flexGrow: 1 }} />
-              <button className="gbtn" onClick={() => setShowPreview(!showPreview)}>{showPreview ? '收起预览' : '看预览'}</button>
-              <button className="gbtn" onClick={() => nav(`/generate?session=${genSessionId}`)}>逐项核对</button>
-              <button className="gbtn" onClick={() => { setGenSessionId(null); setGenTitle(null); }}>结束这份文档</button>
-            </div>
-          )}
-
           <ThreadPrimitive.Root className="chat-root">
             <ThreadPrimitive.Viewport className="chat-view sc" autoScroll={msgs.length > 0}>
               <ThreadPrimitive.Empty>
@@ -957,13 +882,13 @@ export default function ChatPage() {
                       <Composer big attach={attachProps} plus={plus} chips={chips} placeholder={agent.placeholder}>{thinkPicker}</Composer>
                     )} />
                 ) : (
-                  <Welcome has={has} name={profile?.displayName ?? ''}
+                  <Welcome name={profile?.displayName ?? ''}
                     composer={(
                       <Composer big attach={attachProps} plus={plus} chips={chips}
                         placeholder={attachProps ? '请输入新消息，也可以把文件拖进来' : '请输入新消息'}>{thinkPicker}</Composer>
                     )}
                     skills={skills.data ?? []} onSkill={(s) => plus.skills?.onChange(s)}
-                    onPick={(q) => void send(q)} onOpenDoc={(id) => nav(`/generate?session=${id}`)} />
+                    onPick={(q) => void send(q)} />
                 )}
               </ThreadPrimitive.Empty>
               <ThreadPrimitive.Messages components={{ UserMessage, AssistantMessage }} />
@@ -971,7 +896,7 @@ export default function ChatPage() {
 
             {msgs.length > 0 && (
               <div className="chat-composer">
-                {!genSessionId && (sessionFiles.data?.length ?? 0) > 0 && (
+                {(sessionFiles.data?.length ?? 0) > 0 && (
                   <div className="sess-files" aria-label="本对话的文件">
                     <span className="hint">本对话的文件</span>
                     {sessionFiles.data!.map((f) => (
@@ -983,9 +908,8 @@ export default function ChatPage() {
                   </div>
                 )}
                 {pc.allow && <PcAllowBar allow={pc.allow} onAnswer={(ok) => void pc.answerAllow(ok)} />}
-                <Composer busy={busy} placeholder={genSessionId ? '接着说这份文档的内容，或问我别的' : '接着问，或说下一件要做的事'}
-                  attach={!genSessionId ? attachProps : undefined} plus={genSessionId ? undefined : plus} chips={genSessionId ? undefined : chips}>
-                  {!genSessionId && thinkPicker}
+                <Composer busy={busy} placeholder="接着问，或说下一件要做的事" attach={attachProps} plus={plus} chips={chips}>
+                  {thinkPicker}
                 </Composer>
               </div>
             )}
@@ -997,16 +921,12 @@ export default function ChatPage() {
             rev={pidArt.rev ?? 1} sessionId={qaSessionId} busy={busy} live={!!pidArt.partial} play={!!pidEdit.play} onChange={(d, r) => updatePid(pidEdit.draft, d, r)}
             onAsk={(t) => void send(t)} onClose={() => { pidClosed.current.add(pidEdit.draft); setPidEdit(null); }} />
         )}
-        {genSessionId && showPreview && !panel && !pidEdit && (
-          <LivePreview sessionId={genSessionId} title={genTitle} revision={revision}
-            onClose={() => setShowPreview(false)} />
-        )}
         {panel && !pidEdit && (
           <PreviewPanel panel={panel} htmlVersions={htmlVersions} webTabs={webTabs} webActive={webActive} sessionId={qaSessionId} pptLive={pptLive}
             setPanel={setPanel} setWebActive={setWebActive} closeWebTab={closeWebTab}
             openWeb={(url) => openPreview({ kind: 'web', url })} setLive={setLive} adoptTabs={adoptTabs} onClose={() => setPanel(null)} />
         )}
-        {!panel && !pidEdit && !(genSessionId && showPreview) && refs && refMsg?.evidence && (
+        {!panel && !pidEdit && refs && refMsg?.evidence && (
           <RefPanel key={refs.msgId} used={refMsg.evidence.used} other={refMsg.evidence.other} focus={refs.focus}
             onFocus={(n) => setRefs({ msgId: refs.msgId, focus: n })} onClose={() => setRefs(null)}
             onOpenWeb={(n) => { const it = webItem(refMsg.evidence!.used, n); if (it) openPreview(it); }} />
@@ -1036,7 +956,7 @@ export default function ChatPage() {
   );
 }
 
-type Mode = 'auto' | 'knowledge' | 'ledger' | 'generate';
+type Mode = 'auto' | 'knowledge' | 'ledger';
 
 const ALL_SCOPE: Scope = { kbId: null, docCategory: null };
 
@@ -1117,17 +1037,12 @@ function Composer({ placeholder, big, attach, plus, chips, children, busy = fals
 }
 
 /** 首页（对话还没开始时）：问候、大输入框和常用技能、需要你看的（见 home/Home）。 */
-function Welcome({ has, name, composer, onPick, onOpenDoc, skills, onSkill }: {
-  has: (p: string) => boolean; name: string; composer: ReactNode;
-  onPick: (q: string) => void; onOpenDoc: (sessionId: string) => void;
+function Welcome({ name, composer, onPick, skills, onSkill }: {
+  name: string; composer: ReactNode;
+  onPick: (q: string) => void;
   skills: SkillRow[]; onSkill: (s: SkillRow) => void;
 }) {
-  const docs = useQuery({
-    queryKey: ['gen-sessions'], enabled: has(Perm.Generate),
-    queryFn: () => get<SessionRowT[]>('/api/generate/sessions'),
-  });
-  const drafts = (docs.data ?? []).filter((d) => d.status !== 'Completed');
-  return <Home fallbackName={name} onPick={onPick} composer={composer} skills={skills} onSkill={onSkill} drafts={drafts} onOpenDoc={onOpenDoc} onFill={putInComposer} />;
+  return <Home fallbackName={name} onPick={onPick} composer={composer} skills={skills} onSkill={onSkill} onFill={putInComposer} />;
 }
 
 /** 把一句话放回输入框（改一改再发）：走输入框自己的输入事件，和用户亲手打字一样。 */
@@ -1170,7 +1085,7 @@ const OFF_KEY = 'htlab.plugins.off';
 /** 助手一条：正文按标记语法排版，后面挂这一轮长出来的结果件。 */
 function AssistantMessage() {
   const id = useAuiState((s) => s.message.id);
-  const { byId, busy, focusSource, setFocusSource, pickTemplate, genTurn, correctIntent, genSessionId, refs, showRefs, sendText, openPreview, deepOk, deepAgain } = useContext(MsgCtx);
+  const { byId, busy, focusSource, setFocusSource, correctIntent, refs, showRefs, sendText, openPreview, deepOk, deepAgain } = useContext(MsgCtx);
   const m = byId.get(id);
   // 对照原文（设计稿「回答怎么展示」D）：有出处的回答可以切到「一段话对一句原文」
   const [compare, setCompare] = useState(false);
@@ -1261,70 +1176,10 @@ function AssistantMessage() {
 
         {m.noResult && <NoResultCard message={m.noResult.message} docs={m.noResult.docs} />}
         {m.sources && m.sources.length > 0 && <SourcesCard sources={m.sources} focus={focusSource} />}
-        {m.gen?.baseCandidates && m.gen.baseCandidates.length > 0 && (
-          <BaseCards items={m.gen.baseCandidates} active={active}
-            onPick={(no) => void genTurn({ baseProjectNo: no ?? '' })} />
-        )}
         {m.table && <LedgerCard table={m.table} onCorrect={() => correctIntent(lastQuestion(byId, id))} />}
         {m.translation && <TranslationCard data={m.translation} />}
         {m.cases && <CasesCard {...m.cases} />}
         {m.tickets && <TicketsCard {...m.tickets} />}
-        {m.templates && m.templates.length > 0 && (
-          <TemplatePicker templates={m.templates} onPick={pickTemplate} busy={busy} />
-        )}
-
-        {/* 方案生成这一轮的结果件：设备清单、建议、汇总、选项、下载 */}
-        {m.gen?.equipment && (
-          <EquipmentCard data={m.gen.equipment} active={active} onTurn={genTurn} />
-        )}
-        {m.gen?.advices && m.gen.advices.length > 0 && (
-          <AdviceCard advices={m.gen.advices} active={active} onTurn={genTurn} />
-        )}
-        {m.gen?.suggestions && m.gen.suggestions.length > 0 && (
-          <EvidenceCard suggestions={m.gen.suggestions} active={active} onTurn={genTurn} />
-        )}
-        {m.gen?.summary && <SummaryCard summary={m.gen.summary} />}
-        {m.gen?.translated && <TranslatedCard data={m.gen.translated} />}
-        {active && m.gen?.asks && m.gen.asks.filter((a) => a.choices?.length).length > 0 && (
-          <div className="ask-box">
-            {m.gen.asks.filter((a) => a.choices?.length).map((a) => (
-              <div key={a.tag} className="ask-row">
-                <div className="ask-name">{a.name}{a.dataType === 'ChoiceOrText' && <span className="hint">可选，也可直接输入</span>}</div>
-                <div className="ask-chips">
-                  {a.choices!.map((c) => (
-                    <button key={c} type="button" className="chip"
-                      onClick={() => void genTurn({ optionFills: [{ tag: a.tag, value: c }] })}>{c}</button>
-                  ))}
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
-        {active && m.gen?.canForce && !m.gen.rendered && (
-          <div style={{ marginTop: 12, display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-            <button className="pbtn" onClick={() => void genTurn({ render: true, forceRender: true })}>
-              仍然生成（空项留白）
-            </button>
-            <span className="hint">先出一版看整体，回来接着补，再生成一版</span>
-          </div>
-        )}
-        {m.gen?.rendered && m.genSessionId && (
-          <div style={{ marginTop: 9 }}>
-            <button className="pbtn"
-              onClick={() => void download(`/api/generate/sessions/${m.genSessionId}/output`, m.gen!.rendered!.fileName)}>
-              下载《{m.gen.rendered.fileName}》<Icon name="download" size={13} className="gi" />
-            </button>
-          </div>
-        )}
-        {active && genSessionId && m.gen && !m.gen.rendered && (
-          <div style={{ marginTop: 12, display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-            {(['查历史项目', '推荐参数', '出英文版', '跳过', '汇总', '生成文档'] as const).map((label) => (
-              <button key={label} className={label === '生成文档' ? 'pbtn' : 'gbtn'}
-                onClick={() => void genTurn({ message: label === '查历史项目' ? '查一下历史做过的项目'
-                  : label === '出英文版' ? '给我一份英文版的文档' : label })}>{label}</button>
-            ))}
-          </div>
-        )}
       </div>
     </MessagePrimitive.Root>
   );
@@ -1443,7 +1298,6 @@ function restore(raw: string | null | undefined): Partial<Msg> {
           note: (data.note as string) ?? '',
         },
       };
-      case 'generate': return { ...steps, templates: (data.templates as QaTemplateRec[] | null) ?? null };
       default: return steps;
     }
   } catch { return {}; }

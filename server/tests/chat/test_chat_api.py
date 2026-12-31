@@ -50,7 +50,11 @@ def test_hello_turn_stream_and_saved_message(chat, fake_goose, db, audit_rows):
     events = ask(chat, "你好", level="deep", filters={"query": "你好", "kbIds": None, "docCategory": None},
                  attachmentIds=None, forcedIntent=None, browserTab=None, projectId=None, skill=None,
                  pptTemplate=None, off=None, drawing=None)
-    assert kinds(events) == ["meta", "step", "delta", "delta", "delta", "step", "evidence", "verify", "usage", "done"]
+    assert kinds(events) == ["meta", "step", "level", "delta", "delta", "delta", "step", "evidence", "verify", "usage",
+                             "done"]
+    # 选的是深度：假 goose 没有思考强度可调，照实说没用上
+    assert of_kind(events, "level") == [{"level": "deep", "auto": False, "reason": None, "effort": None, "applied": False}]
+    assert of_kind(events, "step")[-1]["detail"] == "深度 · 想了 0 秒" or of_kind(events, "step")[-1]["detail"].startswith("深度 · ")
     meta = events[0][1]
     assert meta["intent"] == "assistant" and uuid.UUID(meta["sessionId"])
     assert "".join(p["text"] for p in of_kind(events, "delta")) == "你好，我是假模型。"
@@ -111,12 +115,16 @@ def test_someone_elses_session_id_starts_a_new_session(chat, chat_as):
 
 
 def test_skill_goes_to_model_as_context_block_not_into_saved_question(chat, fake_goose, db):
-    sid = ask(chat, "帮我写方案", skill="tech-proposal")[0][1]["sessionId"]
+    sid = ask(chat, "帮我写方案", skill="tech-agreement")[0][1]["sessionId"]
     blocks = fake_goose.acp.prompts[0][1]
-    assert len(blocks) == 2 and blocks[0]["text"].startswith("<rtqen-context>") and "tech-proposal" in blocks[0]["text"]
+    assert len(blocks) == 2 and blocks[0]["text"].startswith("<rtqen-context>")
+    assert "点名要用技能「技术协议与偏离答复」" in blocks[0]["text"] and "name 填 tech-agreement" in blocks[0]["text"]
     assert blocks[1] == {"type": "text", "text": "帮我写方案"}
     assert messages(db, sid)[0].question == "帮我写方案"
-    assert db.get(QaSession, uuid.UUID(sid)).skill_code == "tech-proposal"
+    assert db.get(QaSession, uuid.UUID(sid)).skill_code == "tech-agreement"
+    # 没有的技能（或这个人不能用的）：不往提示里写
+    ask(chat, "再写一份", skill="no-such-skill")
+    assert len(fake_goose.acp.prompts[1][1]) == 1
 
 
 def test_each_new_question_tells_listeners_a_turn_began(chat, fake_goose):
@@ -158,7 +166,7 @@ def test_turn_context_is_visible_to_tools_while_running(chat, fake_goose):
 
 def test_tool_turn_asks_then_continues_when_option_is_sent_as_next_message(chat, fake_goose, db, audit_rows):
     first = ask(chat, "请查资料：高压釜密封")
-    assert kinds(first) == ["meta", "step", "delta", "delta", "step", "ask", "done"]
+    assert kinds(first) == ["meta", "step", "level", "delta", "delta", "step", "ask", "done"]
     sid = first[0][1]["sessionId"]
     card = of_kind(first, "ask")[0]
     assert card["question"] == "助手要用「搜资料」：高压釜 密封。允许吗？"
@@ -232,7 +240,7 @@ def test_stop_endpoint_drops_a_pending_ask(chat, chat_as, fake_goose, db):
 
 def test_mid_stream_error_is_delivered_as_error_event(chat, fake_goose, db):
     events = ask(chat, "这次会出错")
-    assert kinds(events) == ["meta", "step", "error"]
+    assert kinds(events) == ["meta", "step", "level", "error"]
     assert events[-1][1]["code"] == "INTERNAL_ERROR" and "接着做" in events[-1][1]["message"]
     assert messages(db, events[0][1]["sessionId"]) == []            # 什么都没做出来，不留空回答
 
@@ -301,9 +309,11 @@ def test_set_project(chat, db):
     from app.modules.chat import service
 
     sid = ask(chat, "你好")[0][1]["sessionId"]
-    pid = str(uuid.uuid4())
+    pid = chat.post("/api/chat-projects", json={"name": "加氢中试"}).json()["id"]
     assert chat.put(f"/api/qa-sessions/{sid}/project", json={"projectId": pid}).status_code == 204
     assert chat.get("/api/qa-sessions").json()[0]["projectId"] == pid
+    # 不是自己的项目（随便一个编号）：按「没有这个项目」
+    assert chat.put(f"/api/qa-sessions/{sid}/project", json={"projectId": str(uuid.uuid4())}).status_code == 404
     deny = lambda db_, me, project_id: False  # noqa: E731
     service.register_project_check(deny)
     try:

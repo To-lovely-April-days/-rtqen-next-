@@ -16,7 +16,8 @@
 | ``GOOSE_IDLE_MINUTES`` | ``30`` | 一个人这么久没用，他那份 goose 就关掉 |
 | ``GOOSE_START_TIMEOUT`` | ``30`` | 等 goose 起来最多几秒 |
 | ``GOOSE_DEVELOPER_TOOLS`` | 空 | goose 自带的「跑命令、写文件」开哪几个，逗号隔开（如 ``shell,write``）。空着就不开。**只在隔离环境里开** |
-| ``STEWARD_MCP_URL`` | ``http://127.0.0.1:8080/mcp`` | 我们自己的工具（app/tools）对 goose 的地址 |
+| ``STEWARD_MCP_URL`` | ``http://127.0.0.1:8290/mcp`` | 我们自己的工具（app/tools）对 goose 的地址。默认按本机开发的 8290 端口；后端听在别的端口（容器里是 8080）就必须配 |
+| ``SKILLS_DIR`` | 仓库根的 ``skills/`` | 系统自带的技能（``<代号>/SKILL.md``）和每条对话都要守的规矩（``_system/规矩.md``）放哪。镜像里要把这个文件夹带上 |
 | ``CHAT_MAX_RUNNING`` | ``6`` | 同时在答的对话最多几路（多的排队），免得把模型打满 |
 | ``CHAT_ASK_MINUTES`` | ``30`` | 助手停下来问「让不让用这个工具」，这么久没人答就当不同意、这一轮结束 |
 """
@@ -47,7 +48,8 @@ class GooseSettings(BaseSettings):
     goose_start_timeout: float = 30
     goose_developer_tools: list[str] | str = []
 
-    steward_mcp_url: str = "http://127.0.0.1:8080/mcp"
+    steward_mcp_url: str = "http://127.0.0.1:8290/mcp"
+    skills_dir: str = ""
 
     chat_max_running: int = 6
     chat_ask_minutes: float = 30
@@ -67,6 +69,14 @@ class GooseSettings(BaseSettings):
         v = self.goose_developer_tools
         return [x for x in v if x] if isinstance(v, list) else []
 
+
+    @property
+    def skills_path(self) -> Path:
+        """系统自带的技能和规矩放哪：SKILLS_DIR，没配就是仓库根的 skills/。"""
+        return Path(self.skills_dir).expanduser() if self.skills_dir.strip() else _REPO / "skills"
+
+
+_REPO = Path(__file__).resolve().parents[3]
 
 goose_settings = GooseSettings()
 

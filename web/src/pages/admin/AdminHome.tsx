@@ -9,7 +9,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { get, post } from '../../lib/api';
 import { useAuth } from '../../lib/auth';
 import { Perm, TICKET_LABEL } from '../../lib/types';
-import type { ApprovalSummary, CaseRow, ClauseRow, CustomerRequestRow, DocRow, TermRow, TicketRow } from '../../lib/types';
+import type { ApprovalSummary, CaseRow, CustomerRequestRow, DocRow, TermRow, TicketRow } from '../../lib/types';
 import { Icon } from '../../components/Icons';
 import { HEAD_REVIEW_API } from './reviewApi';
 
@@ -250,7 +250,6 @@ export function AdminHome() {
   const canTickets = has(Perm.TicketHandle);
   const canCases = has(Perm.CaseReview);
   const canTerms = has(Perm.MetaManage);
-  const canClauses = has(Perm.TemplateManage);
 
   const approvals = useQuery({ queryKey: ['approvals-summary'], retry: false, queryFn: () => get<ApprovalSummary>('/api/approvals/summary') });
   const isHead = !!approvals.data?.isHead && !canCorpus;   // 能管全部资料的人审批走「资料管理」
@@ -266,7 +265,6 @@ export function AdminHome() {
   const docs = useQuery({ queryKey: ['docs-all'], enabled: canCorpus, queryFn: () => get<DocRow[]>('/api/documents') });
   const qOpen = useQuery({ queryKey: ['quality-summary', 7], enabled: canCorpus, queryFn: () => get<QualityOpen>('/api/quality/summary?days=7') });
   const terms = useQuery({ queryKey: ['terms-pending'], enabled: canTerms, queryFn: () => get<TermRow[]>('/api/terms?status=Pending') });
-  const clauses = useQuery({ queryKey: ['clauses-pending'], enabled: canClauses, queryFn: () => get<ClauseRow[]>('/api/clauses?status=Pending') });
   const myDept = useQuery({ queryKey: ['ah-my-dept'], enabled: isHead, queryFn: () => get<MyDept>('/api/admin-home/my-dept?days=30') });
   const headFiles = useQuery({ queryKey: [HEAD_REVIEW_API.key], enabled: isHead, queryFn: () => get<DocRow[]>(HEAD_REVIEW_API.list) });
   const headCustomers = useQuery({ queryKey: ['approvals-customers'], enabled: isHead, queryFn: () => get<CustomerRequestRow[]>('/api/approvals/customers') });
@@ -300,7 +298,6 @@ export function AdminHome() {
   }
   if (canCorpus && (qOpen.data?.open ?? 0) > 0) todo.push({ icon: 'thumbDown', title: `${qOpen.data!.open} 条回答没帮上`, sub: '看看是缺资料还是答错了', action: '查看', to: '/admin/quality' });
   if (canTerms && (terms.data?.length ?? 0) > 0) todo.push({ icon: 'list', title: `${terms.data!.length} 个术语待确认`, sub: '翻译里新出现的', action: '查看', to: '/admin/meta' });
-  if (canClauses && (clauses.data?.length ?? 0) > 0) todo.push({ icon: 'file', title: `${clauses.data!.length} 条合同条款待审定`, sub: '条款库的新版本', action: '查看', to: '/admin/templates' });
 
   // ── 页头一句话（没有总览的角色才写）────────────────────
   const facts: ReactNode[] = [];

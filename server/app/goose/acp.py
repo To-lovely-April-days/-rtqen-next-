@@ -173,6 +173,24 @@ class NewSession:
     def extension_results(self) -> list[Any]:
         return list(((self.raw.get("_meta") or {}).get("extensionResults")) or [])
 
+    @property
+    def config_options(self) -> list[dict[str, Any]]:
+        """这个会话能调的几样（provider、mode、model、thinking_effort……），每样有现在的值和能选的值。"""
+        return [o for o in self.raw.get("configOptions") or [] if isinstance(o, dict)]
+
+
+THINKING_OPTION = "thinking_effort"           # goose 里「思考强度」这一项的编号（category = thought_level）
+
+
+def option_values(options: list[dict[str, Any]], option_id: str) -> tuple[str | None, list[str]]:
+    """会话的某一项设置：（现在的值, 能选的值）。没有这一项返回 (None, [])。"""
+    for o in options or []:
+        if isinstance(o, dict) and o.get("id") == option_id:
+            values = [str(v.get("value")) for v in o.get("options") or [] if isinstance(v, dict) and v.get("value") is not None]
+            cur = o.get("currentValue")
+            return (str(cur) if cur is not None else None), values
+    return None, []
+
 
 # ── 把线上的一条认成事件 ────────────────────────────────────
 
@@ -303,6 +321,8 @@ class AcpClient:
         self._queues: dict[str, asyncio.Queue] = {}
         self._closed = False
         self._send_lock = asyncio.Lock()
+        # 每个会话能调的几样设置（session/new、session/load 的回信里给的，goose 改了会再发一条更新）
+        self.session_options: dict[str, list[dict[str, Any]]] = {}
 
     # 基本的来回 ---------------------------------------------------------
 
@@ -417,6 +437,8 @@ class AcpClient:
             return
         ev = parse_frame(msg)
         if ev is not None:
+            if isinstance(ev, OtherUpdate) and ev.kind == "config_option_update":
+                self._note_options(ev.session_id, ev.raw)
             q = self._queues.get(ev.session_id)
             if q is not None:
                 q.put_nowait(ev)
@@ -452,7 +474,21 @@ class AcpClient:
         if enabled_extensions is not None:
             params["_meta"] = {"enabledExtensions": enabled_extensions}
         result = await self.request("session/new", params)
-        return NewSession(str(result.get("sessionId") or ""), result)
+        created = NewSession(str(result.get("sessionId") or ""), result)
+        self._note_options(created.session_id, result)
+        return created
+
+    def _note_options(self, session_id: str, result: dict[str, Any]) -> None:
+        options = result.get("configOptions") if isinstance(result, dict) else None
+        if session_id and isinstance(options, list):
+            self.session_options[session_id] = [o for o in options if isinstance(o, dict)]
+
+    async def set_config_option(self, session_id: str, option_id: str, value: str) -> list[dict[str, Any]]:
+        """改会话的一项设置（如思考强度 thinking_effort）。返回改完以后的全部设置。goose 不认这个值会抛 AcpError。"""
+        result = await self.request("session/set_config_option",
+                                    {"sessionId": session_id, "configId": option_id, "value": value})
+        self._note_options(session_id, result)
+        return self.session_options.get(session_id, [])
 
     async def load_session(self, session_id: str, cwd: str,
                            mcp_servers: list[dict[str, Any]] | None = None,
@@ -460,8 +496,9 @@ class AcpClient:
         """重开一个老会话。goose 会把历史从头发一遍，这里收齐了一起返回。找不到抛 AcpError（.not_found）。"""
         q = self._subscribe(session_id)
         try:
-            await self.request("session/load", {"sessionId": session_id, "cwd": cwd,
-                                               "mcpServers": list(mcp_servers or [])}, timeout=timeout)
+            result = await self.request("session/load", {"sessionId": session_id, "cwd": cwd,
+                                                        "mcpServers": list(mcp_servers or [])}, timeout=timeout)
+            self._note_options(session_id, result)
             await asyncio.sleep(0)       # 回信之前发的历史都已经在队列里了
             events: list[AcpEvent] = []
             while not q.empty():

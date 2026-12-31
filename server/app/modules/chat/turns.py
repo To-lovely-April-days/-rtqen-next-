@@ -23,17 +23,19 @@ from typing import Any
 from app.core.config import settings as core_settings
 from app.core.db import new_id
 from app.core.deps import CurrentUser
-from app.goose.acp import AcpClient, AcpClosed, AcpError, PermissionRequest, PromptDone, ToolCallUpdate
+from app.goose.acp import (THINKING_OPTION, AcpClient, AcpClosed, AcpError, PermissionRequest, PromptDone,
+                           ToolCallUpdate, option_values)
 from app.goose.runner import GooseInstance, GooseUnavailable, get_runner
 from app.goose.settings import goose_settings
-from app.goose.translate import Out, Translator, ask_from_permission
-from app.modules.chat import service
+from app.goose.translate import Out, Translator, ask_from_permission, short_tool_name
+from app.modules.chat import levels, service
 
 log = logging.getLogger("rtqen.chat.turns")
 
 MSG_INTERNAL = "服务处理出错，这一轮中断了。可以点「接着做」从断的地方继续，或稍后重试。"
 MSG_MODEL_DOWN = "连不上公司的模型，这一轮没有做完。请稍后再试；一直不行请联系管理员。"
 MSG_LOST = "这条对话之前的上下文找不到了，这一问从头开始。"
+MSG_WORKDIR = "助手这一轮要用的公司规矩和技能没有备好，所以没有作答。请稍后再试；一直不行请联系管理员。"
 MSG_NO_TOOLS = "公司的工具这次没有连上，助手只能直接回答。"
 MSG_ASK_EXPIRED = "（过了时间没有回答，这一步没有做）"
 
@@ -46,6 +48,39 @@ _MODEL_DOWN_WORDS = ("network error", "could not connect", "connection refused",
 def _model_unreachable(e: AcpError) -> bool:
     text = f"{e.message} {e.data or ''}".lower()
     return any(w in text for w in _MODEL_DOWN_WORDS)
+
+
+def pick_level(body: dict[str, Any], question: str) -> tuple[levels.LevelChoice, levels.LevelSettings]:
+    """这一问用哪一档思考（照老规矩：输入框里选的 / 后台的默认档位 / 按问题自动定）和这一档的参数。"""
+    from app.core.db import session_scope
+
+    with session_scope() as db:
+        config = levels.load(db)
+    requested = body.get("level") if isinstance(body.get("level"), str) else None
+    choice = config.choose(requested, question, bool(body.get("attachmentIds")))
+    return choice, config.levels[choice.level]
+
+
+async def apply_level(acp: Any, goose_session_id: str | None, effort: str) -> tuple[str | None, bool]:
+    """把这一档的思考强度设到 goose 的会话上。返回（设成了什么, 设上没有）。
+    goose 报不出「思考强度」这一项、或者这个模型只有一个值可选：不设，返回 (None, False)。"""
+    options = getattr(acp, "session_options", None)
+    setter = getattr(acp, "set_config_option", None)
+    if not goose_session_id or not isinstance(options, dict) or setter is None:
+        return None, False
+    current, values = option_values(options.get(goose_session_id) or [], THINKING_OPTION)
+    want = levels.goose_effort(effort, values)
+    if want is None:
+        return None, False
+    if want == current:
+        return want, True
+    try:
+        after = await setter(goose_session_id, THINKING_OPTION, want)
+    except (AcpError, AcpClosed) as e:
+        log.warning("思考强度没设上（%s）：%s", want, e)
+        return None, False
+    now, _ = option_values(after, THINKING_OPTION)
+    return (want, True) if now == want else (None, False)       # goose 不认的值会原样不动（实测）
 
 
 @dataclass
@@ -109,6 +144,7 @@ class TurnRun:
         self._ask_timer: asyncio.TimerHandle | None = None
         self._ask_message_id: uuid.UUID | None = None
         self._slot: asyncio.Semaphore | None = None      # 占着的并发名额（等用户确认时让出来）
+        self.level: str | None = None             # 这一问定下来的思考档位（fast / standard / deep / max）
 
     # 给外面用的 ----------------------------------------------------------
 
@@ -208,14 +244,23 @@ class TurnRun:
             # 前几轮查到的依据：追问时模型会直接引前面的号，这一轮也要认
             prior, cut = await service.in_thread(service.prior_evidence, self.me, self.session_id)
             tr.seed_evidence(prior, cut)
+            choice, settings = await service.in_thread(pick_level, self.body, self.question)
+            self.level = choice.level
+            tr.level_head = levels.describe(choice, False, 0).split(" · ", 1)[0]
             await self._take_slot()
             inst = await get_runner().ensure(self.me.id)
             with inst.using():
+                # 这个人现在能用的技能、要守的规矩：每一问之前都重写一遍（goose 每次提问都重新读），改了角色马上生效
+                # 放不进去（比如容器里的卷写不了）这一问就不答：没带规矩的助手不能作答
+                await service.in_thread(service.prepare_workdir, self.me, self.session_id, self.body, inst)
                 acp = await inst.acp()
                 self._acp = acp
                 notice = await self.manager.open_goose_session(inst, acp, self)
                 if notice:
                     self.segment.emit("notice", {"message": notice})
+                effort, applied = await apply_level(acp, self.goose_session_id, settings.effort)
+                self.segment.emit("level", {"level": choice.level, "auto": choice.auto, "reason": choice.reason,
+                                            "effort": effort, "applied": applied})
                 if self.stopping:
                     stop_reason = "cancelled"
                 else:
@@ -237,6 +282,9 @@ class TurnRun:
         except GooseUnavailable as e:
             log.error("goose 用不了：%s", e)
             await self._fail("GOOSE_UNAVAILABLE", str(e))
+        except service.WorkdirNotReady as e:
+            log.error("对话 %s 的技能和规矩没放进工作文件夹，这一问没有作答：%s", self.session_id, e)
+            await self._fail("GOOSE_UNAVAILABLE", MSG_WORKDIR)
         except AcpError as e:
             log.error("goose 报错（对话 %s）：%s", self.session_id, e)
             # goose 会把出错的英文原话当成回答发出来：那不是回答，清掉
@@ -270,6 +318,13 @@ class TurnRun:
         """goose 问让不让用这个工具：发确认卡，这一段先结束，等用户回话。"""
         info = self.translator.known_tool(req.tool_call_id) or {}
         tool_name = req.tool_name or info.get("short", "")
+        # 加载技能只是让模型看一份答题指南，不碰任何东西：「每个工具都问」的模式下也不拿它去问用户
+        if short_tool_name(tool_name, req.extension) in ("load_skill", "load") and req.extension != "steward" \
+                and self._acp is not None:
+            allow = next((o.option_id for o in req.options if o.kind == "allow_once"), None)
+            if allow is not None:
+                await self._acp.respond_permission(req.request_id, allow)
+                return
         self.pending = req
         self.ask = ask_from_permission(req, tool_name, info.get("extension", ""))
         seg = self.segment
@@ -323,7 +378,7 @@ class TurnRun:
         has_progress = bool(tr.answer.strip()) or len(tr.steps) > 1 or bool(tr.artifacts)
         if only_if_progress and not has_progress and not seg.saved:
             return
-        level = self.body.get("level") if isinstance(self.body.get("level"), str) else None
+        level = self.level or (self.body.get("level") if isinstance(self.body.get("level"), str) else None)
         payload = tr.payload(interrupted=interrupted, ask=ask, level=level, extra={"prompt": self.prompt_no})
         answer = service.ask_text(ask) if ask is not None else tr.answer
         if final and not interrupted and not answer.strip():

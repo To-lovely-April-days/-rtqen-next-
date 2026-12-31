@@ -1,8 +1,21 @@
 """配置：全部从环境变量读（也认 server/.env）。
 
 用法：``from app.core.config import settings``。
+
+部署配置都在这一份里；只有接 goose 的那一组（GOOSE_*、OPENAI_*、STEWARD_MCP_URL、CHAT_*）在
+``app/goose/settings.py``（``from app.goose.settings import goose_settings``），变量表见 server/README.md。
+
+新代码请这样取，不要自己读 ``os.environ``（那样 server/.env 里写的就不认了）：
+- 存文件的根目录：``settings.files_dir``（Path）
+- 是不是总部那一套：``settings.is_headquarters``
+- 多久对一次知识库进度：``settings.kb_sync_seconds``
+- SearXNG 地址：``settings.searxng_url``（空着按系统设置 assistant.searx_url）
+- 钉钉：``settings.dingtalk_app_key`` / ``settings.dingtalk_app_secret``
 """
 from __future__ import annotations
+
+import os
+from pathlib import Path
 
 from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -47,6 +60,25 @@ class Settings(BaseSettings):
     ragflow_url: str = ""
     ragflow_api_key: str = ""
 
+    # ── 存文件 ──
+    # 原件、头像等存在本机磁盘的哪个目录。空着 = ./data/files（取的时候用 files_dir）。
+    # 留空而不是直接写默认值，是因为资料、组织两块在这里空着时还会再看一眼环境变量 FILES_ROOT（测试里临时改它）。
+    files_root: str = ""
+
+    # ── 资料 ──
+    # 是不是「总部」那一套（老系统 Node:IsHeadquarters）。不是总部的不能往共享库里写。没配 = 不是。
+    node_is_headquarters: bool | None = None
+    # 后台每隔几秒去知识库问一遍进度；0 = 不跑
+    kb_sync_seconds: float = 15.0
+
+    # ── 联网搜索 ──
+    # SearXNG 的地址。这里填了就盖过系统设置里的 assistant.searx_url；都没有时工具那块用 http://searxng:8080
+    searxng_url: str = ""
+
+    # ── 钉钉（同步组织架构用）。不进数据库、不进日志 ──
+    dingtalk_app_key: str = ""
+    dingtalk_app_secret: str = ""
+
     # 审计写不进去时：false = 只记日志不影响业务（正式）；true = 直接报错（测试里开着，免得悄悄丢）
     audit_strict: bool = False
 
@@ -60,6 +92,24 @@ class Settings(BaseSettings):
             return "postgresql+psycopg://" + v[len("postgres://"):]
         return v
 
+    @field_validator("node_is_headquarters", mode="before")
+    @classmethod
+    def _blank_is_unset(cls, v):  # noqa: ANN001
+        # NODE_IS_HEADQUARTERS= （空）当没配
+        return None if isinstance(v, str) and not v.strip() else v
+
+    @property
+    def files_dir(self) -> Path:
+        """存文件的根目录：FILES_ROOT，没配就是 ./data/files。"""
+        return Path(self.files_root.strip() or os.environ.get("FILES_ROOT", "").strip() or "./data/files")
+
+    @property
+    def is_headquarters(self) -> bool:
+        """是不是总部那一套。"""
+        if self.node_is_headquarters is not None:
+            return self.node_is_headquarters
+        return os.environ.get("NODE_IS_HEADQUARTERS", "").strip().lower() in ("1", "true", "yes", "on")
+
     def check(self) -> None:
         """启动前的兜底检查（和老系统 Program.cs 一样）：默认密钥不许上线，密钥至少 32 字节。"""
         if self.jwt_signing_key == DEV_SIGNING_KEY and not self.jwt_allow_insecure_dev_key:
@@ -68,6 +118,25 @@ class Settings(BaseSettings):
             )
         if len(self.jwt_signing_key.encode("utf-8")) < 32:
             raise RuntimeError("JWT_SIGNING_KEY 长度不足 32 字节。")
+        # 空口令的系统管理员谁都能登录；只在第一次建库时用，但那一次就够出事了
+        if not self.seed_admin_password.strip():
+            raise RuntimeError("SEED_ADMIN_PASSWORD 不能为空。请给系统管理员定一个初始口令。")
+        if not self.seed_admin_username.strip():
+            raise RuntimeError("SEED_ADMIN_USERNAME 不能为空。")
+
+
+# 还直接读环境变量的两处（资料那块的 KB_SYNC_SECONDS、工具那块的 SEARXNG_URL）：
+# server/.env 里写了、而真正的环境变量里没有时，替它们放进环境变量，这样写在哪边都认。
+# 那两处改成读 settings 以后这一段就可以删。
+_ENV_BRIDGE = {"KB_SYNC_SECONDS": "kb_sync_seconds", "SEARXNG_URL": "searxng_url"}
+
+
+def export_for_env_readers(s: Settings, environ: dict[str, str] | None = None) -> None:
+    env = os.environ if environ is None else environ
+    for name, field in _ENV_BRIDGE.items():
+        if field in s.model_fields_set and name not in env:
+            env[name] = str(getattr(s, field))
 
 
 settings = Settings()
+export_for_env_readers(settings)

@@ -1,7 +1,7 @@
 """每人一份 goose：谁来起、起在哪、什么时候关。
 
-``GooseRunner`` 是接口；现在只有 ``LocalProcessRunner``（本机进程）。``DockerRunner``（每人一个容器）
-留了同一个接口的空壳，方法都还没做，见类上的说明。
+``GooseRunner`` 是接口，两种实现：``LocalProcessRunner``（本机进程，写在这里）和
+``DockerRunner``（每人一个容器，写在 docker_runner.py；配置 ``GOOSE_RUNNER=docker`` 时用）。
 
 用法::
 
@@ -314,34 +314,13 @@ class LocalProcessRunner(GooseRunner):
         self._instances.clear()
 
 
-class DockerRunner(GooseRunner):
-    """【还没做】每人一个容器：和 LocalProcessRunner 同一个接口的另一种实现。
+def __getattr__(name: str):  # noqa: ANN202
+    """``DockerRunner``（每人一个容器）写在 docker_runner.py 里，用到时才引入：它反过来要用这个文件里的东西。"""
+    if name == "DockerRunner":
+        from app.goose.docker_runner import DockerRunner
 
-    要做的事（做的时候照着 LocalProcessRunner 的行为来）：
-    - ``ensure``：给这个人起一个容器（镜像里装好钉死版本的 goose），挂上他自己的数据卷（GOOSE_PATH_ROOT）
-      和工作文件夹，环境变量用 ``LocalProcessRunner.model_env()`` 那一套，密钥随机生成；
-      等容器里的 ``/status`` 通了，返回 ``GooseInstance``（ws_url 指向容器的地址和端口）。
-    - 容器里要能连到后端的工具地址（``STEWARD_MCP_URL`` 要写成容器里能访问的）和公司模型，别的外网按需要放。
-    - ``stop`` / ``reap_idle`` / ``shutdown``：停掉并删除容器，数据卷留着。
-    - 放进容器以后，才可以把 goose 自带的「跑命令、写文件」打开（``GOOSE_DEVELOPER_TOOLS``）。
-    """
-
-    _MSG = "「每人一个容器」这种跑法还没做，现在只能用本机进程（GOOSE_RUNNER=local）。"
-
-    async def ensure(self, user_id: uuid.UUID | str) -> GooseInstance:
-        raise NotImplementedError(self._MSG)
-
-    def get(self, user_id: uuid.UUID | str) -> GooseInstance | None:
-        raise NotImplementedError(self._MSG)
-
-    async def stop(self, user_id: uuid.UUID | str) -> None:
-        raise NotImplementedError(self._MSG)
-
-    async def reap_idle(self) -> list[str]:
-        raise NotImplementedError(self._MSG)
-
-    async def shutdown(self) -> None:
-        raise NotImplementedError(self._MSG)
+        return DockerRunner
+    raise AttributeError(name)
 
 
 # ── 全局用哪一个 ─────────────────────────────────────────
@@ -352,10 +331,16 @@ _runner: GooseRunner | None = None
 def get_runner() -> GooseRunner:
     global _runner
     if _runner is None:
-        kind = (goose_settings.goose_runner or "local").lower()
-        _runner = DockerRunner() if kind == "docker" else LocalProcessRunner()
-        if isinstance(_runner, LocalProcessRunner):
-            atexit.register(_runner.kill_all_now)      # 没走到正常关闭也别留下没人管的 goose
+        kind = (goose_settings.goose_runner or "local").strip().lower()
+        if kind == "docker":
+            from app.goose.docker_runner import DockerRunner
+
+            _runner = DockerRunner()
+        elif kind in ("", "local"):
+            _runner = LocalProcessRunner()
+        else:
+            raise GooseUnavailable(f"GOOSE_RUNNER 只能填 local 或 docker，现在是 {kind!r}。")
+        atexit.register(_runner.kill_all_now)          # 没走到正常关闭也别留下没人管的 goose
     return _runner
 
 
